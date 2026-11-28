@@ -5,6 +5,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -13,6 +14,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SequenceRuntimeHardwareMappingTest {
+    @Test
+    fun skipCancelsTheExposureBeforeRunningTheQueuedCommand() = runTest {
+        val root = emptyAdvancedSequence("Parallel exposure")
+        val start = root.childItems().first()
+        assertTrue(addSequenceNode(root, checkNotNull(start.id), "ParallelContainer"))
+        val parallel = start.childItems().single()
+        val parallelId = checkNotNull(parallel.id)
+        assertTrue(addSequenceNode(root, parallelId, "TakeExposure"))
+        assertTrue(addSequenceNode(root, parallelId, "FindHome"))
+        val (exposure, home) = parallel.childItems()
+
+        val calls = mutableListOf<String>()
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override suspend fun takeExposure(
+                seconds: Double, gain: Int, offset: Int, destDir: File, binning: Int, imageType: String
+            ): SessionFrame {
+                calls += "exposure started"
+                try {
+                    delay(10_000)
+                    return SessionFrame("test.fits", null, seconds, null)
+                } finally {
+                    calls += "exposure ended"
+                }
+            }
+
+            override suspend fun goHome() {
+                calls += "home"
+            }
+        }
+        val directory = Files.createTempDirectory("sequence-skip-active").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            val engine = SequenceEngine(runtime, runtime.control)
+            val result = CompletableDeferred<SequenceRunState>()
+            launch { result.complete(engine.run(root)) }
+            testScheduler.runCurrent()
+            assertEquals("RUNNING", engine.state.nodeStatus[home.id])
+            assertEquals(listOf("exposure started"), calls)
+
+            runtime.skip()
+
+            val state = result.await()
+            assertEquals(SequencePhase.Completed, state.phase)
+            assertEquals("SKIPPED", state.nodeStatus[exposure.id])
+            assertEquals("FINISHED", state.nodeStatus[home.id])
+            assertEquals(listOf("exposure started", "exposure ended", "home"), calls)
+            assertTrue(runtime.frames.value.isEmpty())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun skipPreventsQueuedHomeFromSendingACommand() = runTest {
         val finish = CompletableDeferred<Unit>()

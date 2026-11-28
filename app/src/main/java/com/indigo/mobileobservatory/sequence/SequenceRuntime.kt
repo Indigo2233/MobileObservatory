@@ -464,9 +464,13 @@ class SequenceRuntime(
         while (true) {
             control.checkpoint()
             opticalPathMutex.withLock {
-                if (control.canDispatch(instruction)) {
-                    currentCoroutineContext().ensureActive()
-                    executeHardware(instruction, className)
+                currentCoroutineContext().ensureActive()
+                if (control.beginOpticalInstruction(instruction)) {
+                    try {
+                        executeHardware(instruction, className)
+                    } finally {
+                        control.endOpticalInstruction()
+                    }
                     return
                 }
             }

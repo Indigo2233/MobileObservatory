@@ -59,6 +59,7 @@ class SequenceControl {
     private val skip = AtomicBoolean(false)
     private var skipOwner: NinaNode? = null
     private var promptOwner: NinaNode? = null
+    private var opticalInstruction: NinaNode? = null
     private val activeInstructions = linkedSetOf<NinaNode>()
     private val holdForSkip = AtomicBoolean(false)
     private val skipToEnd = AtomicBoolean(false)
@@ -95,7 +96,7 @@ class SequenceControl {
 
     fun requestSkip() {
         synchronized(this) {
-            skipOwner = promptOwner ?: activeInstructions.lastOrNull()
+            skipOwner = promptOwner ?: opticalInstruction ?: activeInstructions.lastOrNull()
             skip.set(true)
             holdForSkip.set(false)
             if (paused.compareAndSet(true, false)) gate.complete(Unit)
@@ -148,6 +149,16 @@ class SequenceControl {
         !paused.get()
     }
 
+    internal fun beginOpticalInstruction(node: NinaNode): Boolean = synchronized(this) {
+        if (!canDispatch(node)) return false
+        opticalInstruction = node
+        true
+    }
+
+    internal fun endOpticalInstruction() {
+        synchronized(this) { opticalInstruction = null }
+    }
+
     fun consumeSkip(node: NinaNode): Boolean = consumeSkip(node) { }
 
     internal fun consumeSkip(node: NinaNode, onSkip: () -> Unit): Boolean = synchronized(this) {
@@ -170,6 +181,7 @@ class SequenceControl {
             skip.set(false)
             skipOwner = null
             promptOwner = null
+            opticalInstruction = null
             activeInstructions.clear()
             holdForSkip.set(false)
             skipToEnd.set(false)
