@@ -30,7 +30,7 @@ internal suspend fun captureTimedScienceExposure(
     val requestedMs = elapsedMs()
     val exposureNs = (exposureUs.toDouble() * 1000).toLong()
     val minimumMs = kotlin.math.ceil(exposureUs / 1000.0).toLong()
-    val single = camera is CameraSingleExposureCapable
+    val single = (camera as? CameraSingleExposureCapable)?.supportsSingleExposure == true
     return captureOneFrame(camera, timeoutMs, elapsedMs, checkCamera, acceptFrame = { frame ->
         val generation = camera.scienceCaptureGeneration
         (generation == null || frame.captureGeneration == null || frame.captureGeneration == generation) &&
@@ -69,7 +69,7 @@ private suspend fun <T : Any> captureOneFrame(
                 finally { camera.recycleBuffer(frame.data) }
             }
         }
-        if (camera is CameraSingleExposureCapable) camera.startSingleExposure(callback)
+        if (camera is CameraSingleExposureCapable && camera.supportsSingleExposure) camera.startSingleExposure(callback)
         else camera.startCapture(callback)
         while (elapsedMs() < deadline) {
             currentCoroutineContext().ensureActive()

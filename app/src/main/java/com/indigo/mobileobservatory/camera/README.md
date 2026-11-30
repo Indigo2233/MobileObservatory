@@ -35,6 +35,14 @@ data cannot establish a verified calibration-source sidecar. Single-frame
 exposure starts and cancellation are serialized so a late reader cannot start
 another exposure after stop has cancelled it.
 
+QHY600M can use 16-bit Live for main-camera preview and ordinary recording in
+readout mode 1, effective-area full frame, hardware Bin 1 and exposures up to
+one second. Live frames carry no science generation. FITS photo, GoTo centering,
+polar alignment, pointing reference and sequence tasks use a fresh native
+single exposure with a stopped reader. FITS sequence recording uses the
+single-frame stream. Guide acquisition and cropped/binned science previews
+continue to use the single-frame path.
+
 ZWO and Player One additionally drain the new run's SDK queue before publishing
 scientific provenance. ZWO uses `ASIGetVideoData(..., timeout=0)` until an explicit
 `ASI_ERROR_TIMEOUT`; Player One uses `isImageReady()` / `POAImageReady` and consumes

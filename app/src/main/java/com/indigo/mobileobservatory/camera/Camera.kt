@@ -97,6 +97,7 @@ interface Camera {
 
 /** Optional native single-exposure mode. It starts one exposure and never retriggers it. */
 interface CameraSingleExposureCapable {
+    val supportsSingleExposure: Boolean get() = true
     fun startSingleExposure(callback: FrameCallback)
 }
 

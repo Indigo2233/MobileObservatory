@@ -146,7 +146,6 @@ require(!phoneSequenceTest || (sequenceEnabled && !emulatorTest)) {
 
 val observatoryBuildId =
     providers.gradleProperty("observatoryBuildId").orNull?.takeIf { it.isNotBlank() } ?: "development"
-val qhy600Live16Test = providers.gradleProperty("qhy600Live16Test").orNull == "true"
 
 val rustStackAccumulatorDirectory = file("src/main/rust/stack_accumulator")
 val rustPlanetaryStackDirectory = file("src/main/rust/planetary_stack")
@@ -557,7 +556,6 @@ android {
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
         buildConfigField("boolean", "EMULATOR_TEST", emulatorTest.toString())
-        buildConfigField("boolean", "QHY600_LIVE16_TEST", qhy600Live16Test.toString())
         buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(updateManifestUrl))
         buildConfigField(
             "String",

@@ -48,6 +48,15 @@ class PointingReferencePreflightTest {
         assertNull(PointingReferencePreflight.issue(ready))
     }
 
+    @Test fun continuousPreviewCanSupplyAReferenceOnlyThroughItsIndependentExposure() {
+        val continuous = ready.copy(camera = camera.copy(acquisitionGeneration = null, canAcquireFreshReference = true))
+        assertNull(PointingReferencePreflight.issue(continuous))
+        assertNull(PointingReferencePreflight.issue(continuous, singleExposure = true))
+        assertEquals(PointingReferenceIssue.PREVIEW, PointingReferencePreflight.issue(continuous.copy(previewPaused = true)))
+        assertEquals(PointingReferenceIssue.BUSY,
+            PointingReferencePreflight.issue(continuous.copy(recordingBusy = true), singleExposure = true))
+    }
+
     @Test fun sourceCropMustIncludeThePhysicalAxisInItsActualVendorCoordinateDomain() {
         assertEquals(PointingReferenceIssue.OPTICAL_AXIS,
             PointingReferencePreflight.issue(ready.copy(camera = camera.copy(roi = Roi(0, 0, 128, 128)))))

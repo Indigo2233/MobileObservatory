@@ -1048,6 +1048,7 @@ class MountModule(
         maxIterations: Int = PrecisionGotoMath.MAX_ITERATIONS,
         toleranceArcmin: Double = PrecisionGotoMath.TOLERANCE_ARCMIN,
         ownerToken: String? = null,
+        onFinished: suspend () -> Unit = {},
         captureAndSolve: suspend (hint: MountCoordinates?) -> MountCoordinates
     ): Boolean {
         if (!controller.isConnected) {
@@ -1207,6 +1208,7 @@ class MountModule(
                 }
             } finally {
                 _mountBusy.value = false
+                withContext(kotlinx.coroutines.NonCancellable) { onFinished() }
             }
         }
         if (!started) {

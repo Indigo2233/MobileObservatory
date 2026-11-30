@@ -4,7 +4,6 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.util.Log
-import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.camera.*
 import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, CameraOffsetCapable,
+class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, CameraSingleExposureCapable, CameraOffsetCapable,
     CameraNativeReadoutModeCapable, CameraUsbBandwidthCapable, CameraBinningCapable, CoolingCapable by cooling {
 
     constructor() : this(QhyCooling())
@@ -27,8 +26,11 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         ) else null
     private val captureGeneration = CaptureGeneration()
     override val scienceCaptureGeneration get() = captureGeneration.scienceGeneration
-    override val requiresHighBitScienceCapture get() = !useSingleFrameMode
-    override val recordsLiveViewAsScience get() = !isLive16Test(currentPixelFormat)
+    override val requiresHighBitScienceCapture get() = !currentPixelFormat.isHighBit
+    override val supportsSingleExposure get() = isQhy600m && currentPixelFormat == PixelFormat.MONO16
+    private val isQhy600m get() = cameraInfo?.name.equals("QHY600M", ignoreCase = true)
+    internal val isContinuous16Capture get() = _isCapturing.value && !useSingleFrameMode && supportsSingleExposure
+    @Volatile private var continuous16Rejected = false
     override val retainLargeExposuresOnDisk = true
     private var captureStopFailed = false
     @Volatile override var lastCaptureError: String? = null; private set
@@ -37,6 +39,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     companion object {
         private const val TAG = "QhyCamera"
         internal const val MAX_RETAINED_FRAME_BYTES = 64 * 1024 * 1024
+        private const val LIVE16_MAX_EXPOSURE_US = 1_000_000f
     }
 
     private val _isOpen = MutableStateFlow(false)
@@ -115,6 +118,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
 
     fun open(cameraId: String): Boolean {
         includeOverscan = false
+        continuous16Rejected = false
         if (!openInternal(cameraId, singleFrame = false)) return false
         try {
             cooling.connect()
@@ -400,7 +404,22 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         } finally { CameraSdkLease.process.release("qhy", this) }
     }
 
-    @Synchronized override fun startCapture(callback: FrameCallback) {
+    @Synchronized override fun startCapture(callback: FrameCallback) = startAcquisition(callback)
+
+    @Synchronized override fun startSingleExposure(callback: FrameCallback) {
+        check(supportsSingleExposure && isCaptureStopped)
+        startAcquisition(callback, oneExposure = true)
+    }
+
+    @Synchronized internal fun startPreviewCapture(callback: FrameCallback, requireVerifiedFrames: Boolean = false) {
+        val area = effectiveArea
+        val continuous = supportsSingleExposure && !requireVerifiedFrames && !continuous16Rejected && currentNativeReadoutModeId == "1" &&
+            !longExposureEnabled && currentExposureUs <= LIVE16_MAX_EXPOSURE_US && !includeOverscan &&
+            currentBin == 1 && area != null && currentRoi == Roi(0, 0, area.width, area.height)
+        startAcquisition(callback, continuous16 = continuous)
+    }
+
+    private fun startAcquisition(callback: FrameCallback, continuous16: Boolean = false, oneExposure: Boolean = false) {
         check(binningStateValid) { "Camera binning state is unknown; reconnect camera" }
         if (!captureConfigurationValid) {
             reportCaptureFailure("QHY readout configuration could not be restored; reconnect camera")
@@ -412,7 +431,19 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             return
         }
         lastCaptureError = null
-        val singleFrame = useSingleFrameMode
+        val singleFrame = currentPixelFormat.isHighBit && !continuous16
+        val requestedExposure = currentExposureUs
+        val requestedGain = currentGain
+        val requestedRoi = currentRoi
+        val requestedBin = currentBin
+        if (singleFrame != useSingleFrameMode && !changeReadout(currentNativeReadoutModeId.toInt(),
+                currentPixelFormat, includeOverscan, singleFrame)) {
+            if (continuous16 && captureConfigurationValid) {
+                continuous16Rejected = true
+                startAcquisition(callback)
+            } else reportCaptureFailure("QHY acquisition mode could not be configured")
+            return
+        }
         val verified = runCatching {
             val exposure = QhyccdJni.getParam(QhyccdJni.CONTROL_EXPOSURE).toFloat()
             val gain = QhyccdJni.getParam(QhyccdJni.CONTROL_GAIN).toFloat()
@@ -420,10 +451,22 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             else { currentExposureUs = exposure; currentGain = gain; true }
         }.getOrDefault(false)
 
+        if (oneExposure && (!verified || currentExposureUs != requestedExposure || currentGain != requestedGain ||
+                currentRoi != requestedRoi || currentBin != requestedBin)) {
+            reportCaptureFailure("QHY single exposure settings could not be verified")
+            return
+        }
+
         if (!singleFrame) {
             val ret = QhyccdJni.beginLive()
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
                 reportCaptureFailure("BeginQHYCCDLive failed: $ret")
+                if (continuous16 && runCatching { QhyccdJni.stopLive() == QhyccdJni.QHYCCD_SUCCESS }.getOrDefault(false)) {
+                    continuous16Rejected = true
+                    startAcquisition(callback)
+                } else if (continuous16) {
+                    captureStopFailed = true
+                }
                 return
             }
         }
@@ -432,7 +475,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         frameCallback = callback
         _isCapturing.value = true
         captureThread = Thread({
-            captureLoop(generation, singleFrame, callback)
+            captureLoop(generation, singleFrame, oneExposure, callback)
         }, if (singleFrame) "QHY-SingleFrame" else "QHY-CaptureThread").apply { isDaemon = true; start() }
     }
 
@@ -441,7 +484,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         FileLogger.e(TAG, message, cause)
     }
 
-    private fun captureLoop(generation: Long, singleFrame: Boolean, callback: FrameCallback) {
+    private fun captureLoop(generation: Long, singleFrame: Boolean, oneExposure: Boolean, callback: FrameCallback) {
         val roi = currentRoi
         val format = currentPixelFormat
         val mode = if (singleFrame) "single" else "live"
@@ -457,7 +500,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             FileLogger.i(TAG, "Capture loop: mode=$mode ${roi.width}x${roi.height} fmt=$format " +
                 "frameBytes=$frameBytes nativeBytes=$capacity usbLink=$usbLink")
             QhyccdJni.withFrameBuffer(capacity) { buffer ->
-                readFrames(generation, singleFrame, callback, buffer)
+                readFrames(generation, singleFrame, oneExposure, callback, buffer)
             }
         } catch (_: InterruptedException) {
             // A stop can interrupt the wait between SDK reads.
@@ -466,6 +509,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             bufferPool.clear()
             reportCaptureFailure("Insufficient memory for QHY $mode capture: ${roi.width}x${roi.height} $format", oom)
         } catch (e: Exception) {
+            if (e is Continuous16FrameException) continuous16Rejected = true
             reportCaptureFailure("QHY $mode capture failed: ${e.message}", e)
         } finally {
             // On an allocation or readout failure the SDK may still be streaming.
@@ -473,12 +517,15 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         }
     }
 
-    private fun readFrames(generation: Long, singleFrame: Boolean, callback: FrameCallback, buffer: ByteBuffer) {
+    private class Continuous16FrameException(message: String) : IllegalStateException(message)
+
+    private fun readFrames(generation: Long, singleFrame: Boolean, oneExposure: Boolean, callback: FrameCallback, buffer: ByteBuffer) {
         val info = IntArray(4)
-        val live16Test = !singleFrame && isLive16Test(currentPixelFormat)
+        val continuous16 = !singleFrame && supportsSingleExposure
         val startup = if (singleFrame) null else CaptureStartupBarrier()
         val readOperation = if (singleFrame) "GetSingleFrame" else "GetLiveFrame"
         var nextWarningNs = System.nanoTime()
+        var lastValidFrameNs = nextWarningNs
         var timing = CaptureTiming(nextWarningNs)
         var failures = 0L
         var firstFrame = true
@@ -511,6 +558,10 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             timing.sdkReadNs += readEndNs - readStartNs
             if (!captureGeneration.isActive(generation)) return
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
+                check(!oneExposure) { "$operation failed: $ret" }
+                if (continuous16 && readEndNs - lastValidFrameNs > 12_000_000_000L) {
+                    throw Continuous16FrameException("No valid QHY600M continuous frame in 12 seconds")
+                }
                 failures++
                 timing.retries++
                 if (readEndNs - nextWarningNs >= 0) {
@@ -525,6 +576,13 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             }
 
             val (width, height, bits, channels) = info
+            if (continuous16) {
+                val roi = currentRoi
+                if (bits != 16 || channels != 1 || width != roi.width || height != roi.height) {
+                    throw Continuous16FrameException(
+                        "QHY600M continuous mode expected ${roi.width}x${roi.height} MONO16, got ${width}x$height bits=$bits ch=$channels")
+                }
+            }
             check(bits in 8..16 && (channels == 1 || channels == 3)) {
                 "Unsupported QHY frame: ${width}x$height bits=$bits channels=$channels"
             }
@@ -532,10 +590,10 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 "QHY frame depth is $bits bits with ${currentPixelFormat.nativeBits}-bit transfer selected " +
                     "(readout=$currentNativeReadoutModeId)"
             }
-            if (live16Test) {
+            if (oneExposure) {
                 val roi = currentRoi
                 check(bits == 16 && channels == 1 && width == roi.width && height == roi.height) {
-                    "QHY600M Live16 test expected ${roi.width}x${roi.height} MONO16, got ${width}x$height bits=$bits ch=$channels"
+                    "QHY600M single exposure returned unexpected geometry or depth: ${width}x$height bits=$bits ch=$channels"
                 }
             }
             val format = resolvePixelFormat(bits, channels)
@@ -554,7 +612,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             val frame = FrameData(
                 data = pixels, width = width, height = height, pixelFormat = format,
                 frameId = frameCounter.incrementAndGet(), timestamp = System.nanoTime(),
-                captureGeneration = generation, previewOnly = live16Test || startup?.acceptCompleteFrame() == false
+                captureGeneration = generation, previewOnly = startup?.acceptCompleteFrame() == false
             )
             lastCaptureError = null
             failures = 0
@@ -577,6 +635,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 if (largeFrame) releaseLargeFrame(pixels, reuse = false)
             }
             val callbackEndNs = System.nanoTime()
+            lastValidFrameNs = callbackEndNs
             timing.frames++
             timing.leaseNs += copyStartNs - leaseStartNs
             timing.copyNs += copyEndNs - copyStartNs
@@ -585,6 +644,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 timing.cacheIoCalls++
                 timing.cacheNs += frameCacheIoNs
             }
+            if (oneExposure) return
         }
     }
 
@@ -707,15 +767,14 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         return changeReadout(mode, format ?: currentPixelFormat, overscan)
     }
 
-    private fun changeReadout(mode: Int, format: PixelFormat, overscan: Boolean): Boolean {
+    private fun changeReadout(mode: Int, format: PixelFormat, overscan: Boolean,
+                              single: Boolean = format.isHighBit): Boolean {
         if (!_isOpen.value || !captureConfigurationValid) return false
         val previousMode = currentNativeReadoutModeId.toInt()
         val previousFormat = currentPixelFormat
         val previousOverscan = includeOverscan
-        if (mode == previousMode && format == previousFormat && overscan == previousOverscan) return true
         val previousSingle = useSingleFrameMode
-        val live16Test = isLive16Test(format)
-        val single = format.nativeBits > 8 && !live16Test
+        if (mode == previousMode && format == previousFormat && overscan == previousOverscan && single == previousSingle) return true
         val callback = frameCallback
         if (_isCapturing.value) stopCapture()
         if (captureThread?.isAlive == true || captureStopFailed) return false
@@ -723,7 +782,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
 
         val settings = ReadoutSettings(currentRoi, binnedCaptureArea,
             currentBin, currentExposureUs, currentGain, currentOffset.takeIf { offsetSupported }, currentUsbBandwidth)
-        val needsInit = mode != previousMode || single != previousSingle || live16Test != isLive16Test(previousFormat)
+        val needsInit = mode != previousMode || single != previousSingle
         if (needsInit) cooling.pause()
         val applied = try {
             val changed = runCatching {
@@ -733,7 +792,6 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
 
             if (changed) {
                 currentPixelFormat = format
-                if (live16Test) FileLogger.i(TAG, "QHY600M Live16 test enabled: readout=$mode preview only")
             } else {
                 captureConfigurationValid = runCatching {
                     if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, previousOverscan,
@@ -750,10 +808,6 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         if (captureConfigurationValid && callback != null) startCapture(callback)
         return applied
     }
-
-    private fun isLive16Test(format: PixelFormat): Boolean =
-        BuildConfig.QHY600_LIVE16_TEST && format == PixelFormat.MONO16 &&
-            cameraInfo?.name.equals("QHY600M", ignoreCase = true)
 
     private data class ReadoutSettings(
         val roi: Roi,

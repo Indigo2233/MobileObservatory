@@ -992,21 +992,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setRecordFormat(label: String) {
-        _recordFormat.value = when (label) {
+        selectRecordFormat(when (label) {
             "PSER" -> RecordFormat.PSER
             "MP4" -> RecordFormat.MP4
             "FITS" -> RecordFormat.FITS
             else -> RecordFormat.SER
-        }
+        })
     }
 
     fun toggleRecordFormat() {
-        _recordFormat.value = when (_recordFormat.value) {
+        selectRecordFormat(when (_recordFormat.value) {
             RecordFormat.SER -> RecordFormat.PSER
             RecordFormat.PSER -> RecordFormat.MP4
             RecordFormat.MP4 -> RecordFormat.FITS
             RecordFormat.FITS -> RecordFormat.SER
-        }
+        })
+    }
+
+    private fun selectRecordFormat(format: RecordFormat): Unit = synchronized(recordingLifecycleLock) {
+        val previous = _recordFormat.value
+        if (format == previous || _isRecording.value || recordingWriteSession != null ||
+            pointingCaptureOwned.get() || frameSnapshots.currentState != null) return@synchronized
+        val cam = cameraManager.activeCamera
+        if (cam is QhyCamera && cam.supportsSingleExposure &&
+            (previous == RecordFormat.FITS) != (format == RecordFormat.FITS) &&
+            stacking.live.state.value.phase != LiveStackPhase.RUNNING) {
+            changeCaptureSettings(cam) { _recordFormat.value = format }
+        } else _recordFormat.value = format
     }
 
     fun setRecordLimit(limit: RecordLimit) {
@@ -1203,7 +1215,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         bindCoolingFlows(cam)
                         bindEnvironmentFlows(cam)
                         _previewPaused.value = false
-                        startPreview()
+                        if (cam is QhyCamera) withContext(Dispatchers.IO) {
+                            captureSettingsMutex.withLock {
+                                if (cameraManager.activeCamera === cam && !_previewPaused.value && !cam.isCapturing.value) startPreview()
+                            }
+                        } else startPreview()
                     }
                     is ConnectionState.Error -> {
                         _statusMessage.value = state.message
@@ -1512,6 +1528,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             decDeg = jnowDec,
             toleranceArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin),
             ownerToken = ownerToken,
+            onFinished = {
+                val qhy = camera as? QhyCamera
+                if (qhy != null && pausedQhyForCentering.compareAndSet(qhy, null)) resumeQhyAfterCentering(qhy)
+            },
             captureAndSolve = { hint ->
                 check(cameraManager.activeCamera === camera) { app.getString(R.string.wfp_configuration_changed) }
                 captureAndSolveForPrecisionGoto(hint, options)
@@ -1547,10 +1567,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     check(cameraManager.activeCamera === camera) { app.getString(R.string.polar_capture_no_camera) }
                     val startedUtc = System.currentTimeMillis()
                     val started = android.os.SystemClock.elapsedRealtime()
+                    var capturedExposureUs = camera.currentExposureUs
                     val file = captureTempFitsForPlateSolve(options.exposureUs, options.gain,
-                        options.focalLengthMm?.toFloat(), preferFullFrame = true) { roi, scale ->
+                        options.focalLengthMm?.toFloat(), preferFullFrame = true, restoreQhySettings = true) { roi, scale ->
                         captureRoi = roi
                         captureRoiScale = scale
+                        capturedExposureUs = camera.currentExposureUs
                     }
                     val ended = android.os.SystemClock.elapsedRealtime()
                     check(kotlin.math.abs((System.currentTimeMillis() - startedUtc) - (ended - started)) <= 250) {
@@ -1558,7 +1580,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     // Includes stop/readout/file-writing time as a conservative timing bound.
                     captureStamp = com.indigo.mobileobservatory.pointing.ObservationStamp(startedUtc + (ended - started) / 2,
-                        (started + ended) / 2, (camera.currentExposureUs / 1000).toLong(), (ended - started + 1) / 2)
+                        (started + ended) / 2, (capturedExposureUs / 1000).toLong(), (ended - started + 1) / 2)
                     captureFile = file
                     file
                 },
@@ -2715,6 +2737,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
         val runEpoch = previewEpoch.nextRun()
         clearDisplayedScienceFrame()
+        stackFrameGeometry = null
         val selection = loadCameraCfa(cam)
         val colorIdentity = "${CameraReferenceIdentity.of(cam)}|$selection|${cameraCfaLayoutIdentity(cam)}"
         if (colorIdentity != requestedPreviewColorIdentity) { previewPipeline.stop(clearFrame = true); _previewBitmap.value = null }
@@ -2780,7 +2803,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         startExposureTimer()
-        cam.startCapture(object : FrameCallback {
+        val callback = object : FrameCallback {
             override fun onFrame(frame: FrameData) {
                 val cadence = solarRecordingCadence
                 val deliveredAtNs = if (cadence != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
@@ -2865,7 +2888,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // Ownership transfers to the preview pipeline after all synchronous readers finish.
                 submitPreview(interpretedFrame, processed, traits)
             }
-        })
+        }
+        if (cam is QhyCamera) cam.startPreviewCapture(callback, _recordFormat.value == RecordFormat.FITS)
+        else cam.startCapture(callback)
         publishBinImplementation(cam)
         runTraits.set(cameraCfaTraits(cam, selection))
         activePreviewTraits = runTraits.get()
@@ -3030,12 +3055,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return "disable_auto_exposure"
         }
         if (_previewPaused.value || !cam.isCapturing.value) return "capture_paused"
-        val key = currentStackKey() ?: return "wait_frame"
+        val key = liveStackPlanningKey() ?: return "wait_frame"
         return stacking.liveInputIssue(key)
     }
 
     fun liveStackDiagnostic(): com.indigo.mobileobservatory.stacking.LiveInputDiagnostic? {
-        val key = currentStackKey() ?: return null
+        val key = liveStackPlanningKey() ?: return null
         return stacking.liveInputBudgetSnapshot(key)
     }
 
@@ -3048,7 +3073,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             liveStackStartIssue() !in setOf("processing_size", "memory_budget")) return null
         val cam = cameraManager.activeCamera as? CameraBinningCapable ?: return null
         val info = cameraManager.activeCamera?.cameraInfo ?: return null
-        val key = currentStackKey() ?: return null
+        val key = liveStackPlanningKey() ?: return null
         return LiveStackAdmission.recommendHardwareBin(key, info.sensorWidth, info.sensorHeight,
             cam.supportedHardwareBins, stacking.liveMemoryBudgetBytes)
     }
@@ -3060,6 +3085,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (context.blockedReason != null) return null
         val target = stacking.liveMemoryBudgetBytes
         return StackRoiPlanner.maximum(context.copy(budgetBytes = target), StackRoiAspect.SENSOR)
+    }
+
+    private fun liveStackPlanningKey(): StackSessionKey? {
+        val cam = cameraManager.activeCamera ?: return null
+        return currentStackKey() ?: if (cam is QhyCamera && cam.isContinuous16Capture) captureSettingsSnapshot(cam) else null
     }
 
     fun useRecommendedLiveStackRoi() {
@@ -3201,8 +3231,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resumeCaptureForStacking() {
-        if (pointingCaptureOwned.get()) { _statusMessage.value = app.getString(R.string.polar_capture_busy); return }
         val cam = cameraManager.activeCamera ?: return
+        if (pointingCaptureOwned.get() || pausedQhyForCentering.get() === cam) {
+            _statusMessage.value = app.getString(R.string.polar_capture_busy)
+            return
+        }
         _previewPaused.value = false
         synchronizePreviewCapture(cam)
     }
@@ -3314,6 +3347,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (recordWriteQueue.remainingCapacity() == 0) { reportRecordingDrop(); return }
         val size = frame.width.toLong() * frame.height * frame.pixelFormat.bytesPerPixel
         if (size > frame.data.size || size > Int.MAX_VALUE) { reportRecordingDrop(); return }
+        // At full QHY600M resolution one queued RAW16 frame is about 122 MB.
+        if (size > QhyCamera.MAX_RETAINED_FRAME_BYTES && cameraManager.activeCamera is QhyCamera && recordWriteQueue.isNotEmpty()) {
+            reportRecordingDrop()
+            return
+        }
         val copy = recordBufferPool.acquire(size.toInt())
         System.arraycopy(frame.data, 0, copy, 0, size.toInt())
         if (!recordWriteQueue.offer(frame.copy(data = copy))) {
@@ -3952,7 +3990,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun togglePreviewPause() {
         val cam = cameraManager.activeCamera ?: return
         val newPaused = !_previewPaused.value
-        if (!newPaused && pointingCaptureOwned.get()) { _statusMessage.value = app.getString(R.string.polar_capture_busy); return }
+        if (pausedQhyForCentering.get() === cam ||
+            pointingCaptureOwned.get() && (!newPaused || cam is QhyCamera && cam.supportsSingleExposure)) {
+            _statusMessage.value = app.getString(R.string.polar_capture_busy)
+            return
+        }
         _previewPaused.value = newPaused
         if (newPaused) {
             cancelPendingFrameSnapshot("preview_paused")
@@ -4254,7 +4296,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _statusMessage.value = app.getString(R.string.camera_cfa_busy_settings)
             return@synchronized
         }
-        if (pointingCaptureOwned.get()) { _statusMessage.value = "Reference capture in progress"; return }
+        if (pointingCaptureOwned.get() || source is QhyCamera && precisionGotoProgress.value.isActive) {
+            _statusMessage.value = app.getString(R.string.polar_capture_busy)
+            return
+        }
         // A timed-out old worker still owns its file and queue until final cleanup returns.
         if (_isRecording.value) return
         if (recordingWriteSession != null || currentRecordingFile != null || hasOpenRecorder()) {
@@ -4279,6 +4324,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         try {
             val cam = cameraManager.activeCamera ?: return
+            if (fmt == RecordFormat.FITS && cam is QhyCamera && cam.isContinuous16Capture) {
+                _statusMessage.value = app.getString(R.string.polar_exposure_capture_busy)
+                return
+            }
             if (fmt != RecordFormat.MP4 &&
                 (!cam.recordsLiveViewAsScience || cam.currentPixelFormat == PixelFormat.RGB24)) {
                 _statusMessage.value = app.getString(R.string.dslr_live_view_not_science)
@@ -4407,13 +4456,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    internal fun solarCaptureKey(): StackSessionKey {
+    internal fun solarCaptureKey(): StackSessionKey = solarCaptureKey(allowContinuousPreview = false)
+
+    private fun solarCaptureKey(allowContinuousPreview: Boolean): StackSessionKey {
         val cam = checkNotNull(cameraManager.activeCamera) { "Connect the science camera." }
         check(cam !is SimulatedCamera && cam !is com.indigo.mobileobservatory.simulation.VirtualCamera &&
             cam.isOpen.value && cam.isCapturing.value && !_previewPaused.value
         ) { "Resume the live science camera preview." }
-        val key = checkNotNull(currentStackKey()?.rawCaptureKey()) {
-            "Wait for the current camera settings and disable auto exposure."
+        val key = checkNotNull((currentStackKey() ?: if (allowContinuousPreview && cam is QhyCamera && cam.isContinuous16Capture &&
+            pendingCaptureChanges.get() == 0 && !filterWheelMoving.value && autoExposureController.mode == AutoExposureMode.OFF) {
+            captureSettingsSnapshot(cam)
+        } else null)?.rawCaptureKey()) {
+            if (cam is QhyCamera && cam.isContinuous16Capture) "Apply a spectral ROI before starting the solar scan."
+            else "Wait for the current camera settings and disable auto exposure."
         }
         check(key.format.isMono && key.width >= 32 && key.height >= 8) { "Select a monochrome spectral ROI." }
         return key
@@ -4421,14 +4476,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal suspend fun recommendSolarRoi(): Roi = withContext(Dispatchers.IO) {
         val camera = checkNotNull(cameraManager.activeCamera)
-        val key = solarCaptureKey()
+        val continuous = camera is QhyCamera && camera.isContinuous16Capture
+        val key = solarCaptureKey(allowContinuousPreview = continuous)
         val generation = camera.scienceCaptureGeneration
         check(!_isRecording.value && !_recordingFinalizing.value && !_roiApplying.value)
-        val snapshot = checkNotNull(awaitFrameSnapshotWithTraits(5_000, "solar_roi")) {
-            app.getString(R.string.capture_snapshot_pending)
-        }
+        val snapshot = if (continuous && camera is QhyCamera) withQhyPreviewOwnership(camera) {
+            check(solarCaptureKey(allowContinuousPreview = true) == key)
+            withQhyCaptureStopped(camera) {
+                com.indigo.mobileobservatory.camera.captureSingleExposureFrame(camera, timeoutMs = 10_000,
+                    checkCamera = { check(cameraManager.activeCamera === camera && camera.isOpen.value) },
+                    snapshot = { CameraCfaLayout.ownedSnapshot(CameraCfaLayout.interpret(it, _cameraCfa.value),
+                        cameraCfaTraits(camera, _cameraCfa.value)) })
+            }
+        } else awaitFrameSnapshotWithTraits(5_000, "solar_roi")
+        checkNotNull(snapshot) { app.getString(R.string.capture_snapshot_pending) }
         val frame = snapshot.frame
-        check(frame.captureGeneration == generation && frame.pixelFormat.isMono &&
+        check((continuous || frame.captureGeneration == generation) && frame.pixelFormat.isMono &&
             frame.width == key.width && frame.height == key.height &&
             snapshot.traits?.alignment == com.indigo.mobileobservatory.stacking.SampleAlignment.RIGHT)
         val file = File.createTempFile("solar-roi-", ".ser", app.cacheDir)
@@ -4449,8 +4512,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
             currentCoroutineContext().ensureActive()
-            check(cameraManager.activeCamera === camera && camera.scienceCaptureGeneration == generation &&
-                solarCaptureKey() == key && !_isRecording.value && !_recordingFinalizing.value && !_roiApplying.value)
+            check(cameraManager.activeCamera === camera && (continuous || camera.scienceCaptureGeneration == generation) &&
+                solarCaptureKey(allowContinuousPreview = continuous) == key && !_isRecording.value && !_recordingFinalizing.value && !_roiApplying.value)
             check(analysis.confidence > 0 && analysis.validColumns >= 8) {
                 app.getString(R.string.solar_capture_line_missing)
             }
@@ -4648,6 +4711,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _statusMessage.value = app.getString(R.string.sim_camera_capture_done)
             return
         }
+        if (pointingCaptureOwned.get() || cameraManager.activeCamera is QhyCamera && precisionGotoProgress.value.isActive) {
+            _statusMessage.value = app.getString(R.string.polar_capture_busy)
+            return
+        }
         when (_captureFormat.value) {
             CaptureFormat.FITS -> captureFits()
             CaptureFormat.JPG -> captureJpg()
@@ -4656,6 +4723,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun captureTempFitsForPlateSolve(requestedExposureUs: Float? = null, requestedGain: Float? = null,
         focalLengthMm: Float? = null, preferFullFrame: Boolean = false,
+        restoreQhySettings: Boolean = false,
         onCaptureGeometry: (Roi, Int) -> Unit = { _, _ -> }): File? = withContext(Dispatchers.IO) {
         captureSettingsMutex.withLock {
             _virtualObservation.value?.let { session ->
@@ -4699,6 +4767,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (pendingCaptureChanges.get() != 0) rejectPolarCapture("settings_pending", R.string.polar_settings_busy)
             if (!pointingCaptureOwned.compareAndSet(false, true))
                 rejectPolarCapture("capture_owned", R.string.polar_capture_owned)
+            val deferPreview = restoreQhySettings && precisionGotoProgress.value.isActive
+            val resumePreview = restoreQhySettings && cam is QhyCamera && cam.isContinuous16Capture && !_previewPaused.value
+            if (resumePreview && deferPreview && cam is QhyCamera) pausedQhyForCentering.set(cam)
+            val previewExposure = cam.currentExposureUs
+            val previewGain = cam.currentGain
+            val previewLongExposure = cam.longExposureEnabled
             try {
                 _previewPaused.value = true
                 cancelPendingFrameSnapshot("polar_capture_started")
@@ -4790,7 +4864,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _roi.value = cam.currentRoi
                     }
                 }
-            } finally { pointingCaptureOwned.set(false) }
+            } finally {
+                try {
+                    if (resumePreview && cam is QhyCamera) withContext(NonCancellable) {
+                        if (cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCaptureStopped) {
+                            if (cam.currentExposureUs != previewExposure) cam.setExposureTime(previewExposure)
+                            if (cam.currentGain != previewGain) cam.setGain(previewGain)
+                            cam.longExposureEnabled = previewLongExposure
+                            _longExposureEnabled.value = previewLongExposure
+                            _exposureUs.value = cam.currentExposureUs
+                            syncGainState(cam)
+                            refreshExposureUiLimits()
+                            if (!deferPreview) {
+                                _previewPaused.value = false
+                                restoreQhyCapturePreview(cam)
+                            }
+                        }
+                    }
+                } finally { pointingCaptureOwned.set(false) }
+            }
         }
     }
 
@@ -5026,9 +5118,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         singleExposure: SolveCaptureSettings? = null): Camera {
         val camera = cameraManager.activeCamera
         check(expectedCamera == null || camera === expectedCamera) { app.getString(R.string.wfp_configuration_changed) }
-        val state = PointingReferenceState(camera?.let { PointingReferenceCameraState.of(it).let { state ->
-            if (singleExposure != null) state.copy(exposureUs = singleExposure.exposureUs) else state
-        } }, d50Manager.status().installed,
+        val state = PointingReferenceState(camera?.let {
+            PointingReferenceCameraState.of(it).copy(
+                exposureUs = singleExposure?.exposureUs ?: it.currentExposureUs,
+                canAcquireFreshReference = it is QhyCamera && it.isContinuous16Capture
+            )
+        }, d50Manager.status().installed,
             recordingBusy = _isRecording.value || recordingWriteSession != null || currentRecordingFile != null,
             liveStackBusy = stacking.live.state.value.phase == LiveStackPhase.RUNNING,
             calibrationBusy = stacking.calibration.state.value.busy,
@@ -5087,18 +5182,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val referenceFocalLength = pointingOpticsConfiguration().primaryReferenceFocalLengthMm()
                 val capture = captureSettingsMutex.withLock {
                     synchronized(recordingLifecycleLock) { requirePointingReferenceReady(ownedByThisCapture = true, expectedCamera = cam) }
-                    cam.stopCapture()
                     val startedUtc = System.currentTimeMillis()
                     val started = android.os.SystemClock.elapsedRealtime()
-                    try { startPreview() } catch (t: Throwable) {
-                        if (!cam.isCapturing.value && cameraManager.activeCamera === cam) runCatching { startPreview() }
-                        throw t
+                    val frame = if (cam is QhyCamera && cam.isContinuous16Capture) {
+                        withQhySingleExposure(cam) { it.frame }
+                    } else {
+                        cam.stopCapture()
+                        try { startPreview() } catch (t: Throwable) {
+                            if (!cam.isCapturing.value && cameraManager.activeCamera === cam) runCatching { startPreview() }
+                            throw t
+                        }
+                        val generation = requireNotNull(cam.scienceCaptureGeneration)
+                        val fresh = awaitFrameSnapshot(PointingReferencePreflight.FRAME_TIMEOUT_MS, "pointing_reference")
+                            ?: error(app.getString(R.string.precision_goto_no_frame))
+                        check(fresh.captureGeneration == generation && cam.scienceCaptureGeneration == generation && cameraManager.activeCamera === cam)
+                            { "Camera settings changed during reference capture" }
+                        fresh
                     }
-                    val generation = requireNotNull(cam.scienceCaptureGeneration)
-                    val frame = awaitFrameSnapshot(PointingReferencePreflight.FRAME_TIMEOUT_MS, "pointing_reference") ?: error(app.getString(R.string.precision_goto_no_frame))
                     val ended = android.os.SystemClock.elapsedRealtime()
-                    check(frame.captureGeneration == generation && cam.scienceCaptureGeneration == generation && cameraManager.activeCamera === cam)
-                        { "Camera settings changed during reference capture" }
                     check(kotlin.math.abs((System.currentTimeMillis() - startedUtc) - (ended - started)) <= 250)
                         { "Clock changed during reference capture" }
                     val midpoint = (started + ended) / 2
@@ -5198,6 +5299,78 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         ) ?: error(app.getString(R.string.polar_capture_timeout, timeout / 1000, exposure / 1_000_000f,
             cam.lastCaptureError ?: app.getString(R.string.polar_capture_no_sdk_error)))
+    }
+
+    /** The caller holds the settings mutex and owns the camera for this exposure. */
+    private suspend fun <T> withQhySingleExposure(cam: QhyCamera, useFrame: suspend (TimedScienceExposure) -> T): T =
+        withQhyCaptureStopped(cam) {
+            useFrame(acquireScienceExposure(cam, cam.currentExposureUs, cam.currentGain,
+                cam.currentRoi, _binning.value, cam.currentPixelFormat))
+        }
+
+    private suspend fun <T> withQhyCaptureStopped(cam: QhyCamera, capture: suspend () -> T): T {
+        previewEpoch.invalidate()
+        previewPipeline.stop(clearFrame = false)
+        stopExposureTimer()
+        scienceProvenance.clear()
+        _scienceCaptureReady.value = false
+        try {
+            withContext(NonCancellable) { cam.stopCapture() }
+            check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
+            currentCoroutineContext().ensureActive()
+            return capture()
+        } finally {
+            withContext(NonCancellable) {
+                if (cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCaptureStopped && !_previewPaused.value) {
+                    restoreQhyCapturePreview(cam)
+                }
+            }
+        }
+    }
+
+    private fun restoreQhyCapturePreview(cam: QhyCamera) {
+        try {
+            startPreview()
+            check(cam.isCapturing.value) { cam.lastCaptureError.orEmpty() }
+        } catch (failure: Exception) {
+            FileLogger.e(TAG, "Could not restore QHY preview", failure)
+            _previewPaused.value = true
+            _statusMessage.value = app.getString(R.string.capture_error_detail, failure.message.orEmpty())
+        }
+    }
+
+    private val pausedQhyForCentering = AtomicReference<QhyCamera?>(null)
+
+    private suspend fun resumeQhyAfterCentering(cam: QhyCamera) = withContext(Dispatchers.IO) {
+        captureSettingsMutex.withLock {
+            if (cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCaptureStopped && _previewPaused.value) {
+                _previewPaused.value = false
+                restoreQhyCapturePreview(cam)
+            }
+        }
+    }
+
+    private suspend fun <T> withQhyPreviewOwnership(cam: QhyCamera, capture: suspend () -> T): T = captureSettingsMutex.withLock {
+        synchronized(recordingLifecycleLock) {
+            check(cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCapturing.value &&
+                !_previewPaused.value && !_isRecording.value && recordingWriteSession == null &&
+                currentRecordingFile == null && frameSnapshots.currentState == null && pendingCaptureChanges.get() == 0 &&
+                !precisionGotoProgress.value.isActive && autoExposureController.mode == AutoExposureMode.OFF &&
+                pointingCaptureOwned.compareAndSet(false, true)) {
+                app.getString(R.string.polar_exposure_capture_busy)
+            }
+        }
+        try { capture() }
+        finally { pointingCaptureOwned.set(false) }
+    }
+
+    private suspend fun captureQhyFitsFrame(cam: QhyCamera): DisplayedScienceFrame = withQhyPreviewOwnership(cam) {
+        val exposure = cam.currentExposureUs
+        val gain = cam.currentGain
+        withQhySingleExposure(cam) { capture ->
+            DisplayedScienceFrame(capture.frame, cameraCfaTraits(cam, _cameraCfa.value), exposure, gain,
+                capture.exposureStartedAt.toEpochMilli() + (exposure / 1000f).toLong())
+        }
     }
 
     suspend fun captureSequenceLight(
@@ -5367,10 +5540,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val target = CaptureTargetNames.canonical(_targetName.value) // Snapshot the capture task before awaiting a frame.
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // The still must be the picture on screen. A long exposure delivers its
-                // frame long after the shutter closed, so waiting for a fresh frame here
-                // would save an unrelated exposure.
-                awaitDisplayedScienceFrame(owner = "photo_fits") { displayed ->
+                val captureBin = _binning.value
+                val gainCapability = cam.gainCapability
+                val cameraInfo = cam.cameraInfo
+                val save: suspend (DisplayedScienceFrame) -> Unit = { displayed ->
                     val frame = displayed.frame
                     val dir = File(
                         getApplication<Application>().getExternalFilesDir("captures"),
@@ -5378,7 +5551,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     dir.mkdirs()
                     val ts = winJuposTimestamp()
-                    val info = cam.cameraInfo
+                    val info = cameraInfo
                     val cameraShort = (info?.sensorName ?: info?.name)?.replace(" ", "")?.take(20) ?: "Camera"
                     val filterPart = if (filterName != null) "-$filterName" else ""
                     val file = File(dir, "$ts-$target$filterPart-$cameraShort.fits")
@@ -5388,16 +5561,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         frame = frame,
                         exposureSeconds = displayed.exposureUs / 1_000_000f,
                         gain = displayed.gain,
-                        gainKind = cam.gainCapability.kind,
-                        gainLabel = cam.gainCapability.label,
-                        gainUnit = cam.gainCapability.unit,
+                        gainKind = gainCapability.kind,
+                        gainLabel = gainCapability.label,
+                        gainUnit = gainCapability.unit,
                         gainDbEquivalent = cam.gainDbEquivalent(displayed.gain),
                         cameraName = info?.name,
                         filterName = filterName,
                         configuredFormat = frame.pixelFormat,
                         pixelSizeUm = info?.pixelSizeUm,
                         focalLengthMm = focalLengthMm,
-                        binning = _binning.value,
+                        binning = captureBin,
                         exposureStartedAt = java.time.Instant.ofEpochMilli(displayed.arrivalMs)
                             .minusMillis((displayed.exposureUs / 1000f).toLong())
                     )
@@ -5405,6 +5578,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         showCaptureNotice(app.getString(R.string.saved_file, file.name))
                     }
                 }
+                if (cam is QhyCamera && cam.isContinuous16Capture) {
+                    save(captureQhyFitsFrame(cam))
+                } else awaitDisplayedScienceFrame(owner = "photo_fits", write = save)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 Log.e(TAG, "captureFits failed", e)

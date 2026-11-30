@@ -21,7 +21,8 @@ data class PointingReferenceCameraState(
     val hardwareExposureMaxUs: Float,
     val softwareStacking: Boolean,
     val opticalCenterX: Double = sensorWidth / 2.0,
-    val opticalCenterY: Double = sensorHeight / 2.0
+    val opticalCenterY: Double = sensorHeight / 2.0,
+    val canAcquireFreshReference: Boolean = false
 ) {
     companion object {
         fun of(camera: Camera): PointingReferenceCameraState {
@@ -69,7 +70,8 @@ object PointingReferencePreflight {
         if (state.recordingBusy || state.liveStackBusy || state.calibrationBusy ||
             state.referenceBusy || state.snapshotBusy) return PointingReferenceIssue.BUSY
         if (state.settingsBusy) return PointingReferenceIssue.SETTINGS
-        if (!camera.recordsScience || !camera.rawLayoutKnown || (!singleExposure && camera.acquisitionGeneration == null) ||
+        if (!camera.recordsScience || !camera.rawLayoutKnown ||
+            (!singleExposure && !camera.canAcquireFreshReference && camera.acquisitionGeneration == null) ||
             camera.requiresHighBitStill || camera.format.isRgb) return PointingReferenceIssue.SCIENCE_MODE
         if (!state.autoExposureOff) return PointingReferenceIssue.AUTO_EXPOSURE
         if (state.filterMoving) return PointingReferenceIssue.FILTER
