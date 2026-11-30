@@ -26,9 +26,10 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
         IMPORTED_LOCATION ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libqhyccd.a
     )
 
-    add_library(qhyccd_jni SHARED qhyccd_jni.cpp)
+    add_library(qhyccd_jni SHARED qhyccd_jni.cpp qhy_usb_transfers.cpp)
     target_include_directories(qhyccd_jni PRIVATE ${CMAKE_SOURCE_DIR})
-    target_link_options(qhyccd_jni PRIVATE -nostdlib++)
+    target_link_options(qhyccd_jni PRIVATE -nostdlib++
+        -Wl,--wrap=libusb_alloc_transfer -Wl,--wrap=libusb_free_transfer -Wl,--wrap=libusb_cancel_transfer)
     target_link_libraries(qhyccd_jni
         qhyccd
         ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libusb1.0.so

@@ -4768,7 +4768,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (!pointingCaptureOwned.compareAndSet(false, true))
                 rejectPolarCapture("capture_owned", R.string.polar_capture_owned)
             val deferPreview = restoreQhySettings && precisionGotoProgress.value.isActive
-            val resumePreview = restoreQhySettings && cam is QhyCamera && cam.isContinuous16Capture && !_previewPaused.value
+            val qhy = (cam as? QhyCamera)?.takeIf {
+                restoreQhySettings && (it.supportsSingleExposure || it.canSwitchToMono16ForCentering)
+            }
+            val previewFormat = cam.currentPixelFormat
+            val resumePreview = qhy != null && cam.isCapturing.value && !_previewPaused.value
             if (resumePreview && deferPreview && cam is QhyCamera) pausedQhyForCentering.set(cam)
             val previewExposure = cam.currentExposureUs
             val previewGain = cam.currentGain
@@ -4784,6 +4788,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(NonCancellable) { cam.stopCapture() }
                 check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
                 currentCoroutineContext().ensureActive()
+                if (qhy?.canSwitchToMono16ForCentering == true) {
+                    check(qhy.setReadoutAndPixelFormat(null, PixelFormat.MONO16) && qhy.supportsSingleExposure) {
+                        app.getString(R.string.wfp_reference_science)
+                    }
+                }
                 if (requestedGain != null && requestedGain != cam.currentGain) {
                     val normalized = GainValueNormalizer.normalize(cam.gainCapability, requestedGain)
                     check(requestedGain.isFinite() && kotlin.math.abs(normalized - requestedGain) <= maxOf(1f, cam.gainCapability.step)) {
@@ -4833,6 +4842,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _roi.value = cam.currentRoi
                 }
                 try {
+                    if (useFullFrame && qhy != null) check(cam.currentRoi == qhy.fullFrameRoi) {
+                        app.getString(R.string.polar_capture_settings_changed)
+                    }
                     val exposure = cam.currentExposureUs
                     val gain = cam.currentGain
                     val roi = cam.currentRoi
@@ -4866,8 +4878,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 try {
-                    if (resumePreview && cam is QhyCamera) withContext(NonCancellable) {
-                        if (cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCaptureStopped) {
+                    if (qhy != null) withContext(NonCancellable) {
+                        if (cameraManager.activeCamera === qhy && qhy.isOpen.value && qhy.isCaptureStopped) {
+                            if (qhy.currentPixelFormat != previewFormat && !qhy.setReadoutAndPixelFormat(null, previewFormat)) {
+                                pausedQhyForCentering.compareAndSet(qhy, null)
+                                _pixelFormat.value = qhy.currentPixelFormat
+                                error(app.getString(R.string.polar_capture_settings_changed))
+                            }
                             if (cam.currentExposureUs != previewExposure) cam.setExposureTime(previewExposure)
                             if (cam.currentGain != previewGain) cam.setGain(previewGain)
                             cam.longExposureEnabled = previewLongExposure
@@ -4875,9 +4892,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             _exposureUs.value = cam.currentExposureUs
                             syncGainState(cam)
                             refreshExposureUiLimits()
-                            if (!deferPreview) {
+                            if (resumePreview && !deferPreview) {
                                 _previewPaused.value = false
-                                restoreQhyCapturePreview(cam)
+                                restoreQhyCapturePreview(qhy)
                             }
                         }
                     }
@@ -5121,7 +5138,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val state = PointingReferenceState(camera?.let {
             PointingReferenceCameraState.of(it).copy(
                 exposureUs = singleExposure?.exposureUs ?: it.currentExposureUs,
-                canAcquireFreshReference = it is QhyCamera && it.isContinuous16Capture
+                canAcquireFreshReference = it is QhyCamera && it.isContinuous16Capture,
+                canSwitchToHighBitStill = it is QhyCamera && it.canSwitchToMono16ForCentering,
+                roi = if (singleExposure != null && it is QhyCamera && it.supportsHostRoi) it.fullFrameRoi else it.currentRoi
             )
         }, d50Manager.status().installed,
             recordingBusy = _isRecording.value || recordingWriteSession != null || currentRecordingFile != null,

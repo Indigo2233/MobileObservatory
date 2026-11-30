@@ -27,8 +27,12 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     private val captureGeneration = CaptureGeneration()
     override val scienceCaptureGeneration get() = captureGeneration.scienceGeneration
     override val requiresHighBitScienceCapture get() = !currentPixelFormat.isHighBit
-    override val supportsSingleExposure get() = isQhy600m && currentPixelFormat == PixelFormat.MONO16
+    override val supportsSingleExposure get() = (isQhy600m || isQhy585m) && currentPixelFormat == PixelFormat.MONO16
     private val isQhy600m get() = cameraInfo?.name.equals("QHY600M", ignoreCase = true)
+    private val isQhy585m get() = cameraInfo?.name.equals("QHY5III585M", ignoreCase = true) ||
+        cameraInfo?.name.equals("QHY585M", ignoreCase = true)
+    internal val canSwitchToMono16ForCentering get() = isQhy585m && currentPixelFormat == PixelFormat.MONO8 &&
+        PixelFormat.MONO16 in supportedPixelFormats
     internal val isContinuous16Capture get() = _isCapturing.value && !useSingleFrameMode && supportsSingleExposure
     @Volatile private var continuous16Rejected = false
     override val retainLargeExposuresOnDisk = true
@@ -77,6 +81,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     val supportsOverscan: Boolean get() = effectiveArea != null
     private val captureArea get() = effectiveArea?.takeUnless { includeOverscan } ?: fullArea
     private val binnedCaptureArea get() = qhyBinnedArea(captureArea, currentBin)
+    internal val fullFrameRoi get() = binnedCaptureArea.let { Roi(0, 0, it.width, it.height) }
     private var currentBin = 1
     private var binningStateValid = true
     override val currentHardwareBin: Int get() = currentBin
@@ -413,9 +418,12 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
 
     @Synchronized internal fun startPreviewCapture(callback: FrameCallback, requireVerifiedFrames: Boolean = false) {
         val area = effectiveArea
-        val continuous = supportsSingleExposure && !requireVerifiedFrames && !continuous16Rejected && currentNativeReadoutModeId == "1" &&
-            !longExposureEnabled && currentExposureUs <= LIVE16_MAX_EXPOSURE_US && !includeOverscan &&
-            currentBin == 1 && area != null && currentRoi == Roi(0, 0, area.width, area.height)
+        val supportedReadout = (isQhy585m && currentNativeReadoutModeId == "0") ||
+            (isQhy600m && currentNativeReadoutModeId == "1" && area != null &&
+                currentRoi == Roi(0, 0, area.width, area.height))
+        val continuous = currentPixelFormat == PixelFormat.MONO16 && supportedReadout &&
+            !requireVerifiedFrames && !continuous16Rejected && !longExposureEnabled &&
+            currentExposureUs <= LIVE16_MAX_EXPOSURE_US && !includeOverscan && currentBin == 1
         startAcquisition(callback, continuous16 = continuous)
     }
 
@@ -560,7 +568,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
                 check(!oneExposure) { "$operation failed: $ret" }
                 if (continuous16 && readEndNs - lastValidFrameNs > 12_000_000_000L) {
-                    throw Continuous16FrameException("No valid QHY600M continuous frame in 12 seconds")
+                    throw Continuous16FrameException("No valid ${cameraInfo?.name} continuous frame in 12 seconds")
                 }
                 failures++
                 timing.retries++
@@ -580,7 +588,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 val roi = currentRoi
                 if (bits != 16 || channels != 1 || width != roi.width || height != roi.height) {
                     throw Continuous16FrameException(
-                        "QHY600M continuous mode expected ${roi.width}x${roi.height} MONO16, got ${width}x$height bits=$bits ch=$channels")
+                        "${cameraInfo?.name} continuous mode expected ${roi.width}x${roi.height} MONO16, got ${width}x$height bits=$bits ch=$channels")
                 }
             }
             check(bits in 8..16 && (channels == 1 || channels == 3)) {
@@ -593,7 +601,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             if (oneExposure) {
                 val roi = currentRoi
                 check(bits == 16 && channels == 1 && width == roi.width && height == roi.height) {
-                    "QHY600M single exposure returned unexpected geometry or depth: ${width}x$height bits=$bits ch=$channels"
+                    "${cameraInfo?.name} single exposure returned unexpected geometry or depth: ${width}x$height bits=$bits ch=$channels"
                 }
             }
             val format = resolvePixelFormat(bits, channels)
@@ -999,9 +1007,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     }
 
     @Synchronized override fun resetRoi() {
-        captureGeneration.invalidateScience()
-        val area = binnedCaptureArea
-        setRoi(Roi(0, 0, area.width, area.height))
+        setRoi(fullFrameRoi)
     }
 
     @Synchronized override fun setHardwareBin(bin: Int): Boolean {

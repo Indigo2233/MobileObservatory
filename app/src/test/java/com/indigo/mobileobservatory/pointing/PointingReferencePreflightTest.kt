@@ -57,6 +57,18 @@ class PointingReferencePreflightTest {
             PointingReferencePreflight.issue(continuous.copy(recordingBusy = true), singleExposure = true))
     }
 
+    @Test fun eightBitPreviewCanCenterOnlyWhenTheTaskCanAcquireAHighBitStill() {
+        val eightBit = camera.copy(format = PixelFormat.MONO8, acquisitionGeneration = null,
+            requiresHighBitStill = true)
+        val capable = ready.copy(camera = eightBit.copy(canSwitchToHighBitStill = true))
+        assertNull(PointingReferencePreflight.issue(capable, singleExposure = true))
+        assertEquals(PointingReferenceIssue.SCIENCE_MODE, PointingReferencePreflight.issue(capable))
+        assertEquals(PointingReferenceIssue.SCIENCE_MODE,
+            PointingReferencePreflight.issue(ready.copy(camera = eightBit), singleExposure = true))
+        assertEquals(PointingReferenceIssue.BUSY,
+            PointingReferencePreflight.issue(capable.copy(recordingBusy = true), singleExposure = true))
+    }
+
     @Test fun sourceCropMustIncludeThePhysicalAxisInItsActualVendorCoordinateDomain() {
         assertEquals(PointingReferenceIssue.OPTICAL_AXIS,
             PointingReferencePreflight.issue(ready.copy(camera = camera.copy(roi = Roi(0, 0, 128, 128)))))
