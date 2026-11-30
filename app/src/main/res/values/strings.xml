@@ -1124,7 +1124,7 @@
     <string name="solar_capture_find_roi">Auto-select spectral line</string>
     <string name="solar_capture_line_missing">Could not select a spectral line. Check that the live preview shows the spectrum and retry.</string>
     <string name="solar_capture_roi_busy">Finish the recording or ROI update before selecting a spectral line.</string>
-    <string name="solar_capture_use_mono">Select a monochrome pixel format in Capture settings, then retry.</string>
+    <string name="solar_capture_use_mono">Select a monochrome pixel format or set CFA / color interpretation to Monochrome, then retry.</string>
     <string name="solar_capture_fix_exposure">Turn off auto exposure in Capture settings, then retry.</string>
     <string name="solar_capture_roi_no_change">The current ROI already covers the recommended region.</string>
     <string name="solar_capture_roi_ready">Suggested ROI: %1$d × %2$d</string>

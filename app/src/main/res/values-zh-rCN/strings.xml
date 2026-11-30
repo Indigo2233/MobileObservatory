@@ -1124,7 +1124,7 @@
     <string name="solar_capture_find_roi">自动选择谱线</string>
     <string name="solar_capture_line_missing">无法选定谱线。请确认实时预览中有光谱后重试。</string>
     <string name="solar_capture_roi_busy">请结束录像或等待 ROI 设置完成后再选择谱线。</string>
-    <string name="solar_capture_use_mono">请在拍摄设置中选择单色像素格式后重试。</string>
+    <string name="solar_capture_use_mono">请选择单色像素格式，或将「CFA / 色彩解释」设为「单色」，然后重试。</string>
     <string name="solar_capture_fix_exposure">请在拍摄设置中关闭自动曝光后重试。</string>
     <string name="solar_capture_roi_no_change">当前 ROI 已覆盖建议区域。</string>
     <string name="solar_capture_roi_ready">建议 ROI：%1$d × %2$d</string>

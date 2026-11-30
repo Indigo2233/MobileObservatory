@@ -282,7 +282,7 @@ internal fun CaptureWorkspaceScreen(
         solarRoiFeedback = when {
             roiBusy -> R.string.solar_capture_roi_busy
             previewPaused -> R.string.capture_snapshot_paused
-            !pixelFormat.isMono -> R.string.solar_capture_use_mono
+            !(interpretedFrameFormat ?: pixelFormat).isMono -> R.string.solar_capture_use_mono
             autoExposureMode != AutoExposureMode.OFF -> R.string.solar_capture_fix_exposure
             else -> null
         }

@@ -820,6 +820,8 @@ class ObservingUiWiringTest {
         assertTrue(submenu.contains("R.string.solar_hardware_tab"))
         assertTrue(submenu.contains("R.string.solar_scan_reconstruct"))
         assertTrue(capture.contains("onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null"))
+        val findSolarRoi = capture.substringAfter("fun findSolarRoi()").substringBefore("val previousRevision")
+        assertTrue(findSolarRoi.contains("!(interpretedFrameFormat ?: pixelFormat).isMono -> R.string.solar_capture_use_mono"))
         assertTrue(capture.contains("proposedRoi = if (supportsHostRoi) draftRoi else null"))
         assertTrue(capture.contains("onApplyRoi = ::applyDraftRoi"))
         assertTrue(capture.contains("onClick = ::applyDraftRoi"))
