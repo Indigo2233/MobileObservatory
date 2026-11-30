@@ -1,0 +1,7 @@
+<resources>
+    <string name="solar_slit_motion_start">Return to the trial declination before measuring the correction.</string>
+    <string name="solar_slit_motion_response">The mount moved by an unexpected amount. Recenter and repeat the trials.</string>
+    <string name="solar_slit_motion_endpoint">Outside the correction range. Return to a calibrated scan endpoint.</string>
+    <string name="solar_slit_motion_return">The declination did not return to its starting value. Recenter and repeat the trials.</string>
+    <string name="solar_slit_motion_stop">The mount did not confirm a stop after the correction pulse. Check the mount.</string>
+</resources>

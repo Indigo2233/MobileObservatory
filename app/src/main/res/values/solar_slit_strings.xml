@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="solar_slit_selector">Slit centering · %1$s</string>
+    <string name="solar_slit_off">Off</string>
+    <string name="solar_slit_monitor">Measure only</string>
+    <string name="solar_slit_auto">Auto-center</string>
+    <string name="solar_slit_monitor_hint">Compare each sweep with its trial.</string>
+    <string name="solar_slit_auto_hint">One extra test round trip (two sweeps) checks the response and return before the result sweeps.</string>
+    <string name="solar_slit_details">Centering details</string>
+    <string name="solar_slit_reference">Trial reference saved</string>
+    <string name="solar_slit_probing">Checking declination response and return…</string>
+    <string name="solar_slit_calibrated">Declination response confirmed</string>
+    <string name="solar_slit_monitoring">Drift measured</string>
+    <string name="solar_slit_in_deadband">Within tolerance</string>
+    <string name="solar_slit_corrected">Declination adjustment applied</string>
+    <string name="solar_slit_final">Final sweep measured</string>
+    <string name="solar_slit_insufficient">Too few matching measurements. Check both solar limbs are in the ROI.</string>
+    <string name="solar_slit_unstable">Limb positions varied. Check for passing cloud or vibration.</string>
+    <string name="solar_slit_clipped">A solar limb is clipped. Widen or recenter the ROI.</string>
+    <string name="solar_slit_low_signal">Too little contrast to locate both solar limbs. Check the spectrum and exposure.</string>
+    <string name="solar_slit_response_uncertain">The test motion gave no reliable response. Using measurements only.</string>
+    <string name="solar_slit_return_unconfirmed">Return position unconfirmed. Check the mount position.</string>
+    <string name="solar_slit_limit">Adjustment would exceed the limit. Check the slit position.</string>
+    <string name="solar_slit_no_improvement">Drift did not improve. Check alignment before retrying.</string>
+    <string name="solar_slit_trial">Trial · %1$s</string>
+    <string name="solar_slit_leg">Sweep %1$d · %2$s</string>
+    <string name="solar_slit_west">West</string>
+    <string name="solar_slit_east">East</string>
+    <string name="solar_slit_unknown_direction">Direction unknown</string>
+    <string name="solar_slit_offset">Slit offset %1$+.1f px</string>
+    <string name="solar_slit_points">Matched positions: %1$d</string>
+    <string name="solar_slit_north">North %1$.1f″</string>
+    <string name="solar_slit_south">South %1$.1f″</string>
+    <string name="solar_slit_chart_title">Slit center through sweep (px)</string>
+    <string name="solar_slit_chart_ref">Trial</string>
+    <string name="solar_slit_chart_actual">Current</string>
+    <string name="solar_slit_chart_enter" formatted="false">20% of crossing</string>
+    <string name="solar_slit_chart_exit" formatted="false">80%</string>
+    <string name="solar_slit_chart_range">%1$.1f–%2$.1f px</string>
+    <string name="solar_slit_record">%1$d / %2$d</string>
+    <string name="solar_slit_source">Source SER · %1$s</string>
+    <string name="solar_slit_track_lost">An earlier sweep lost the limb measurement. Measuring only for this batch.</string>
+    <string name="solar_slit_coverage_margin">Slit margins: %1$d px left, %2$d px right. Recenter or enlarge the ROI to leave at least 8 px on both sides.</string>
+</resources>

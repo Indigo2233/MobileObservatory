@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="solar_slit_selector">狭缝纠偏 · %1$s</string>
+    <string name="solar_slit_off">关闭</string>
+    <string name="solar_slit_monitor">只检测</string>
+    <string name="solar_slit_auto">自动回正</string>
+    <string name="solar_slit_monitor_hint">与同方向试扫比较，只显示偏移。</string>
+    <string name="solar_slit_auto_hint">正式扫描前额外往返一次（两趟），测量赤纬微动并检查回位。</string>
+    <string name="solar_slit_details">纠偏详情</string>
+    <string name="solar_slit_reference">已记录试扫参考位置</string>
+    <string name="solar_slit_probing">正在检查赤纬微动和回位…</string>
+    <string name="solar_slit_calibrated">已确认赤纬微动响应</string>
+    <string name="solar_slit_monitoring">已测得偏移</string>
+    <string name="solar_slit_in_deadband">位置偏差在容许范围内</string>
+    <string name="solar_slit_corrected">已执行赤纬微调</string>
+    <string name="solar_slit_final">已测量最后一趟</string>
+    <string name="solar_slit_insufficient">可比较的测点太少，请确认两端日缘都在 ROI 内。</string>
+    <string name="solar_slit_unstable">日缘位置不稳定，请检查云遮或抖动。</string>
+    <string name="solar_slit_clipped">日缘贴边，请扩大或重新居中 ROI。</string>
+    <string name="solar_slit_low_signal">日缘对比度不足，请检查光谱和曝光。</string>
+    <string name="solar_slit_response_uncertain">微动响应不明确，已转为只检测。</string>
+    <string name="solar_slit_return_unconfirmed">未确认回到原位，请检查赤道仪指向。</string>
+    <string name="solar_slit_limit">调整量超限，请检查狭缝位置。</string>
+    <string name="solar_slit_no_improvement">调整后偏移未改善，请检查安装方向。</string>
+    <string name="solar_slit_trial">试扫 · %1$s</string>
+    <string name="solar_slit_leg">第 %1$d 趟 · %2$s</string>
+    <string name="solar_slit_west">向西</string>
+    <string name="solar_slit_east">向东</string>
+    <string name="solar_slit_unknown_direction">方向未知</string>
+    <string name="solar_slit_offset">狭缝中点偏移 %1$+.1f px</string>
+    <string name="solar_slit_points">有效对比位置 %1$d 个</string>
+    <string name="solar_slit_north">向北 %1$.1f″</string>
+    <string name="solar_slit_south">向南 %1$.1f″</string>
+    <string name="solar_slit_chart_title">扫描中狭缝中点位置（像素）</string>
+    <string name="solar_slit_chart_ref">试扫参考</string>
+    <string name="solar_slit_chart_actual">本趟实测</string>
+    <string name="solar_slit_chart_enter" formatted="false">盘内进度 20%</string>
+    <string name="solar_slit_chart_exit" formatted="false">80%</string>
+    <string name="solar_slit_chart_range">%1$.1f–%2$.1f px</string>
+    <string name="solar_slit_record">%1$d / %2$d</string>
+    <string name="solar_slit_source">原片 · %1$s</string>
+    <string name="solar_slit_track_lost">之前有一趟未能可靠测量，本批只检测。</string>
+    <string name="solar_slit_coverage_margin">狭缝左余量 %1$d 像素，右余量 %2$d 像素。请重新居中或扩大 ROI，两端各留至少 8 像素。</string>
+</resources>

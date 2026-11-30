@@ -30,6 +30,28 @@ class OnStepGuidePulseTest {
         }
     }
 
+    @Test fun solarSlitPulsesEnforceTheirOwnAxisAndDeadline(): Unit = runBlocking {
+        Endpoint().use { endpoint ->
+            val controller = Lx200MountController { 100 }
+            try {
+                controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                for ((direction, ms) in listOf(MountDirection.WEST to 20, MountDirection.NORTH to 181,
+                    MountDirection.SOUTH to 19)) {
+                    assertThrows(IllegalArgumentException::class.java) {
+                        runBlocking { controller.startSolarSlitPulse(direction, ms) }
+                    }
+                }
+                controller.startSolarSlitPulse(MountDirection.NORTH, 50)
+                controller.stopSolarPulse(MountDirection.NORTH)
+                controller.startSolarSlitPulse(MountDirection.SOUTH, 20)
+                controller.stopSolarPulse(MountDirection.SOUTH)
+                controller.readCoordinates()
+                assertEquals(listOf(":MGn50#", ":Qn#", ":MGs20#", ":Qs#"),
+                    endpoint.commands.filter { it.startsWith(":MG") || it in listOf(":Qn#", ":Qs#", ":Mn#", ":Ms#") })
+            } finally { controller.disconnect() }
+        }
+    }
+
     @Test fun rejectedTimedPulseDoesNotFallBackToContinuousMotionOrLeaveAReply(): Unit = runBlocking {
         Endpoint(acceptPulse = false).use { endpoint ->
             val controller = Lx200MountController { 100 }

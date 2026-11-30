@@ -100,7 +100,9 @@ data class SolarScanLegRecord(
     val reconstructionSettings: SolarReconstructionSettings? = null,
     val sourceDispositionCancelled: Boolean = false,
     val sourceMissing: Boolean = false,
-    val lineSeed: SolarLineSeed? = null
+    val lineSeed: SolarLineSeed? = null,
+    val slitReports: List<SolarSlitReport> = emptyList(),
+    val slitMode: SolarSlitMode = SolarSlitMode.OFF
 )
 
 data class SolarScanTaskRecord(
@@ -724,6 +726,8 @@ class SolarScanRepository(
                     if (leg.sourceMissing) put("sourceMissing", true)
                     put("failure", leg.failure)
                     leg.analysis?.let { put("analysis", analysisJson(it)) }
+                    if (leg.slitReports.isNotEmpty()) put("slitReports", JSONArray(leg.slitReports.map { it.json() }))
+                    if (leg.slitMode != SolarSlitMode.OFF) put("slitMode", leg.slitMode.name)
                     leg.lineSeed?.let { seed ->
                         put("lineSeed", JSONObject().put("column", seed.column).put("row", seed.row))
                     }
@@ -887,6 +891,12 @@ class SolarScanRepository(
                         )
                     },
                     analysis = leg.optJSONObject("analysis")?.let(::parseAnalysis),
+                    slitReports = leg.optJSONArray("slitReports")?.let { reports ->
+                        (0 until reports.length()).mapNotNull { i ->
+                            reports.optJSONObject(i)?.let(SolarSlitReport::fromJson)
+                        }
+                    }.orEmpty(),
+                    slitMode = SolarSlitMode.entries.find { it.name == leg.optString("slitMode") } ?: SolarSlitMode.OFF,
                     lineSeed = leg.optJSONObject("lineSeed")?.let {
                         SolarLineSeed(it.getInt("column"), it.getInt("row"))
                     },
