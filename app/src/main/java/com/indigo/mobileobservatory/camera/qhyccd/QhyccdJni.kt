@@ -15,6 +15,7 @@ object QhyccdJni {
     const val CONTROL_USBTRAFFIC = 12
     const val CONTROL_CURTEMP = 14
     const val CONTROL_CURPWM = 15
+    const val CONTROL_MANULPWM = 16
     const val CONTROL_COOLER = 18
     const val CONTROL_WBR = 2
     const val CONTROL_WBB = 3

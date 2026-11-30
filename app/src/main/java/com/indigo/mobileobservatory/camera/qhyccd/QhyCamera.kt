@@ -15,8 +15,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
-    CameraUsbBandwidthCapable, CameraBinningCapable {
+class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, CameraOffsetCapable,
+    CameraNativeReadoutModeCapable, CameraUsbBandwidthCapable, CameraBinningCapable, CoolingCapable by cooling {
+
+    constructor() : this(QhyCooling())
 
     override val sciencePixelTraits get() = if (binningStateValid && captureConfigurationValid)
         CameraScienceLayouts.fullContainer(currentPixelFormat)?.copy(
@@ -109,7 +111,14 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
     fun open(cameraId: String): Boolean {
         includeOverscan = false
-        return openInternal(cameraId, singleFrame = false)
+        if (!openInternal(cameraId, singleFrame = false)) return false
+        try {
+            cooling.connect()
+        } catch (failure: Exception) {
+            FileLogger.e(TAG, "QHY cooling initialization failed", failure)
+            cooling.disconnect(turnOff = false)
+        }
+        return true
     }
 
     private fun openInternal(cameraId: String, singleFrame: Boolean, desiredBits: Int = 8,
@@ -342,6 +351,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         if (!CameraSdkLease.process.owns("qhy", this)) return
         try {
         stopCapture()
+        cooling.disconnect(turnOff = _isOpen.value)
         if (_isOpen.value) {
             try { QhyccdJni.close() } catch (e: Throwable) {
                 Log.e(TAG, "close error", e)
@@ -366,6 +376,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     fun markDisconnected() {
         if (!CameraSdkLease.process.owns("qhy", this)) return
         try {
+        cooling.disconnect(turnOff = false)
         captureGeneration.stop()
         FileLogger.i(TAG, "markDisconnected: USB device gone, skipping SDK teardown I/O")
         _isCapturing.value = false
@@ -640,21 +651,27 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         val settings = ReadoutSettings(currentRoi, binnedCaptureArea,
             currentBin, currentExposureUs, currentGain, currentOffset.takeIf { offsetSupported }, currentUsbBandwidth)
         val needsInit = mode != previousMode || single != previousSingle
-        val applied = runCatching {
-            if (needsInit) configureReadout(mode, single, format, overscan, settings, allowUsbReset = single != previousSingle)
-            else (format == previousFormat || applyTransferBit(format.nativeBits)) && applyOverscan(overscan)
-        }.onFailure { FileLogger.e(TAG, "QHY readout change failed", it) }.getOrDefault(false)
+        if (needsInit) cooling.pause()
+        val applied = try {
+            val changed = runCatching {
+                if (needsInit) configureReadout(mode, single, format, overscan, settings, allowUsbReset = single != previousSingle)
+                else (format == previousFormat || applyTransferBit(format.nativeBits)) && applyOverscan(overscan)
+            }.onFailure { FileLogger.e(TAG, "QHY readout change failed", it) }.getOrDefault(false)
 
-        if (applied) {
-            currentPixelFormat = format
-        } else {
-            captureConfigurationValid = runCatching {
-                if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, previousOverscan,
-                    settings, allowUsbReset = single != previousSingle)
-                else (format == previousFormat || applyTransferBit(previousFormat.nativeBits)) &&
-                    (overscan == previousOverscan || applyRoi(settings.roi, settings.area))
-            }.getOrDefault(false)
-            FileLogger.e(TAG, "QHY readout change rejected: mode=$mode format=$format restored=$captureConfigurationValid")
+            if (changed) {
+                currentPixelFormat = format
+            } else {
+                captureConfigurationValid = runCatching {
+                    if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, previousOverscan,
+                        settings, allowUsbReset = single != previousSingle)
+                    else (format == previousFormat || applyTransferBit(previousFormat.nativeBits)) &&
+                        (overscan == previousOverscan || applyRoi(settings.roi, settings.area))
+                }.getOrDefault(false)
+                FileLogger.e(TAG, "QHY readout change rejected: mode=$mode format=$format restored=$captureConfigurationValid")
+            }
+            changed
+        } finally {
+            if (needsInit && _isOpen.value) cooling.resume()
         }
         if (captureConfigurationValid && callback != null) startCapture(callback)
         return applied
@@ -929,25 +946,6 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     private fun extractModelName(cameraId: String): String {
         val dashIndex = cameraId.lastIndexOf('-')
         return if (dashIndex > 0) cameraId.substring(0, dashIndex) else cameraId
-    }
-
-    private fun extractSerialNumber(cameraId: String): String {
-        val dashIndex = cameraId.lastIndexOf('-')
-        return if (dashIndex >= 0 && dashIndex + 1 < cameraId.length)
-            cameraId.substring(dashIndex + 1)
-        else cameraId
-    }
-
-    fun getTemperature(): Double {
-        return QhyccdJni.getParam(QhyccdJni.CONTROL_CURTEMP)
-    }
-
-    fun hasCooling(): Boolean {
-        return QhyccdJni.isControlAvailable(QhyccdJni.CONTROL_COOLER) == QhyccdJni.QHYCCD_SUCCESS
-    }
-
-    fun setCoolerPwm(pwm: Double) {
-        QhyccdJni.setParam(QhyccdJni.CONTROL_COOLER, pwm)
     }
 }
 

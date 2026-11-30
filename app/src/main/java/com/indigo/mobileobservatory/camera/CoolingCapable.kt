@@ -13,8 +13,7 @@ data class CoolingInfo(
 data class TempHistoryPoint(val timestampMs: Long, val sensorTenths: Int, val powerPct: Float)
 
 /**
- * Optional cooling capability shared by ToupTek and Player One (and future brands).
- * [CameraViewModel] binds cooling UI through this interface, never a concrete camera class.
+ * Optional cooling and temperature telemetry capability consumed by the camera UI.
  */
 interface CoolingCapable {
     val coolingInfo: StateFlow<CoolingInfo?>

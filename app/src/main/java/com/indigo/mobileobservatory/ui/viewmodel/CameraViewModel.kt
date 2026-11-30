@@ -847,10 +847,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     return (sequenceTargetAltitude(target, now.plusSeconds(60)) ?: return null) > altitude
                 }
                 override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = sequenceMinutesToMeridian(target)
-                override fun temperatureC(): Double? {
-                    if (cameraManager.activeCamera !is CoolingCapable) return null
-                    return sensorTempTenths.value / 10.0
-                }
+                override fun temperatureC(): Double? = connectedCameraTemperatureC()
                 override fun lastHfr(): Double? = sequenceRuntime.frames.value.lastOrNull()?.hfr
                 override fun filterName(): String? = currentFilterName()
                 override fun observerLatitudeDeg(): Double? = mountSite.value?.latitudeDeg
@@ -3002,6 +2999,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             sensorOriginY = traits.roiY - cam.currentRoi.y
         )
     }
+
+    private fun connectedCameraTemperatureC(): Double? = (cameraManager.activeCamera as? CoolingCapable)
+        ?.takeIf { it.coolingInfo.value != null }?.tempHistory?.value?.lastOrNull()?.sensorTenths?.div(10.0)
 
     private fun calibrationTemperature(): Double? {
         // Legacy adapters initialise temperature to zero without a validity flag. Treat this
@@ -5319,7 +5319,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         moveFocuserAndWait(bestPosition)
         return AutofocusRun(
             atMillis = System.currentTimeMillis(),
-            temperatureC = (cameraManager.activeCamera as? CoolingCapable)?.let { sensorTempTenths.value / 10.0 },
+            temperatureC = connectedCameraTemperatureC(),
             filter = currentFilterName(),
             position = bestPosition,
             hfr = bestHfr,
