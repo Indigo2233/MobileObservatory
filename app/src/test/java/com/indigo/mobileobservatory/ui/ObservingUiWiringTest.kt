@@ -761,15 +761,20 @@ class ObservingUiWiringTest {
     }
 
     @Test
-    fun aStillIsWrittenFromTheFrameOnScreenAndTheWhiteBalanceAppliesToTheSameFrame() {
+    fun stillSourcesAreSelectedByCaptureModeAndWhiteBalanceAppliesToTheSameFrame() {
         val viewModel = read(
             "src/main/java/com/indigo/mobileobservatory/ui/viewmodel/CameraViewModel.kt"
         )
         val processor = read(
             "src/main/java/com/indigo/mobileobservatory/camera/FrameProcessor.kt"
         )
-        // The still comes from the retained display frame, not from a later frame.
-        assertTrue(viewModel.contains("awaitDisplayedScienceFrame(owner = \"photo_fits\")"))
+        val fits = viewModel.substringAfter("private fun captureFits()").substringBefore("private fun captureJpg()")
+        // QHY600M continuous preview needs a fresh, separately triggered FITS exposure.
+        assertTrue(fits.contains("if (cam is QhyCamera && cam.isContinuous16Capture)"))
+        assertTrue(fits.contains("save(captureQhyFitsFrame(cam))"))
+        assertTrue(fits.contains("else awaitDisplayedScienceFrame(owner = \"photo_fits\", write = save)"))
+        assertTrue(viewModel.substringAfter("private suspend fun captureQhyFitsFrame").substringBefore("suspend fun captureSequenceLight")
+            .contains("withQhySingleExposure(cam)"))
         assertTrue(viewModel.contains("awaitDisplayedScienceFrame(owner = \"photo_jpg\")"))
         assertTrue(viewModel.contains("captureFrameProcessor.inheritDisplayStateFrom(frameProcessor)"))
         // The auto white balance is estimated before the pixel loop of the same frame.
