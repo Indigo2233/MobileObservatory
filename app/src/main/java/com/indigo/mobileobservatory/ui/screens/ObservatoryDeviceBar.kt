@@ -41,7 +41,7 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
         mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
     val cameraPillValue = when {
         isRecording -> "REC ${recordingFrameCount}"
-        cameraConnected -> "%.0f fps".format(fps)
+        cameraConnected -> "%.1f fps".format(fps)
         else -> null
     }
     val cameraPillCode = when {

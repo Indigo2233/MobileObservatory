@@ -1434,7 +1434,7 @@ private fun PanelQuickStrip(
             )
             QuickCell(
                 label = stringResource(R.string.fps_label_short),
-                value = "%.0f".format(fps),
+                value = "%.1f".format(fps),
                 modifier = Modifier.weight(0.8f),
                 onClick = null
             )

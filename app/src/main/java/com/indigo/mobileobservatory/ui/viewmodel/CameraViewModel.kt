@@ -1159,7 +1159,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _pixelFormat.value = cam.currentPixelFormat
                         _supportedPixelFormats.value = cam.supportedPixelFormats
                         _supportsHostRoi.value = cam.supportsHostRoi
-                        _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
                         _readoutMode.value = cam.currentReadoutMode
                         _supportedReadoutModes.value = cam.supportedReadoutModes
                         (cam as? CameraNativeReadoutModeCapable)?.let { readoutCapable ->
@@ -1177,6 +1176,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _gainCapability.value = cam.gainCapability
                         _pixelFormat.value = cam.currentPixelFormat
                         _supportedPixelFormats.value = cam.supportedPixelFormats
+                        _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
                         _readoutMode.value = cam.currentReadoutMode
                         (cam as? CameraNativeReadoutModeCapable)?.let { readoutCapable ->
                             _nativeReadoutModes.value = readoutCapable.supportedNativeReadoutModes
@@ -2712,6 +2712,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startPreview() {
         val cam = cameraManager.activeCamera ?: return
+        _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
         val runEpoch = previewEpoch.nextRun()
         clearDisplayedScienceFrame()
         val selection = loadCameraCfa(cam)
@@ -2795,14 +2796,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val actualSelection = if (input.pixelFormat.isRgb) SerCfaInterpretation.AUTO else selection
                 val interpretedFrame = CameraCfaLayout.interpret(input, actualSelection)
                 val traits = runTraits.get()
+                onFrameArrived()
+                updateFps()
                 if (input.previewOnly) {
-                    onFrameArrived()
                     val processed = softwareBinning.apply(interpretedFrame, traits)
                     submitPreview(interpretedFrame, processed, traits)
                     return
                 }
-                onFrameArrived()
-                updateFps()
 
                 // Science receives private raw bytes before display/capture binning and before
                 // PreviewPipeline takes ownership. Recording keeps its separate bounded copy.
