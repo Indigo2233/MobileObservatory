@@ -4160,24 +4160,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         (cameraManager.activeCamera as? CameraEnvironmentControlCapable)?.setFanLevel(level)
     }
 
-    fun setCoolerOn(on: Boolean) {
-        (cameraManager.activeCamera as? CoolingCapable)?.setCoolerOn(on)
-    }
+    fun setCoolerOn(on: Boolean) = applyCoolingControl { setCoolerOn(on) }
 
-    fun setTargetTemperature(tenthsDegC: Int) {
-        (cameraManager.activeCamera as? CoolingCapable)?.setTargetTemperature(tenthsDegC)
-    }
+    fun setTargetTemperature(tenthsDegC: Int) = applyCoolingControl { setTargetTemperature(tenthsDegC) }
 
-    fun startCoolDown(targetTenths: Int, durationMinutes: Int) {
-        (cameraManager.activeCamera as? CoolingCapable)?.startCoolDown(targetTenths, durationMinutes)
-    }
+    fun startCoolDown(targetTenths: Int, durationMinutes: Int) = applyCoolingControl { startCoolDown(targetTenths, durationMinutes) }
 
-    fun startWarmUp(durationMinutes: Int) {
-        (cameraManager.activeCamera as? CoolingCapable)?.startWarmUp(durationMinutes)
-    }
+    fun startWarmUp(durationMinutes: Int) = applyCoolingControl { startWarmUp(durationMinutes) }
 
-    fun stopRamp() {
-        (cameraManager.activeCamera as? CoolingCapable)?.stopRamp()
+    fun stopRamp() = applyCoolingControl { stopRamp() }
+
+    private fun applyCoolingControl(control: CoolingCapable.() -> Unit) {
+        val camera = cameraManager.activeCamera as? CoolingCapable ?: return
+        if (camera !is QhyCamera) {
+            camera.control()
+            return
+        }
+        // The QHY parameter lock can be held until a single exposure finishes.
+        viewModelScope.launch {
+            captureSettingsMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    if (cameraManager.activeCamera === camera) camera.control()
+                }
+            }
+        }
     }
 
     fun setAutoExposureMode(mode: AutoExposureMode) {

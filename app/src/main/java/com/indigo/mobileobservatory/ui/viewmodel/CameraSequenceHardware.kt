@@ -20,6 +20,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -64,10 +65,13 @@ class CameraSequenceHardware(
         val startedAt = SystemClock.elapsedRealtime()
         val safeDurationMinutes = durationMinutes.coerceAtLeast(0.0)
         val durationMs = (safeDurationMinutes * 60_000.0).toLong()
-        camera.startCoolDown(
-            targetTenths = (targetC * 10.0).roundToInt(),
-            durationMinutes = safeDurationMinutes.roundToInt().coerceAtLeast(0)
-        )
+        withContext(Dispatchers.IO) {
+            if (viewModel.cameraManager.activeCamera !== camera) throw DeviceUnavailable("cooler")
+            camera.startCoolDown(
+                targetTenths = (targetC * 10.0).roundToInt(),
+                durationMinutes = safeDurationMinutes.roundToInt().coerceAtLeast(0)
+            )
+        }
         val deadline = startedAt + durationMs + 10 * 60_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (viewModel.cameraManager.activeCamera !== camera) throw DeviceUnavailable("cooler")
@@ -86,7 +90,10 @@ class CameraSequenceHardware(
         val startedAt = SystemClock.elapsedRealtime()
         val safeDurationMinutes = durationMinutes.coerceAtLeast(0.0)
         val durationMs = (safeDurationMinutes * 60_000.0).toLong()
-        camera.startWarmUp(safeDurationMinutes.roundToInt().coerceAtLeast(0))
+        withContext(Dispatchers.IO) {
+            if (viewModel.cameraManager.activeCamera !== camera) throw DeviceUnavailable("cooler")
+            camera.startWarmUp(safeDurationMinutes.roundToInt().coerceAtLeast(0))
+        }
         val deadline = startedAt + durationMs + 2 * 60_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             val durationComplete = SystemClock.elapsedRealtime() - startedAt >= durationMs
