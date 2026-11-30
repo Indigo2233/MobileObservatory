@@ -2,6 +2,11 @@
 #include <android/log.h>
 #include <cstdlib>
 #include <cstring>
+#ifdef __ANDROID__
+#include <linux/usb/ch9.h>
+#include <linux/usbdevice_fs.h>
+#include <sys/ioctl.h>
+#endif
 #include "qhyccd/qhyccd.h"
 #include "qhyccd/libusb-1.0/libusb.h"
 
@@ -10,6 +15,23 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static qhyccd_handle *g_camhandle = nullptr;
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetUsbLinkSpeed(JNIEnv *env, jobject, jint fd) {
+#ifdef __ANDROID__
+    if (fd < 0) return nullptr;
+    switch (ioctl(fd, USBDEVFS_GET_SPEED)) {
+        case USB_SPEED_LOW: return env->NewStringUTF("low-speed");
+        case USB_SPEED_FULL: return env->NewStringUTF("full-speed");
+        case USB_SPEED_HIGH: return env->NewStringUTF("high-speed");
+        case USB_SPEED_WIRELESS: return env->NewStringUTF("wireless");
+        case USB_SPEED_SUPER: return env->NewStringUTF("superspeed");
+        case USB_SPEED_SUPER_PLUS: return env->NewStringUTF("superspeed-plus");
+    }
+#endif
+    return nullptr;
+}
 
 extern "C"
 JNIEXPORT jint JNICALL

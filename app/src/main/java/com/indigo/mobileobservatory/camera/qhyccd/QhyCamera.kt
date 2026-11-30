@@ -87,6 +87,8 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     private val bufferPool = ReusableByteArrayPool(1)
     private val largeFrameSlot = Semaphore(1)
     private var leasedLargeFrame: ByteArray? = null
+    // Set by the synchronous preview callback and read by the same capture thread.
+    private var frameCacheIoNs = 0L
 
     @Volatile private var useSingleFrameMode = false
     private var savedCameraId: String? = null
@@ -449,7 +451,9 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 "Invalid QHY buffer size: sdkBytes=$sdkBytes frameBytes=$frameBytes"
             }
             val capacity = maxOf(sdkBytes, frameBytes.toInt())
-            FileLogger.i(TAG, "Capture loop: mode=$mode ${roi.width}x${roi.height} fmt=$format frameBytes=$frameBytes nativeBytes=$capacity")
+            val usbLink = usbConnection?.fileDescriptor?.let(QhyccdJni::getUsbLinkSpeed) ?: "unknown"
+            FileLogger.i(TAG, "Capture loop: mode=$mode ${roi.width}x${roi.height} fmt=$format " +
+                "frameBytes=$frameBytes nativeBytes=$capacity usbLink=$usbLink")
             QhyccdJni.withFrameBuffer(capacity) { buffer ->
                 readFrames(generation, singleFrame, callback, buffer)
             }
@@ -472,9 +476,17 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         val startup = if (singleFrame) null else CaptureStartupBarrier()
         val readOperation = if (singleFrame) "GetSingleFrame" else "GetLiveFrame"
         var nextWarningNs = System.nanoTime()
+        var timing = CaptureTiming(nextWarningNs)
         var failures = 0L
         var firstFrame = true
         while (captureGeneration.isActive(generation) && !Thread.currentThread().isInterrupted) {
+            var attemptNs = System.nanoTime()
+            if (attemptNs - timing.startNs >= 5_000_000_000L) {
+                logCaptureTiming(timing, attemptNs, readOperation)
+                attemptNs = System.nanoTime()
+                timing = CaptureTiming(attemptNs)
+            }
+            var readStartNs = attemptNs
             var operation = readOperation
             var ret = QhyccdJni.QHYCCD_SUCCESS
             if (singleFrame) {
@@ -483,6 +495,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                     if (!captureGeneration.isActive(generation)) return
                     QhyccdJni.expSingleFrame()
                 }
+                readStartNs = System.nanoTime()
                 if (ret != QhyccdJni.QHYCCD_SUCCESS && ret != QhyccdJni.QHYCCD_READ_DIRECTLY) {
                     operation = "ExpSingleFrame"
                 }
@@ -490,17 +503,21 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             if (ret == QhyccdJni.QHYCCD_SUCCESS || ret == QhyccdJni.QHYCCD_READ_DIRECTLY) {
                 ret = QhyccdJni.readFrame(singleFrame, buffer, info)
             }
+            val readEndNs = System.nanoTime()
+            timing.exposureStartNs += readStartNs - attemptNs
+            timing.sdkReadNs += readEndNs - readStartNs
             if (!captureGeneration.isActive(generation)) return
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
                 failures++
-                val now = System.nanoTime()
-                if (now - nextWarningNs >= 0) {
+                timing.retries++
+                if (readEndNs - nextWarningNs >= 0) {
                     val message = "$operation ret=$ret consecutiveFailures=$failures exposureUs=${currentExposureUs.toLong()}"
                     lastCaptureError = message
                     FileLogger.w(TAG, message)
-                    nextWarningNs = now + 5_000_000_000L
+                    nextWarningNs = readEndNs + 5_000_000_000L
                 }
                 Thread.sleep(if (singleFrame) 100L else 1L)
+                timing.retryNs += System.nanoTime() - readEndNs
                 continue
             }
 
@@ -514,13 +531,16 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             }
             val format = resolvePixelFormat(bits, channels)
             val largeFrame = width.toLong() * height * format.bytesPerPixel > MAX_RETAINED_FRAME_BYTES
+            val leaseStartNs = System.nanoTime()
             if (largeFrame) largeFrameSlot.acquire()
+            val copyStartNs = System.nanoTime()
             val pixels = try {
                 copyQhyFrame(buffer, width, height, format, bufferPool)
             } catch (failure: Throwable) {
                 if (largeFrame) largeFrameSlot.release()
                 throw failure
             }
+            val copyEndNs = System.nanoTime()
             if (largeFrame) synchronized(largeFrameSlot) { leasedLargeFrame = pixels }
             val frame = FrameData(
                 data = pixels, width = width, height = height, pixelFormat = format,
@@ -538,6 +558,8 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 recycleBuffer(pixels)
                 return
             }
+            frameCacheIoNs = 0L
+            val callbackStartNs = System.nanoTime()
             try {
                 callback.onFrame(frame)
             } catch (e: Exception) {
@@ -545,7 +567,48 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
                 // Ownership is uncertain after a throwing consumer. Retire this array.
                 if (largeFrame) releaseLargeFrame(pixels, reuse = false)
             }
+            val callbackEndNs = System.nanoTime()
+            timing.frames++
+            timing.leaseNs += copyStartNs - leaseStartNs
+            timing.copyNs += copyEndNs - copyStartNs
+            timing.callbackNs += callbackEndNs - callbackStartNs
+            if (frameCacheIoNs > 0) {
+                timing.cacheIoCalls++
+                timing.cacheNs += frameCacheIoNs
+            }
         }
+    }
+
+    internal fun recordFrameCacheIo(elapsedNs: Long) {
+        frameCacheIoNs = elapsedNs
+    }
+
+    private fun logCaptureTiming(timing: CaptureTiming, nowNs: Long, operation: String) {
+        val windowNs = nowNs - timing.startNs
+        val roi = currentRoi
+        val fps = timing.frames * 1_000_000_000.0 / windowNs
+        FileLogger.i(TAG, "QHY cadence: $operation roi=${roi.x},${roi.y},${roi.width}x${roi.height} " +
+            "format=$currentPixelFormat readout=$currentNativeReadoutModeId bin=$currentBin " +
+            "exposureUs=${currentExposureUs.toLong()} traffic=$currentUsbBandwidth " +
+            "windowMs=${windowNs / 1_000_000} frames=${timing.frames} fps=${round(fps * 100) / 100} " +
+            "retries=${timing.retries} cacheIoCalls=${timing.cacheIoCalls} " +
+            "totalMs(expStart=${timing.exposureStartNs / 1_000_000} sdkRead=${timing.sdkReadNs / 1_000_000} " +
+            "retry=${timing.retryNs / 1_000_000} lease=${timing.leaseNs / 1_000_000} " +
+            "copy=${timing.copyNs / 1_000_000} callback=${timing.callbackNs / 1_000_000} " +
+            "cacheIoWithinCallback=${timing.cacheNs / 1_000_000})")
+    }
+
+    private class CaptureTiming(val startNs: Long) {
+        var frames = 0
+        var retries = 0
+        var cacheIoCalls = 0
+        var exposureStartNs = 0L
+        var sdkReadNs = 0L
+        var retryNs = 0L
+        var leaseNs = 0L
+        var copyNs = 0L
+        var callbackNs = 0L
+        var cacheNs = 0L
     }
 
     private fun resolvePixelFormat(bits: Int, channels: Int): PixelFormat {

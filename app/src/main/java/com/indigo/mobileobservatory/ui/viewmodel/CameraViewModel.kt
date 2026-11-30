@@ -2841,7 +2841,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // user was looking at instead of a later, unrelated frame.
                 retainDisplayedScienceFrame(interpretedFrame, traits,
                     cam.currentExposureUs, cam.currentGain, runEpoch, softwareBin,
-                    onDisk = cam.retainLargeExposuresOnDisk && interpretedFrame.data.size > QhyCamera.MAX_RETAINED_FRAME_BYTES)
+                    onDisk = cam.retainLargeExposuresOnDisk && interpretedFrame.data.size > QhyCamera.MAX_RETAINED_FRAME_BYTES,
+                    qhy = cam as? QhyCamera)
                 if (autoExpFrameSkip++ % 10 == 0) {
                     val aeMax = if (_longExposureEnabled.value) {
                         ExposureLimits.absoluteMaxUs(cam)
@@ -5549,7 +5550,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * delivers one frame per exposure and is always copied in full.
      */
     private fun retainDisplayedScienceFrame(frame: FrameData, traits: PixelTraits?, exposureUs: Float,
-                                            gain: Float, runEpoch: Long, softwareBin: Int, onDisk: Boolean) {
+                                            gain: Float, runEpoch: Long, softwareBin: Int, onDisk: Boolean, qhy: QhyCamera?) {
         if (frame.previewOnly) return
         val bytes = frame.width.toLong() * frame.height * frame.bytesPerPixel
         if (bytes <= 0 || bytes > frame.data.size || (!onDisk && bytes > MAX_DISPLAYED_FRAME_BYTES)) return
@@ -5562,12 +5563,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (!previewEpoch.isCurrent(runEpoch)) return
                 displayedFrameCopyAtMs = now
                 if (onDisk) {
-                    val file = displayedFrameFile ?: openDisplayedFrameFile().also { displayedFrameFile = it }
-                    displayedFrameValid = false
-                    displayedFrameBuffer = null
-                    file.seek(0)
-                    file.write(frame.data, 0, bytes.toInt())
-                    file.setLength(bytes)
+                    val cacheStartNs = System.nanoTime()
+                    try {
+                        val file = displayedFrameFile ?: openDisplayedFrameFile().also { displayedFrameFile = it }
+                        displayedFrameValid = false
+                        displayedFrameBuffer = null
+                        file.seek(0)
+                        file.write(frame.data, 0, bytes.toInt())
+                        file.setLength(bytes)
+                    } finally {
+                        qhy?.recordFrameCacheIo(System.nanoTime() - cacheStartNs)
+                    }
                 } else {
                     displayedFrameFile?.close()
                     displayedFrameFile = null

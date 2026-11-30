@@ -187,6 +187,7 @@ object QhyccdJni {
     fun setResolution(x: Int, y: Int, w: Int, h: Int): Int = nSetResolution(x, y, w, h)
     fun setDebayerOnOff(on: Boolean): Int = nSetDebayerOnOff(on)
     fun getMemLength(): Int = nGetMemLength()
+    internal fun getUsbLinkSpeed(fd: Int): String? = nGetUsbLinkSpeed(fd)
     fun beginLive(): Int = nBeginLive()
     fun stopLive(): Int = nStopLive()
     fun expSingleFrame(): Int = nExpSingleFrame()
@@ -210,6 +211,7 @@ object QhyccdJni {
     fun getBayerType(): Int = nGetBayerType()
 
     private external fun nInitResource(): Int
+    private external fun nGetUsbLinkSpeed(fd: Int): String?
     private external fun nReleaseResource()
     private external fun nInitFirmware(vid: Int, pid: Int, fd: Int): Int
     private external fun nScan(): Int
