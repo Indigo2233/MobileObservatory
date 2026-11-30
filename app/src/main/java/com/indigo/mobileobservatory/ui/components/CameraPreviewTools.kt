@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.R
 
+private enum class PreviewMenu { MAIN, SOLAR }
+
 /**
  * Shared preview chrome: panel toggle, fit, actual pixels, and one overflow.
  * Do not restack these as a vertical FAB column — it covers focus assist.
@@ -80,17 +83,20 @@ fun CameraPreviewTools(
     showSequence: Boolean = false,
     onOpenSequence: () -> Unit = {},
     onOpenSolarScan: () -> Unit = {},
+    onOpenSolarReconstruction: () -> Unit = {},
     mountConnected: Boolean = false,
     showMountPad: Boolean = false,
     onToggleMountPad: () -> Unit = {},
     modifier: Modifier = Modifier,
     onActualPixels: () -> Unit = {},
-    actualPixelsAvailable: Boolean = false
+    actualPixelsAvailable: Boolean = false,
+    onFindSolarRoi: (() -> Unit)? = null,
+    findingSolarRoi: Boolean = false
 ) {
-    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(focusAssistEnabled) {
-        if (focusAssistEnabled) menuOpen = false
+        if (focusAssistEnabled) menu = null
     }
 
     Row(
@@ -131,7 +137,7 @@ fun CameraPreviewTools(
         }
         Box {
             PreviewChromeButton(
-                onClick = { menuOpen = true },
+                onClick = { menu = PreviewMenu.MAIN },
                 description = stringResource(R.string.camera_preview_tools),
                 highlighted = focusAssistEnabled || showCenterMarker || lp750Enabled
             ) {
@@ -142,24 +148,39 @@ fun CameraPreviewTools(
                 )
             }
             DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false }
+                expanded = menu != null,
+                onDismissRequest = { menu = null }
             ) {
-                PopupWindowBackHandler(enabled = menuOpen) { menuOpen = false }
+                PopupWindowBackHandler(enabled = menu != null) {
+                    menu = if (menu == PreviewMenu.SOLAR) PreviewMenu.MAIN else null
+                }
+                if (menu == PreviewMenu.SOLAR) {
+                    SolarPreviewMenu(
+                        onBack = { menu = PreviewMenu.MAIN },
+                        onFindSolarRoi = onFindSolarRoi?.let { find ->
+                            { menu = null; find() }
+                        },
+                        findingSolarRoi = findingSolarRoi,
+                        onOpenSolarScan = { menu = null; onOpenSolarScan() },
+                        onOpenSolarReconstruction = { menu = null; onOpenSolarReconstruction() }
+                    )
+                    return@DropdownMenu
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.solar_scan)) },
-                    onClick = { menuOpen = false; onOpenSolarScan() }
+                    onClick = { menu = PreviewMenu.SOLAR },
+                    trailingIcon = { Icon(Icons.Default.ChevronRight, null) }
                 )
                 if (mountConnected) DropdownMenuItem(
                     text = { Text(stringResource(R.string.capture_mount_pad)) },
-                    onClick = { menuOpen = false; onToggleMountPad() },
+                    onClick = { menu = null; onToggleMountPad() },
                     leadingIcon = { Icon(Icons.Default.OpenWith, null) },
                     trailingIcon = { Switch(checked = showMountPad, onCheckedChange = null) },
                     modifier = Modifier.testTag("capture-mount-pad-toggle")
                 )
                 if (connected) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.camera_cfa_title)) },
-                        onClick = { menuOpen = false; onCfaSettings() })
+                        onClick = { menu = null; onCfaSettings() })
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.toggle_overlay)) },
                         onClick = onToggleOverlay,
@@ -203,12 +224,12 @@ fun CameraPreviewTools(
                                 }
                             }
                         },
-                        onClick = { menuOpen = false; onChooseTarget() },
+                        onClick = { menu = null; onChooseTarget() },
                         leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.plate_solve_current_frame)) },
-                        onClick = { menuOpen = false; onSolveCurrentFrame() },
+                        onClick = { menu = null; onSolveCurrentFrame() },
                         enabled = !currentFrameSolveBusy,
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
                     )
@@ -236,7 +257,7 @@ fun CameraPreviewTools(
                     }
                     if (showSequence) DropdownMenuItem(
                         text = { Text(stringResource(R.string.tab_sequence)) },
-                        onClick = { menuOpen = false; onOpenSequence() }
+                        onClick = { menu = null; onOpenSequence() }
                     )
                 }
             }
@@ -257,6 +278,34 @@ fun CameraPreviewTools(
                 Text(stringResource(android.R.string.ok))
             }
         }
+    )
+}
+
+@Composable
+private fun SolarPreviewMenu(
+    onBack: () -> Unit,
+    onFindSolarRoi: (() -> Unit)?,
+    findingSolarRoi: Boolean,
+    onOpenSolarScan: () -> Unit,
+    onOpenSolarReconstruction: () -> Unit
+) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.solar_scan)) },
+        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) },
+        onClick = onBack
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.solar_capture_find_roi)) },
+        enabled = onFindSolarRoi != null && !findingSolarRoi,
+        onClick = { onFindSolarRoi?.invoke() }
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.solar_hardware_tab)) },
+        onClick = onOpenSolarScan
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.solar_scan_reconstruct)) },
+        onClick = onOpenSolarReconstruction
     )
 }
 

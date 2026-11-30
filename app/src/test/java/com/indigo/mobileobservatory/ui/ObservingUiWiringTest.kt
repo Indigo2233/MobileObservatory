@@ -131,7 +131,7 @@ class ObservingUiWiringTest {
         assertTrue(tools.contains("R.string.lp750_preview_mapping"))
         assertTrue(!tools.contains("R.string.red_night_mode"))
         assertTrue(!tools.contains("R.string.video_library"))
-        assertTrue(tools.contains("if (focusAssistEnabled) menuOpen = false"))
+        assertTrue(tools.contains("if (focusAssistEnabled) menu = null"))
         assertTrue(focus.contains(".width(220.dp)"))
         assertTrue(focus.contains(".height(160.dp)"))
     }
@@ -808,6 +808,30 @@ class ObservingUiWiringTest {
         assertTrue(viewer.contains("detectTransformGestures"))
         assertTrue(viewer.contains("detectTapGestures"))
         assertTrue(viewer.contains("rotation = (rotation + 90) % 360"))
+    }
+
+    @Test
+    fun solarLineSelectionUsesTheCapturePreviewAndTheSharedRoiDraft() {
+        val tools = read("src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
+        val capture = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
+        assertTrue(tools.contains("onClick = { menu = PreviewMenu.SOLAR }"))
+        val submenu = tools.substringAfter("private fun SolarPreviewMenu(").substringBefore("private fun PreviewChromeButton")
+        assertTrue(submenu.contains("R.string.solar_capture_find_roi"))
+        assertTrue(submenu.contains("R.string.solar_hardware_tab"))
+        assertTrue(submenu.contains("R.string.solar_scan_reconstruct"))
+        assertTrue(capture.contains("onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null"))
+        assertTrue(capture.contains("proposedRoi = if (supportsHostRoi) draftRoi else null"))
+        assertTrue(capture.contains("onApplyRoi = ::applyDraftRoi"))
+        assertTrue(capture.contains("onClick = ::applyDraftRoi"))
+    }
+
+    @Test
+    fun solarScanOffersTrackingSetupAndRequiresVerifiedSolarRate() {
+        val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
+        val mount = read("src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt")
+        assertTrue(screen.contains("camera.setMountTrackingRate(MountTrackingRate.SOLAR)"))
+        assertTrue(screen.contains("val canTrial = ready && solarTracking"))
+        assertTrue(mount.contains("readMountTrackingLocked().rate == MountTrackingRate.SOLAR"))
     }
 
     @Test

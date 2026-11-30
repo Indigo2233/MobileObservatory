@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -151,19 +150,21 @@ fun ControlPanel(
     modifier: Modifier = Modifier,
     fillWidth: Boolean = false,
     captureSettingsOnly: Boolean = false,
-    roiBudgetControls: (@Composable () -> Unit)? = null,
-    roiDraftControls: (@Composable () -> Unit)? = null
+    activeSection: ControlPanelSection,
+    onSectionChange: (ControlPanelSection) -> Unit,
+    manualRoi: Boolean,
+    onToggleManualRoi: () -> Unit,
+    roiBudgetControls: (@Composable () -> Unit)? = null
 ) {
     val exposureMin by exposureMinFlow.collectAsStateWithPageLifecycle()
     val exposureMax by exposureMaxFlow.collectAsStateWithPageLifecycle()
-    var activeSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
     val availableSections = controlPanelSections(
         showHostRoi = showHostRoi,
         hasCameraInfo = cameraInfo != null
     ).filter { !captureSettingsOnly || it in setOf(ControlPanelSection.CAPTURE, ControlPanelSection.IMAGE, ControlPanelSection.ROI) }
     LaunchedEffect(availableSections) {
         if (activeSection !in availableSections) {
-            activeSection = ControlPanelSection.CAPTURE
+            onSectionChange(ControlPanelSection.CAPTURE)
         }
     }
     var mountExpanded by remember { mutableStateOf(true) }
@@ -192,13 +193,13 @@ fun ControlPanel(
             coolerOn = coolerOn,
             sensorTempTenths = sensorTempTenths,
             targetTempTenths = targetTempTenths,
-            onJumpTo = { section -> activeSection = section }
+            onJumpTo = onSectionChange
         )
 
         PanelSectionTabs(
             sections = availableSections,
             active = activeSection,
-            onSelect = { activeSection = it }
+            onSelect = onSectionChange
         )
 
         // ── Device ───────
@@ -1016,10 +1017,7 @@ fun ControlPanel(
                     }
                 }
 
-                roiBudgetControls?.invoke()
-                roiDraftControls?.invoke()
-                var manualRoi by rememberSaveable { mutableStateOf(false) }
-                if (roiBudgetControls != null) TextButton(onClick = { manualRoi = !manualRoi }) {
+                if (roiBudgetControls != null) TextButton(onClick = onToggleManualRoi) {
                     Text(stringResource(R.string.stack_roi_manual))
                     Icon(if (manualRoi) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
                 }
@@ -1140,6 +1138,7 @@ fun ControlPanel(
                         Text(stringResource(R.string.roi_apply_current), fontSize = 11.sp)
                     }
                 }
+                roiBudgetControls?.invoke()
             }
         }
         }

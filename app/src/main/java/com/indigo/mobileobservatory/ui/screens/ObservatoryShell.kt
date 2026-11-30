@@ -134,6 +134,12 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         previousPages.filter { old -> navigation.allPages.none { it.id == old.id } }
             .forEach { savedScreens.removeState("page-${it.id}") }
     }
+    fun requestOpen(destination: ObservatoryDestination, argument: String?, category: String?) {
+        if (navigation.open(destination, argument, category).workspace != navigation.workspace) {
+            pendingOpen = listOf(destination.name, argument.orEmpty(), category.orEmpty())
+            settingsExits.request("open-${destination.name}") { performOpen(destination, argument, category); pendingOpen = null }
+        } else performOpen(destination, argument, category)
+    }
     val open: (ObservatoryDestination) -> Unit = { destination ->
         val argument = when (destination) {
             ObservatoryDestination.STACK -> viewModel.stacking.destination.value?.name ?: stackMode.name
@@ -141,10 +147,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
             else -> null
         }
         val category = if (destination == ObservatoryDestination.PLAYER) playerCategory.name else null
-        if (navigation.open(destination, argument, category).workspace != navigation.workspace) {
-            pendingOpen = listOf(destination.name, argument.orEmpty(), category.orEmpty())
-            settingsExits.request("open-${destination.name}") { performOpen(destination, argument, category); pendingOpen = null }
-        } else performOpen(destination, argument, category)
+        requestOpen(destination, argument, category)
     }
     val back: () -> Unit = {
         val old = navigation.pages.lastOrNull()
@@ -291,6 +294,15 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.argument else null,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.category?.let(MediaCategory::valueOf) ?: MediaCategory.RECENT else MediaCategory.RECENT,
                                         redNightMode, open, back, select, chooseTarget, pushTo, openStack,
+                                        openSolar = { tab -> requestOpen(ObservatoryDestination.SOLAR_SCAN, null, tab.name) },
+                                        onSolarTabSelected = { tab ->
+                                            val current = navigation.pages.lastOrNull()
+                                            if (current != null && current.id == page?.id) {
+                                                navigation = navigation.copy(
+                                                    pages = navigation.pages.dropLast(1) + current.copy(category = tab.name)
+                                                )
+                                            }
+                                        },
                                         onCurrentFrameSolve = { file ->
                                             performOpen(ObservatoryDestination.PLATE_SOLVE, file.absolutePath, "current-frame")
                                         },
@@ -336,6 +348,8 @@ private fun ObservatoryContent(
     playerFile: String?, playerCategory: MediaCategory, redNightMode: Boolean,
     open: (ObservatoryDestination) -> Unit, back: () -> Unit, select: (ObservatoryWorkspace) -> Unit,
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
+    openSolar: (SolarTab) -> Unit,
+    onSolarTabSelected: (SolarTab) -> Unit,
     onCurrentFrameSolve: (File) -> Unit,
     solvedFraming: SolvedFrameFraming?,
     onViewFraming: (SolvedFrameFraming) -> Unit,
@@ -523,7 +537,7 @@ private fun ObservatoryContent(
             onOpenResult = { onPlayer(it, MediaCategory.STACK_RESULTS) })
         ObservatoryDestination.PLAYER -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
             onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
-            onSolarScanFile = { file -> solarScanViewModel.selectSource(file); open(ObservatoryDestination.SOLAR_SCAN) },
+            onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
             initialFile = playerFile?.let(::File), initialCategory = playerCategory,
             excludeFile = vm.getActiveRecordingFile(), onBack = back,
             onFramesEdited = vm.stacking::refreshEditedSource,
@@ -536,7 +550,9 @@ private fun ObservatoryContent(
                 onOpenResult = { file ->
                     onPlayer(file, MediaCategory.RECENT)
                 },
-                busySource = vm.getActiveRecordingFile()
+                busySource = vm.getActiveRecordingFile(),
+                selectedTab = SolarTab.entries.firstOrNull { it.name == navigation.pages.lastOrNull()?.category },
+                onTabSelected = onSolarTabSelected
             )
         }
         ObservatoryDestination.SOLVED_FRAMING -> Unit // The star-map root displays this task in its existing renderer.
@@ -545,7 +561,8 @@ private fun ObservatoryContent(
                 onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
                 onTargets = { open(ObservatoryDestination.TARGETS) },
                 onSequence = { open(ObservatoryDestination.SEQUENCE) },
-                onSolarScan = { open(ObservatoryDestination.SOLAR_SCAN) },
+                onSolarScan = { openSolar(SolarTab.HARDWARE) },
+                onSolarReconstruction = { openSolar(SolarTab.RECONSTRUCT) },
                 selectedTarget = target?.name,
                 onCurrentFrameSolve = onCurrentFrameSolve)
             ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode,
@@ -558,7 +575,7 @@ private fun ObservatoryContent(
                 onOpticalPathInvalidated = { train, reason -> vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name) })
             ObservatoryWorkspace.MEDIA -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
                 onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
-                onSolarScanFile = { file -> solarScanViewModel.selectSource(file); open(ObservatoryDestination.SOLAR_SCAN) },
+                onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
                 initialCategory = MediaCategory.RECENT, excludeFile = vm.getActiveRecordingFile(),
                 isWorkspace = true, onCamera = { select(ObservatoryWorkspace.CAPTURE) },
                 onFramesEdited = vm.stacking::refreshEditedSource,

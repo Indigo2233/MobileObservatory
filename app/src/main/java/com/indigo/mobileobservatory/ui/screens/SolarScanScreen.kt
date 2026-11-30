@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
@@ -95,7 +96,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private enum class SolarTab {
+internal enum class SolarTab {
     HARDWARE,
     RECONSTRUCT
 }
@@ -105,25 +106,28 @@ internal fun isSolarSourceBusy(selected: File?, recording: File?): Boolean =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SolarScanScreen(
+internal fun SolarScanScreen(
     viewModel: SolarScanViewModel,
     camera: CameraViewModel,
     onBack: () -> Unit,
     onOpenResult: (File) -> Unit,
-    busySource: File? = null
+    busySource: File? = null,
+    selectedTab: SolarTab? = null,
+    onTabSelected: (SolarTab) -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf(SolarTab.HARDWARE) }
-    var tabWasChosen by rememberSaveable { mutableStateOf(false) }
+    val tab = when {
+        state.hardwareActive -> SolarTab.HARDWARE
+        selectedTab != null -> selectedTab
+        state.selectedFile != null -> SolarTab.RECONSTRUCT
+        else -> SolarTab.HARDWARE
+    }
     DisposableEffect(viewModel) { onDispose { viewModel.cancelHardware() } }
     val host = LocalView.current
     DisposableEffect(host, state.hardwareActive) {
         val previous = host.keepScreenOn
         if (state.hardwareActive) host.keepScreenOn = true
         onDispose { if (state.hardwareActive) host.keepScreenOn = previous }
-    }
-    LaunchedEffect(state.selectedFile?.absolutePath) {
-        if (state.selectedFile != null && !tabWasChosen) tab = SolarTab.RECONSTRUCT
     }
     Scaffold(
         topBar = {
@@ -150,13 +154,13 @@ fun SolarScanScreen(
             TabRow(selectedTabIndex = tab.ordinal) {
                 Tab(
                     selected = tab == SolarTab.HARDWARE,
-                    onClick = { tabWasChosen = true; tab = SolarTab.HARDWARE },
+                    onClick = { onTabSelected(SolarTab.HARDWARE) },
                     text = { Text(stringResource(R.string.solar_hardware_tab)) }
                 )
                 Tab(
                     selected = tab == SolarTab.RECONSTRUCT,
                     enabled = !state.hardwareActive,
-                    onClick = { tabWasChosen = true; tab = SolarTab.RECONSTRUCT },
+                    onClick = { onTabSelected(SolarTab.RECONSTRUCT) },
                     text = { Text(stringResource(R.string.solar_scan_reconstruct)) }
                 )
             }
@@ -191,15 +195,18 @@ private fun HardwareScanTab(
     val roi by camera.roi.collectAsStateWithLifecycle()
     val rate by camera.mountSlewRate.collectAsStateWithLifecycle()
     val motion by camera.mountMotionState.collectAsStateWithLifecycle()
+    val mountBusy by camera.mountBusy.collectAsStateWithLifecycle()
+    val trackingRate by camera.mountTrackingRate.collectAsStateWithLifecycle()
     val cameraConnection by camera.connectionState.collectAsStateWithLifecycle()
     val mountConnection by camera.mountConnectionState.collectAsStateWithLifecycle()
     val mountAccess by camera.mountAccessMode.collectAsStateWithLifecycle()
     val paused by camera.previewPaused.collectAsStateWithLifecycle()
     val trials by viewModel.trials.collectAsStateWithLifecycle()
     val mountAvailable = remember(mountConnection, mountAccess, motion) { camera.canSolarSweep }
+    val solarTracking = trackingRate == MountTrackingRate.SOLAR
     val ready = preview != null && !paused && cameraConnection is com.indigo.mobileobservatory.camera.ConnectionState.Connected &&
-        mountAvailable && !state.busy && !motion.isActive
-    val canTrial = ready && SolarSweepRate.entries.any { it.mountRate == rate }
+        mountAvailable && !state.busy && !mountBusy && !motion.isActive
+    val canTrial = ready && solarTracking && SolarSweepRate.entries.any { it.mountRate == rate }
     val paired = trials.size == 2 && trials[0].motion.pairsWith(trials[1].motion)
     var countText by rememberSaveable { mutableStateOf("2") }
     val count = countText.toIntOrNull()?.takeIf { it in SOLAR_REPEAT_SWEEP_COUNTS }
@@ -229,6 +236,25 @@ private fun HardwareScanTab(
         }
         state.message?.let { Text(it) }
         if (state.hardwareActive) return@Column
+        if (mountAvailable) {
+            val rateLabel = when (trackingRate) {
+                MountTrackingRate.OFF -> R.string.solar_hardware_tracking_off
+                MountTrackingRate.SIDEREAL -> R.string.tracking_sidereal
+                MountTrackingRate.LUNAR -> R.string.tracking_lunar
+                MountTrackingRate.SOLAR -> R.string.tracking_solar
+                null -> R.string.solar_hardware_tracking_unconfirmed
+            }
+            Text(stringResource(R.string.solar_hardware_tracking_status, stringResource(rateLabel)))
+            if (!solarTracking) {
+                Button(
+                    enabled = !state.busy && !mountBusy && !motion.isActive,
+                    onClick = { camera.setMountTrackingRate(MountTrackingRate.SOLAR) }
+                ) {
+                    Text(stringResource(R.string.solar_hardware_set_tracking))
+                }
+                Text(stringResource(R.string.solar_hardware_tracking_required), style = MaterialTheme.typography.bodySmall)
+            }
+        }
         Text(stringResource(R.string.solar_hardware_instructions))
         Text(stringResource(R.string.solar_hardware_manual_hint), style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

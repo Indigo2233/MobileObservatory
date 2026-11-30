@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.DeviceEntry
 import com.indigo.mobileobservatory.camera.FrameProcessor
@@ -42,7 +43,9 @@ import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.util.FileLogger
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -52,6 +55,7 @@ internal fun CaptureWorkspaceScreen(
     onTargets: () -> Unit,
     onSequence: () -> Unit,
     onSolarScan: () -> Unit,
+    onSolarReconstruction: () -> Unit,
     selectedTarget: String?,
     onCurrentFrameSolve: (File) -> Unit
 ) {
@@ -60,6 +64,8 @@ internal fun CaptureWorkspaceScreen(
     val portrait = configuration.screenWidthDp < configuration.screenHeightDp
     val simulated = connectionState is ConnectionState.Connected && viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera
     var portraitDetails by rememberSaveable { mutableStateOf(false) }
+    var controlSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
+    var manualRoi by rememberSaveable { mutableStateOf(false) }
     val exposureMin by viewModel.exposureUiMinUs.collectAsStateWithPageLifecycle()
     val exposureMax by viewModel.exposureUiMaxUs.collectAsStateWithPageLifecycle()
 
@@ -249,14 +255,58 @@ internal fun CaptureWorkspaceScreen(
     }
     val connectedCameraIdentity = (connectionState as? ConnectionState.Connected)
         ?.info?.let { "${it.name}|${it.serialNumber}" }.orEmpty()
+    var draftRevision by remember { mutableIntStateOf(0) }
+    var findingSolarRoi by remember { mutableStateOf(false) }
+    var solarRoiFeedback by remember { mutableStateOf<Int?>(null) }
+    var hasSolarDraft by remember { mutableStateOf(false) }
     LaunchedEffect(roi, roiLimits, connectedCameraIdentity, roiSyncRevision) {
         draftRoi = RoiEditing.clamp(roi, roiLimits)
+        draftRevision++
+        hasSolarDraft = false
+        solarRoiFeedback = null
     }
     fun updateDraftRoi(next: Roi) {
         draftRoi = RoiEditing.clamp(next, roiLimits)
+        draftRevision++
     }
-    var findingSolarRoi by remember { mutableStateOf(false) }
-    var solarRoiError by remember(roi, connectedCameraIdentity, roiSyncRevision) { mutableStateOf(false) }
+    fun applyDraftRoi() {
+        viewModel.setRoi(draftRoi)
+    }
+    val hasSpectralRoi = connectionState is ConnectionState.Connected && supportsHostRoi &&
+        activeCamera?.recordsLiveViewAsScience == true && !simulated &&
+        activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
+    val roiBusy = isRecording || recordingFinalizing || roiApplying
+    fun findSolarRoi() {
+        if (!hasSpectralRoi || findingSolarRoi) return
+        portraitDetails = false
+        solarRoiFeedback = when {
+            roiBusy -> R.string.solar_capture_roi_busy
+            previewPaused -> R.string.capture_snapshot_paused
+            !pixelFormat.isMono -> R.string.solar_capture_use_mono
+            autoExposureMode != AutoExposureMode.OFF -> R.string.solar_capture_fix_exposure
+            else -> null
+        }
+        if (solarRoiFeedback != null) return
+        val previousRevision = draftRevision
+        findingSolarRoi = true
+        scope.launch {
+            try {
+                val strip = viewModel.recommendSolarRoi()
+                if (draftRevision != previousRevision) return@launch
+                val proposed = RoiEditing.fitSpectralStrip(strip, roi, roiLimits)
+                updateDraftRoi(proposed)
+                hasSolarDraft = proposed != roi
+                if (!hasSolarDraft) solarRoiFeedback = R.string.solar_capture_roi_no_change
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                FileLogger.e("SolarRoi", "Spectral ROI recommendation failed", failure)
+                if (draftRevision == previousRevision) solarRoiFeedback = R.string.solar_capture_line_missing
+            } finally {
+                findingSolarRoi = false
+            }
+        }
+    }
 
     Column(
                 modifier = Modifier
@@ -517,6 +567,9 @@ internal fun CaptureWorkspaceScreen(
                     showSequence = SequenceFeature.ENABLED,
                     onOpenSequence = onSequence,
                     onOpenSolarScan = onSolarScan,
+                    onOpenSolarReconstruction = onSolarReconstruction,
+                    onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null,
+                    findingSolarRoi = findingSolarRoi,
                     mountConnected = mountConnected,
                     showMountPad = showMountPad,
                     onToggleMountPad = { showMountPad = !showMountPad },
@@ -544,38 +597,11 @@ internal fun CaptureWorkspaceScreen(
                     ControlPanel(
                         fillWidth = true,
                         captureSettingsOnly = portrait,
+                        activeSection = controlSection,
+                        onSectionChange = { controlSection = it },
+                        manualRoi = manualRoi,
+                        onToggleManualRoi = { manualRoi = !manualRoi },
                         roiBudgetControls = { StackRoiControls(viewModel) },
-                        roiDraftControls = {
-                            if (supportsHostRoi && !simulated) {
-                                TextButton(
-                                    enabled = !findingSolarRoi && !roiApplying && !isRecording && !previewPaused,
-                                    onClick = {
-                                        val previousDraft = draftRoi
-                                        findingSolarRoi = true
-                                        solarRoiError = false
-                                        scope.launch {
-                                            try {
-                                                val proposed = viewModel.recommendSolarRoi()
-                                                if (draftRoi == previousDraft) {
-                                                    updateDraftRoi(RoiEditing.fitSpectralStrip(proposed, roi, roiLimits))
-                                                }
-                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                                throw cancelled
-                                            } catch (_: Exception) {
-                                                solarRoiError = true
-                                            } finally {
-                                                findingSolarRoi = false
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Text(stringResource(if (findingSolarRoi) R.string.solar_scan_phase_analyzing
-                                        else R.string.solar_capture_find_roi))
-                                }
-                                if (solarRoiError) Text(stringResource(R.string.solar_capture_line_missing),
-                                    color = MaterialTheme.colorScheme.error)
-                            }
-                        },
                         exposureUs = exposureUs,
                         gain = gain,
                         gainWriteInProgress = gainWriteInProgress,
@@ -628,8 +654,8 @@ internal fun CaptureWorkspaceScreen(
                         onReadoutModeChange = { viewModel.setReadoutMode(it) },
                         onRoiChange = ::updateDraftRoi,
                         onResetRoi = { updateDraftRoi(RoiEditing.fullFrame(roiLimits)) },
-                        onApplyRoi = { viewModel.setRoi(draftRoi) },
-                        roiApplying = roiApplying,
+                        onApplyRoi = ::applyDraftRoi,
+                        roiApplying = roiApplying || (hasSolarDraft && roiBusy),
                         onAutoStretchToggle = { viewModel.setAutoStretch(it) },
                         onAutoExposureModeChange = { viewModel.setAutoExposureMode(it) },
                         awbMode = awbMode.ordinal,
@@ -685,6 +711,52 @@ internal fun CaptureWorkspaceScreen(
                 }
             }
         })
+
+        if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val feedback = solarRoiFeedback
+                        Text(
+                            text = when {
+                                findingSolarRoi -> stringResource(R.string.solar_scan_phase_analyzing)
+                                feedback != null -> stringResource(feedback)
+                                else -> stringResource(R.string.solar_capture_roi_ready, draftRoi.width, draftRoi.height)
+                            },
+                            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (!findingSolarRoi) {
+                            IconButton(onClick = {
+                                if (hasSolarDraft) updateDraftRoi(roi)
+                                hasSolarDraft = false
+                                solarRoiFeedback = null
+                            }) {
+                                Icon(Icons.Default.Close, stringResource(R.string.close))
+                            }
+                        }
+                    }
+                    if (hasSolarDraft && !findingSolarRoi) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(enabled = !roiApplying, onClick = {
+                                controlSection = ControlPanelSection.ROI
+                                manualRoi = true
+                                showPanel = true
+                                portraitDetails = portrait
+                            }) {
+                                Text(stringResource(R.string.solar_capture_adjust_roi))
+                            }
+                            Button(
+                                enabled = !roiBusy && draftRoi != roi,
+                                onClick = ::applyDraftRoi
+                            ) {
+                                Text(stringResource(R.string.solar_capture_apply_roi))
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Bottom record bar
         if (connectionState is ConnectionState.Connected) {

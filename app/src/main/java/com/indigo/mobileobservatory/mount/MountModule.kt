@@ -944,8 +944,8 @@ class MountModule(
             val initial = controller.readSolarStatus()
             check(initial.still) { "Wait for the mount to stop moving." }
             val verifyTracking: suspend () -> Unit = {
-                check(trackingLock.withLock { controller.readTracking().rate == MountTrackingRate.SOLAR }) {
-                    "Select and verify solar tracking before starting a scan."
+                check(trackingLock.withLock { readMountTrackingLocked().rate == MountTrackingRate.SOLAR }) {
+                    application.getString(R.string.solar_hardware_tracking_required)
                 }
             }
             verifyTracking()

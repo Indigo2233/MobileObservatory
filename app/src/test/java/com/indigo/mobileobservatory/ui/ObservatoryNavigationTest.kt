@@ -139,6 +139,15 @@ class ObservatoryNavigationTest {
         assertEquals(reopened, ObservatoryNavigation.restore(reopened.save()))
     }
 
+    @Test fun solarScanChangesTabInTheRetainedPage() {
+        val original = ObservatoryNavigation().select(TOOLS).open(SOLAR_SCAN, category = "HARDWARE")
+        val reopened = original.select(CAPTURE).open(SOLAR_SCAN, category = "RECONSTRUCT")
+        assertEquals(TOOLS, reopened.workspace)
+        assertEquals(original.pages.single().id, reopened.pages.single().id)
+        assertEquals("RECONSTRUCT", reopened.pages.single().category)
+        assertEquals(reopened, ObservatoryNavigation.restore(reopened.save()))
+    }
+
     @Test fun calibrationAliasesReuseTheSamePageAndItsSelectedSource() {
         val calibration = ObservatoryNavigation().select(STAR_MAP).open(PREPARATION).open(POINTING_SETUP)
         val reopened = calibration.open(PLATE_SOLVE).open(AUXILIARY_CALIBRATION)

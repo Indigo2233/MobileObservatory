@@ -38,7 +38,13 @@ data class ObservatoryNavigation(
             workspaceStacks.forEach { (owner, stack) ->
                 val existing = stack.indexOfLast { if (sharedCalibration) it.destination in calibrationAliases
                     else it.destination == destination && it.argument == argument }
-                if (existing >= 0) return select(owner).copy(pages = stack.take(existing + 1))
+                if (existing >= 0) {
+                    val retained = stack.take(existing + 1)
+                    val pages = if (destination == ObservatoryDestination.SOLAR_SCAN && category != null) {
+                        retained.dropLast(1) + retained.last().copy(category = category)
+                    } else retained
+                    return select(owner).copy(pages = pages)
+                }
             }
         }
         return if (current == destination && pages.lastOrNull()?.argument == argument && pages.lastOrNull()?.category == category) this
