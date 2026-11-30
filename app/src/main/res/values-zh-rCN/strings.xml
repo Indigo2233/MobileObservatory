@@ -46,6 +46,7 @@
     <string name="error">错误</string>
     <string name="retry">重试</string>
     <string name="fit_to_view">适应窗口</string>
+    <string name="preview_actual_pixels">原始像素（100%）</string>
     <string name="toggle_panel">控制面板</string>
     <string name="toggle_roi">裁切区域</string>
     <string name="toggle_overlay">信息叠加</string>
@@ -603,6 +604,7 @@
     <string name="recording_limit_reached">已达到拍摄上限</string>
     <string name="recording_error_detail">录制错误：%s</string>
     <string name="pixel_format_switch_failed">相机不支持切换到 %s，已保持原位深</string>
+    <string name="native_readout_switch_failed">相机无法应用所选读出模式。</string>
     <string name="trial_recording_disabled">试用版已禁用录制</string>
     <string name="record_error_detail">录制错误：%s</string>
     <string name="record_storage_unavailable">录制存储不可用</string>

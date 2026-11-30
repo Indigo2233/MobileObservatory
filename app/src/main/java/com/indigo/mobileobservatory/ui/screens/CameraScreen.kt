@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -162,6 +163,7 @@ internal fun CaptureWorkspaceScreen(
     androidx.activity.compose.BackHandler(enabled = !showPanel) { showPanel = true }
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
     var viewResetTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var nativePreviewTrigger by rememberSaveable { mutableIntStateOf(0) }
     var showFocalLengthDialog by rememberSaveable { mutableStateOf(false) }
     var focalLengthText by rememberSaveable { mutableStateOf("") }
     var currentFrameSolveBusy by remember { mutableStateOf(false) }
@@ -288,6 +290,7 @@ internal fun CaptureWorkspaceScreen(
                             flipV = flipV,
                             rotation = rotation,
                             resetTrigger = viewResetTrigger,
+                            nativeTrigger = nativePreviewTrigger,
                             focusAssistEnabled = focusAssistEnabled,
                             showCenterMarker = showCenterMarker,
                             preferFullWidth = portrait,
@@ -488,6 +491,7 @@ internal fun CaptureWorkspaceScreen(
                     }
                 }
 
+                val hasPreview by viewModel.canInspectPreviewPixels.collectAsStateWithPageLifecycle()
                 CameraPreviewTools(
                     connected = connectionState is ConnectionState.Connected,
                     showPanel = showPanel,
@@ -499,6 +503,8 @@ internal fun CaptureWorkspaceScreen(
                     selectedTarget = selectedTarget,
                     currentFrameSolveBusy = currentFrameSolveBusy,
                     onFitToView = { viewResetTrigger++ },
+                    onActualPixels = { nativePreviewTrigger++ },
+                    actualPixelsAvailable = hasPreview && !previewPaused,
                     onTogglePanel = { showPanel = !showPanel },
                     onToggleOverlay = { showOverlayPanel = !showOverlayPanel },
                     onToggleFocusAssist = { viewModel.toggleFocusAssist() },
@@ -956,19 +962,24 @@ private fun MainPreviewImage(
     flipV: Boolean,
     rotation: Int,
     resetTrigger: Int,
+    nativeTrigger: Int,
     focusAssistEnabled: Boolean,
     showCenterMarker: Boolean,
     preferFullWidth: Boolean,
     proposedRoi: Roi?,
     sourceRoi: Roi
 ) {
-    val bitmap by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
+    val frame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
     LivePreview(
-        bitmap = bitmap,
+        bitmap = frame?.bitmap,
         flipH = flipH,
         flipV = flipV,
         rotationDeg = rotation,
         resetTrigger = resetTrigger,
+        nativeTrigger = nativeTrigger,
+        nativeSourceSize = frame?.let { IntSize(it.sourceWidth, it.sourceHeight) },
+        nativeTile = frame?.nativeTile,
+        onNativeRegionChanged = viewModel::setNativePreviewRegion,
         showCenterMarker = showCenterMarker,
         proposedRoi = proposedRoi,
         sourceRoi = sourceRoi,

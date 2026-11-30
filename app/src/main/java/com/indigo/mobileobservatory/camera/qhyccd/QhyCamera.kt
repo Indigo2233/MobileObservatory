@@ -9,7 +9,8 @@ import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.nio.ByteBuffer
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -17,18 +18,19 @@ import kotlin.math.roundToInt
 class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     CameraUsbBandwidthCapable, CameraBinningCapable {
 
-    override val sciencePixelTraits get() = if (binningStateValid) CameraScienceLayouts.fullContainer(currentPixelFormat) else null
+    override val sciencePixelTraits get() = if (binningStateValid && captureConfigurationValid)
+        CameraScienceLayouts.fullContainer(currentPixelFormat) else null
     private val captureGeneration = CaptureGeneration()
     override val scienceCaptureGeneration get() = captureGeneration.scienceGeneration
     override val requiresHighBitScienceCapture get() = !useSingleFrameMode
+    override val retainLargeExposuresOnDisk = true
     private var captureStopFailed = false
+    @Volatile override var lastCaptureError: String? = null; private set
     private val singleExposureStartLock = Any()
 
     companion object {
         private const val TAG = "QhyCamera"
-
-        /** Transfer depths that map onto a [PixelFormat]; probed against the SDK range. */
-        private val CANDIDATE_TRANSFER_BITS = listOf(8, 12, 16)
+        internal const val MAX_RETAINED_FRAME_BYTES = 64 * 1024 * 1024
     }
 
     private val _isOpen = MutableStateFlow(false)
@@ -68,14 +70,15 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     override val binningStateVerified: Boolean get() = binningStateValid
     override val roiSensorScale: Int get() = currentBin
     override var supportedHardwareBins: List<Int> = listOf(1); private set
-    private var maxBpp = 16
     private var bayerType = -1
-    private var supportedTransferBits = listOf(8)
+    @Volatile private var captureConfigurationValid = true
 
     private var frameCallback: FrameCallback? = null
     private var captureThread: Thread? = null
     private val frameCounter = AtomicLong(0)
-    private val bufferPool = ConcurrentLinkedQueue<ByteArray>()
+    private val bufferPool = ReusableByteArrayPool(1)
+    private val largeFrameSlot = Semaphore(1)
+    private var leasedLargeFrame: ByteArray? = null
 
     @Volatile private var useSingleFrameMode = false
     private var savedCameraId: String? = null
@@ -102,7 +105,8 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         return openInternal(cameraId, singleFrame = false)
     }
 
-    private fun openInternal(cameraId: String, singleFrame: Boolean, desiredBits: Int = 8): Boolean {
+    private fun openInternal(cameraId: String, singleFrame: Boolean, desiredBits: Int = 8,
+                             readoutMode: Int = 0): Boolean {
         if (!CameraSdkLease.process.claim("qhy", this)) return false
         try {
             FileLogger.i(TAG, "openInternal: id=$cameraId singleFrame=$singleFrame usbFd=$usbFd")
@@ -132,18 +136,8 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             }
 
             savedCameraId = resolvedId
-            val streamMode = if (singleFrame) 0 else 1
-            QhyccdJni.setReadMode(0)
             initNativeReadoutModes()
-            val smRet = QhyccdJni.setStreamMode(streamMode)
-            FileLogger.i(TAG, "StreamMode=$streamMode ret=$smRet (${if (singleFrame) "single-frame" else "live"})")
-
-            val initRet = QhyccdJni.initCamera()
-            if (initRet != QhyccdJni.QHYCCD_SUCCESS) {
-                Log.e(TAG, "InitQHYCCD failed: $initRet")
-                QhyccdJni.close()
-                return false
-            }
+            check(initSdkMode(singleFrame, readoutMode)) { "Cannot initialize QHY readout mode $readoutMode" }
 
             val chipInfo = QhyccdJni.getChipInfo()
             if (chipInfo == null) {
@@ -154,7 +148,6 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
             sensorWidth = chipInfo[0]
             sensorHeight = chipInfo[1]
-            maxBpp = chipInfo[2]
             val pixelSizeUm = chipInfo[3] / 1000.0f
 
             bayerType = QhyccdJni.getBayerType()
@@ -176,11 +169,15 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             currentBin = 1
             binningStateValid = true
             QhyccdJni.setDebayerOnOff(false)
-            currentBin = 1
             supportedHardwareBins = probeSupportedBins()
 
+            val initialBits = if (applyTransferBit(desiredBits)) desiredBits else {
+                check(desiredBits == 8 && chipInfo[2] in 8..16) { "Cannot set QHY transfer depth $desiredBits" }
+                chipInfo[2]
+            }
             useSingleFrameMode = singleFrame
-            initPixelFormats(desiredBits)
+            initPixelFormats(initialBits)
+            currentNativeReadoutModeId = readoutMode.toString()
 
             val modelName = extractModelName(cameraId)
             cameraInfo = CameraInfo(
@@ -188,7 +185,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
                 serialNumber = resolvedId.trim(),
                 sensorWidth = sensorWidth,
                 sensorHeight = sensorHeight,
-                maxBitDepth = maxBpp,
+                maxBitDepth = supportedPixelFormats.maxOf(PixelFormat::nativeBits),
                 sensorName = null,
                 pixelSizeUm = pixelSizeUm.takeIf { it > 0f }
             )
@@ -201,11 +198,12 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             setGain(20f)
 
             captureStopFailed = false
+            captureConfigurationValid = true
             _isOpen.value = true
-            Log.i(TAG, "Opened: $modelName ${sensorWidth}x${sensorHeight} ${maxBpp}bit bayer=$bayerType pixSize=${pixelSizeUm}um singleFrame=$singleFrame")
+            Log.i(TAG, "Opened: $modelName ${sensorWidth}x${sensorHeight}, bayer=$bayerType pixelSize=${pixelSizeUm}um")
             return true
         } catch (e: Throwable) {
-            Log.e(TAG, "open failed", e)
+            FileLogger.e(TAG, "QHY open failed", e)
             try { QhyccdJni.close() } catch (_: Throwable) {}
             return false
         } finally {
@@ -246,67 +244,21 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         setUsbBandwidth(0.coerceIn(min, max))
     }
 
-    private fun initPixelFormats(desiredBits: Int) {
-        supportedTransferBits = probeTransferBits(chipBpp = maxBpp)
-        val formats = supportedTransferBits.map { pixelFormatForBits(it) }.distinct()
-        supportedPixelFormats = formats
-        maxBpp = formats.maxOf { it.nativeBits }
-
-        val bits = if (desiredBits in supportedTransferBits) desiredBits else supportedTransferBits.first()
-        applyTransferBit(bits)
-        currentPixelFormat = pixelFormatForBits(bits)
-        Log.i(TAG, "Transfer bits $supportedTransferBits -> formats ${formats.joinToString { it.name }}, active=${currentPixelFormat.name}")
-    }
-
-    /**
-     * CONTROL_TRANSFERBIT is the USB transfer container (8 or 16 on nearly every
-     * model), not the sensor's native depth. Offering a value the SDK silently
-     * rejects leaves the camera streaming at a depth the UI does not expect, so
-     * derive the list from the SDK range and confirm each value by read-back.
-     */
-    private fun probeTransferBits(chipBpp: Int): List<Int> {
+    private fun initPixelFormats(activeBits: Int) {
         val range = QhyccdJni.getParamRange(QhyccdJni.CONTROL_TRANSFERBIT)
-        if (range == null) {
-            Log.w(TAG, "TRANSFERBIT range unavailable, assuming 8-bit only")
-            return listOf(8)
-        }
-        val min = range[0].toInt()
-        val max = (range[1].toInt()).coerceAtMost(maxOf(chipBpp, range[0].toInt()))
-        val step = range[2].toInt()
-        Log.i(TAG, "TRANSFERBIT range: ${range[0].toInt()}..${range[1].toInt()} step=$step chipInfo bpp=$chipBpp")
-        if (min <= 0 || max < min) return listOf(8)
-        if (min == max) return listOf(min)
-
-        val candidates = CANDIDATE_TRANSFER_BITS.filter {
-            it in min..max && (step <= 0 || (it - min) % step == 0)
-        }
-        if (candidates.isEmpty()) return listOf(min, max)
-
-        // GetQHYCCDParam does not report TRANSFERBIT on every model. Without a
-        // read-back an accepted value is indistinguishable from an ignored one,
-        // so fall back to the two endpoints the SDK range guarantees.
-        QhyccdJni.setParam(QhyccdJni.CONTROL_TRANSFERBIT, min.toDouble())
-        if (QhyccdJni.getParam(QhyccdJni.CONTROL_TRANSFERBIT).toInt() != min) {
-            Log.i(TAG, "TRANSFERBIT read-back unsupported, trusting SDK range endpoints")
-            return listOf(min, max)
-        }
-
-        val accepted = candidates.filter { bits ->
-            QhyccdJni.setParam(QhyccdJni.CONTROL_TRANSFERBIT, bits.toDouble()) == QhyccdJni.QHYCCD_SUCCESS &&
-                QhyccdJni.getParam(QhyccdJni.CONTROL_TRANSFERBIT).toInt() == bits
-        }
-        return accepted.ifEmpty { listOf(min) }
+        val has16Bit = QhyccdJni.isControlAvailable(QhyccdJni.CAM_16BITS) == QhyccdJni.QHYCCD_SUCCESS
+        supportedPixelFormats = qhyTransferDepths(range, has16Bit, activeBits).map(::pixelFormatForBits).distinct()
+        currentPixelFormat = pixelFormatForBits(activeBits)
+        FileLogger.i(TAG, "QHY transfer range=${range?.joinToString()} cam16=$has16Bit " +
+            "active=$currentPixelFormat formats=$supportedPixelFormats")
     }
 
     private fun applyTransferBit(bits: Int): Boolean {
         val ret = QhyccdJni.setParam(QhyccdJni.CONTROL_TRANSFERBIT, bits.toDouble())
-        if (ret != QhyccdJni.QHYCCD_SUCCESS) {
-            FileLogger.e(TAG, "SetTransferBit($bits) failed: ret=$ret")
-            return false
-        }
-        val readback = QhyccdJni.getParam(QhyccdJni.CONTROL_TRANSFERBIT).toInt()
-        if (readback > 0 && readback != bits) {
-            FileLogger.e(TAG, "SetTransferBit($bits) ignored, camera reports ${readback}bit")
+        val readback = QhyccdJni.getParam(QhyccdJni.CONTROL_TRANSFERBIT)
+        val matches = readback !in 8.0..32.0 || readback == bits.toDouble()
+        if (ret != QhyccdJni.QHYCCD_SUCCESS || !matches) {
+            FileLogger.e(TAG, "SetTransferBit($bits) failed: ret=$ret readback=$readback")
             return false
         }
         return true
@@ -364,15 +316,11 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
     private fun initNativeReadoutModes() {
         val count = QhyccdJni.getNumberOfReadModes().coerceIn(0, 32)
-        supportedNativeReadoutModes = if (count > 0) {
-            (0 until count).map { index ->
-                val name = QhyccdJni.getReadModeName(index).trim()
-                CameraNativeReadoutMode(index.toString(), name.ifBlank { "Read mode ${index + 1}" })
-            }
-        } else {
-            listOf(CameraNativeReadoutMode("0", "Read mode 1"))
+        supportedNativeReadoutModes = (0 until count).mapNotNull { index ->
+            val name = QhyccdJni.getReadModeName(index).trim()
+            if (name.contains("Fiber Only", ignoreCase = true)) null
+            else CameraNativeReadoutMode(index.toString(), name.ifBlank { "Read mode ${index + 1}" })
         }
-        currentNativeReadoutModeId = "0"
         FileLogger.i(TAG, "QHY readout modes: ${supportedNativeReadoutModes.joinToString { it.displayName }}")
     }
 
@@ -425,235 +373,154 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
     @Synchronized override fun startCapture(callback: FrameCallback) {
         check(binningStateValid) { "Camera binning state is unknown; reconnect camera" }
+        if (!captureConfigurationValid) {
+            reportCaptureFailure("QHY readout configuration could not be restored; reconnect camera")
+            return
+        }
         if (!_isOpen.value || _isCapturing.value) return
         if (captureThread?.isAlive == true || captureStopFailed) {
             Log.w(TAG, "Cannot start while the previous capture has not stopped")
             return
         }
+        lastCaptureError = null
+        val singleFrame = useSingleFrameMode
         val verified = runCatching {
             val exposure = QhyccdJni.getParam(QhyccdJni.CONTROL_EXPOSURE).toFloat()
             val gain = QhyccdJni.getParam(QhyccdJni.CONTROL_GAIN).toFloat()
             if (exposure !in exposureRange.min..exposureRange.max || gain !in gainRange.min..gainRange.max) false
             else { currentExposureUs = exposure; currentGain = gain; true }
         }.getOrDefault(false)
-        frameCallback = callback
 
-        if (useSingleFrameMode) {
-            val generation = captureGeneration.begin(verified)
-            _isCapturing.value = true
-            captureThread = Thread({
-                singleFrameLoop(generation, callback)
-            }, "QHY-SingleFrame").apply { isDaemon = true; start() }
-        } else {
+        if (!singleFrame) {
             val ret = QhyccdJni.beginLive()
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
-                Log.e(TAG, "BeginQHYCCDLive failed: $ret")
+                reportCaptureFailure("BeginQHYCCDLive failed: $ret")
                 return
             }
+        }
+        // The live SDK cannot distinguish an empty queue from a read error.
+        val generation = captureGeneration.begin(singleFrame && verified)
+        frameCallback = callback
+        _isCapturing.value = true
+        captureThread = Thread({
+            captureLoop(generation, singleFrame, callback)
+        }, if (singleFrame) "QHY-SingleFrame" else "QHY-CaptureThread").apply { isDaemon = true; start() }
+    }
 
-            // The SDK does not distinguish an empty live queue from ordinary read failure.
-            // Keep preview/recording available, but never certify live frames' exposure.
-            val generation = captureGeneration.begin(false)
-            _isCapturing.value = true
-            captureThread = Thread({
-                liveFrameLoop(generation, callback)
-            }, "QHY-CaptureThread").apply { isDaemon = true; start() }
+    private fun reportCaptureFailure(message: String, cause: Throwable? = null) {
+        lastCaptureError = message
+        FileLogger.e(TAG, message, cause)
+    }
+
+    private fun captureLoop(generation: Long, singleFrame: Boolean, callback: FrameCallback) {
+        val roi = currentRoi
+        val format = currentPixelFormat
+        val mode = if (singleFrame) "single" else "live"
+        try {
+            if (!captureGeneration.isActive(generation)) return
+            val frameBytes = roi.width.toLong() * roi.height * format.bytesPerPixel
+            val sdkBytes = QhyccdJni.getMemLength()
+            check(sdkBytes > 0 && frameBytes in 1..Int.MAX_VALUE.toLong()) {
+                "Invalid QHY buffer size: sdkBytes=$sdkBytes frameBytes=$frameBytes"
+            }
+            val capacity = maxOf(sdkBytes, frameBytes.toInt())
+            FileLogger.i(TAG, "Capture loop: mode=$mode ${roi.width}x${roi.height} fmt=$format frameBytes=$frameBytes nativeBytes=$capacity")
+            QhyccdJni.withFrameBuffer(capacity) { buffer ->
+                readFrames(generation, singleFrame, callback, buffer)
+            }
+        } catch (_: InterruptedException) {
+            // A stop can interrupt the wait between SDK reads.
+        } catch (oom: OutOfMemoryError) {
+            synchronized(largeFrameSlot) { leasedLargeFrame?.let { releaseLargeFrame(it, reuse = false) } }
+            bufferPool.clear()
+            reportCaptureFailure("Insufficient memory for QHY $mode capture: ${roi.width}x${roi.height} $format", oom)
+        } catch (e: Exception) {
+            reportCaptureFailure("QHY $mode capture failed: ${e.message}", e)
+        } finally {
+            // On an allocation or readout failure the SDK may still be streaming.
+            if (captureGeneration.isActive(generation)) stopCapture()
         }
     }
 
-    private fun liveFrameLoop(generation: Long, callback: FrameCallback) {
-        val startup = CaptureStartupBarrier()
-        val roi = currentRoi
-        val bpp = currentPixelFormat.bytesPerPixel
-        val frameSize = roi.width.toLong() * roi.height * bpp
-        val memLen = QhyccdJni.getMemLength().toLong().coerceAtLeast(frameSize)
-        if (memLen > Int.MAX_VALUE || memLen <= 0) {
-            Log.e(TAG, "Invalid memLen: $memLen")
-            return
-        }
-        val outInfo = IntArray(4)
-
-        Log.i(TAG, "Capture loop started: ${roi.width}x${roi.height} bpp=$bpp frameSize=$frameSize memLen=$memLen")
-        FileLogger.i(TAG, "Capture loop: ${roi.width}x${roi.height} bpp=$bpp fmt=${currentPixelFormat.name} frameSize=$frameSize memLen=$memLen")
-
-        val sdkBuf: ByteArray
-        var displayBufA: ByteArray
-        var displayBufB: ByteArray
-        try {
-            sdkBuf = ByteArray(memLen.toInt())
-            displayBufA = ByteArray(memLen.toInt())
-            displayBufB = ByteArray(memLen.toInt())
-        } catch (e: OutOfMemoryError) {
-            Log.e(TAG, "Failed to allocate frame buffers ($memLen bytes each)", e)
-            return
-        }
-        var useA = true
-
-        while (_isCapturing.value && captureGeneration.isActive(generation) && !Thread.currentThread().isInterrupted) {
-            try {
-                val ret = QhyccdJni.getLiveFrame(sdkBuf, outInfo)
-                if (!captureGeneration.isActive(generation)) break
-
-                if (ret == QhyccdJni.QHYCCD_SUCCESS) {
-                    val w = outInfo[0]
-                    val h = outInfo[1]
-                    val bits = outInfo[2]
-                    val channels = outInfo[3]
-
-                    if (w <= 0 || h <= 0 || w > 20000 || h > 20000) {
-                        Log.w(TAG, "Invalid frame dimensions: ${w}x${h}")
-                        Thread.sleep(10)
-                        continue
-                    }
-
-                    val fmt = resolvePixelFormat(bits, channels)
-                    val actualDataLen = w.toLong() * h * fmt.bytesPerPixel
-                    if (frameCounter.get() < 3) {
-                        FileLogger.i(TAG, "LiveFrame: ${w}x${h} bits=$bits ch=$channels fmt=${fmt.name} bpp=${fmt.bytesPerPixel} dataLen=$actualDataLen bufSize=${sdkBuf.size}")
-                    }
-                    if (actualDataLen > sdkBuf.size) {
-                        Log.w(TAG, "Frame data exceeds buffer: $actualDataLen > ${sdkBuf.size}")
-                        Thread.sleep(10)
-                        continue
-                    }
-
-                    val previewOnly = !startup.acceptCompleteFrame()
-
-                    // The preview worker may still hold the boundary frame when live
-                    // capture advances; do not reuse its bytes for a later SDK image.
-                    val displayBuf = if (previewOnly) ByteArray(actualDataLen.toInt()) else {
-                        (if (useA) displayBufA else displayBufB).also { useA = !useA }
-                    }
-                    System.arraycopy(sdkBuf, 0, displayBuf, 0, actualDataLen.toInt())
-
-                    val frame = FrameData(
-                        data = displayBuf,
-                        width = w,
-                        height = h,
-                        pixelFormat = fmt,
-                        frameId = frameCounter.incrementAndGet(),
-                        timestamp = System.nanoTime(),
-                        captureGeneration = generation,
-                        previewOnly = previewOnly
-                    )
-                    try {
-                        if (captureGeneration.isActive(generation)) callback.onFrame(frame)
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Frame callback error", e)
-                    }
-                } else {
-                    if (frameCounter.get() < 3) {
-                        Log.w(TAG, "GetLiveFrame failed (ret=$ret), fmt=${currentPixelFormat.name}")
-                    }
-                    Thread.sleep(1)
+    private fun readFrames(generation: Long, singleFrame: Boolean, callback: FrameCallback, buffer: ByteBuffer) {
+        val info = IntArray(4)
+        val startup = if (singleFrame) null else CaptureStartupBarrier()
+        val readOperation = if (singleFrame) "GetSingleFrame" else "GetLiveFrame"
+        var nextWarningNs = System.nanoTime()
+        var failures = 0L
+        var firstFrame = true
+        while (captureGeneration.isActive(generation) && !Thread.currentThread().isInterrupted) {
+            var operation = readOperation
+            var ret = QhyccdJni.QHYCCD_SUCCESS
+            if (singleFrame) {
+                // Cancellation must not race a new exposure after stop.
+                ret = synchronized(singleExposureStartLock) {
+                    if (!captureGeneration.isActive(generation)) return
+                    QhyccdJni.expSingleFrame()
                 }
-            } catch (_: InterruptedException) {
-                break
-            } catch (e: Throwable) {
-                Log.e(TAG, "Capture loop error", e)
-                Thread.sleep(10)
+                if (ret != QhyccdJni.QHYCCD_SUCCESS && ret != QhyccdJni.QHYCCD_READ_DIRECTLY) {
+                    operation = "ExpSingleFrame"
+                }
+            }
+            if (ret == QhyccdJni.QHYCCD_SUCCESS || ret == QhyccdJni.QHYCCD_READ_DIRECTLY) {
+                ret = QhyccdJni.readFrame(singleFrame, buffer, info)
+            }
+            if (!captureGeneration.isActive(generation)) return
+            if (ret != QhyccdJni.QHYCCD_SUCCESS) {
+                failures++
+                val now = System.nanoTime()
+                if (now - nextWarningNs >= 0) {
+                    val message = "$operation ret=$ret consecutiveFailures=$failures exposureUs=${currentExposureUs.toLong()}"
+                    lastCaptureError = message
+                    FileLogger.w(TAG, message)
+                    nextWarningNs = now + 5_000_000_000L
+                }
+                Thread.sleep(if (singleFrame) 100L else 1L)
+                continue
+            }
+
+            val (width, height, bits, channels) = info
+            check(bits in 8..16 && (channels == 1 || channels == 3)) {
+                "Unsupported QHY frame: ${width}x$height bits=$bits channels=$channels"
+            }
+            check((bits > 8) == currentPixelFormat.isHighBit) {
+                "QHY frame depth is $bits bits with ${currentPixelFormat.nativeBits}-bit transfer selected " +
+                    "(readout=$currentNativeReadoutModeId)"
+            }
+            val format = resolvePixelFormat(bits, channels)
+            val largeFrame = width.toLong() * height * format.bytesPerPixel > MAX_RETAINED_FRAME_BYTES
+            if (largeFrame) largeFrameSlot.acquire()
+            val pixels = try {
+                copyQhyFrame(buffer, width, height, format, bufferPool)
+            } catch (failure: Throwable) {
+                if (largeFrame) largeFrameSlot.release()
+                throw failure
+            }
+            if (largeFrame) synchronized(largeFrameSlot) { leasedLargeFrame = pixels }
+            val frame = FrameData(
+                data = pixels, width = width, height = height, pixelFormat = format,
+                frameId = frameCounter.incrementAndGet(), timestamp = System.nanoTime(),
+                captureGeneration = generation, previewOnly = startup?.acceptCompleteFrame() == false
+            )
+            lastCaptureError = null
+            failures = 0
+            if (firstFrame) {
+                FileLogger.i(TAG, "First QHY frame: ${width}x$height bits=$bits ch=$channels fmt=$format " +
+                    "readout=$currentNativeReadoutModeId bytes=${pixels.size}")
+                firstFrame = false
+            }
+            if (!captureGeneration.isActive(generation)) {
+                recycleBuffer(pixels)
+                return
+            }
+            try {
+                callback.onFrame(frame)
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "Frame callback error", e)
+                // Ownership is uncertain after a throwing consumer. Retire this array.
+                if (largeFrame) releaseLargeFrame(pixels, reuse = false)
             }
         }
-        Log.i(TAG, "Capture loop ended")
-    }
-
-    private fun singleFrameLoop(generation: Long, callback: FrameCallback) {
-        val roi = currentRoi
-        val bpp = currentPixelFormat.bytesPerPixel
-        val frameSize = roi.width.toLong() * roi.height * bpp
-        val memLen = QhyccdJni.getMemLength().toLong().coerceAtLeast(frameSize)
-        if (memLen > Int.MAX_VALUE || memLen <= 0) {
-            Log.e(TAG, "Invalid memLen: $memLen")
-            return
-        }
-
-        val sdkBuf: ByteArray
-        var displayBufA: ByteArray
-        var displayBufB: ByteArray
-        try {
-            sdkBuf = ByteArray(memLen.toInt())
-            displayBufA = ByteArray(memLen.toInt())
-            displayBufB = ByteArray(memLen.toInt())
-        } catch (e: OutOfMemoryError) {
-            Log.e(TAG, "Failed to allocate frame buffers ($memLen bytes each)", e)
-            return
-        }
-        val outInfo = IntArray(4)
-        var useA = true
-
-        FileLogger.i(TAG, "SingleFrame loop: ${roi.width}x${roi.height} bpp=$bpp fmt=${currentPixelFormat.name}")
-
-        while (_isCapturing.value && captureGeneration.isActive(generation) && !Thread.currentThread().isInterrupted) {
-            try {
-                // Serialize the start against cancellation: a loop that passed its while
-                // condition just before stop must not begin a new SDK exposure after cancel.
-                val expRet = synchronized(singleExposureStartLock) {
-                    if (!captureGeneration.isActive(generation)) null else QhyccdJni.expSingleFrame()
-                } ?: break
-                if (expRet != QhyccdJni.QHYCCD_SUCCESS) {
-                    Log.e(TAG, "ExpSingleFrame failed: $expRet")
-                    Thread.sleep(100)
-                    continue
-                }
-
-                val getRet = QhyccdJni.getSingleFrame(sdkBuf, outInfo)
-                if (!captureGeneration.isActive(generation)) break
-                if (getRet != QhyccdJni.QHYCCD_SUCCESS) {
-                    Log.e(TAG, "GetSingleFrame failed: $getRet")
-                    Thread.sleep(100)
-                    continue
-                }
-
-                val w = outInfo[0]
-                val h = outInfo[1]
-                val bits = outInfo[2]
-                val channels = outInfo[3]
-
-                if (w <= 0 || h <= 0 || w > 20000 || h > 20000) {
-                    Log.w(TAG, "Invalid single frame dimensions: ${w}x${h}")
-                    Thread.sleep(100)
-                    continue
-                }
-
-                val fmt = resolvePixelFormat(bits, channels)
-                val actualDataLen = w.toLong() * h * fmt.bytesPerPixel
-
-                if (frameCounter.get() < 5) {
-                    FileLogger.i(TAG, "SingleFrame: ${w}x${h} bits=$bits ch=$channels fmt=${fmt.name} bpp=${fmt.bytesPerPixel} dataLen=$actualDataLen")
-                }
-
-                if (actualDataLen > sdkBuf.size) {
-                    Log.w(TAG, "Single frame data exceeds buffer: $actualDataLen > ${sdkBuf.size}")
-                    Thread.sleep(100)
-                    continue
-                }
-
-                val displayBuf = if (useA) displayBufA else displayBufB
-                useA = !useA
-                System.arraycopy(sdkBuf, 0, displayBuf, 0, actualDataLen.toInt())
-
-                val frame = FrameData(
-                    data = displayBuf,
-                    width = w,
-                    height = h,
-                    pixelFormat = fmt,
-                    frameId = frameCounter.incrementAndGet(),
-                    timestamp = System.nanoTime(),
-                    captureGeneration = generation
-                )
-                try {
-                    if (captureGeneration.isActive(generation)) callback.onFrame(frame)
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Frame callback error", e)
-                }
-            } catch (_: InterruptedException) {
-                break
-            } catch (e: Throwable) {
-                Log.e(TAG, "SingleFrame loop error", e)
-                Thread.sleep(100)
-            }
-        }
-        FileLogger.i(TAG, "SingleFrame loop ended")
     }
 
     private fun resolvePixelFormat(bits: Int, channels: Int): PixelFormat {
@@ -672,12 +539,16 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         val thread = synchronized(this) {
             captureGeneration.stop()
             if (!_isCapturing.value && captureThread?.isAlive != true && !captureStopFailed) return
+            val stopSdk = _isCapturing.value || captureStopFailed
             _isCapturing.value = false
             frameCallback = null
-            captureStopFailed = runCatching {
-                (if (useSingleFrameMode) synchronized(singleExposureStartLock) { QhyccdJni.cancelExposing() }
-                 else QhyccdJni.stopLive()) != QhyccdJni.QHYCCD_SUCCESS
-            }.getOrDefault(true)
+            bufferPool.clear()
+            if (stopSdk) {
+                captureStopFailed = runCatching {
+                    (if (useSingleFrameMode) synchronized(singleExposureStartLock) { QhyccdJni.cancelExposing() }
+                     else QhyccdJni.stopLive()) != QhyccdJni.QHYCCD_SUCCESS
+                }.getOrDefault(true)
+            }
             captureThread.also { it?.interrupt() }
         }
         try {
@@ -723,164 +594,129 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             .takeIf { it in offsetRange.min..offsetRange.max } ?: requested
     }
 
-    @Synchronized override fun setNativeReadoutMode(id: String): Boolean {
-        captureGeneration.invalidateScience()
-        val mode = id.toIntOrNull() ?: return false
-        if (supportedNativeReadoutModes.none { it.id == id }) return false
-        if (id == currentNativeReadoutModeId) return true
+    override fun setNativeReadoutMode(id: String): Boolean = setReadoutAndPixelFormat(id, null)
 
-        val wasCapturing = _isCapturing.value
+    override fun setPixelFormat(format: PixelFormat) {
+        setReadoutAndPixelFormat(null, format)
+    }
+
+    @Synchronized internal fun setReadoutAndPixelFormat(id: String?, format: PixelFormat?): Boolean {
+        val requestedMode = id ?: currentNativeReadoutModeId
+        val mode = requestedMode.toIntOrNull() ?: return false
+        if (id != null && supportedNativeReadoutModes.none { it.id == id }) return false
+        if (format != null && format !in supportedPixelFormats) return false
+        return changeReadout(mode, format ?: currentPixelFormat)
+    }
+
+    private fun changeReadout(mode: Int, format: PixelFormat): Boolean {
+        if (!_isOpen.value || !captureConfigurationValid) return false
+        val previousMode = currentNativeReadoutModeId.toInt()
+        val previousFormat = currentPixelFormat
+        if (mode == previousMode && format == previousFormat) return true
+        val previousSingle = useSingleFrameMode
+        val single = format.nativeBits > 8
         val callback = frameCallback
-        if (wasCapturing) stopCapture()
+        if (_isCapturing.value) stopCapture()
         if (captureThread?.isAlive == true || captureStopFailed) return false
-
-        val previousExposure = currentExposureUs
-        val previousGain = currentGain
-        val previousOffset = currentOffset
-        return try {
-            if (QhyccdJni.setReadMode(mode) != QhyccdJni.QHYCCD_SUCCESS) return false
-            if (QhyccdJni.initCamera() != QhyccdJni.QHYCCD_SUCCESS) return false
-
-            val chipInfo = QhyccdJni.getChipInfo() ?: return false
-            sensorWidth = chipInfo[0]
-            sensorHeight = chipInfo[1]
-            maxBpp = chipInfo[2]
-            QhyccdJni.setBinMode(currentBin, currentBin)
-            QhyccdJni.setResolution(0, 0, sensorWidth / currentBin, sensorHeight / currentBin)
-            currentRoi = Roi(0, 0, sensorWidth / currentBin, sensorHeight / currentBin)
-            cropInfo = CropInfo(0, 0, currentRoi.width, currentRoi.height)
-            initPixelFormats(currentPixelFormat.nativeBits)
-            initExposureRange()
-            initGainRange()
-            initOffsetRange()
-            setExposureTime(previousExposure)
-            setGain(previousGain)
-            setOffset(previousOffset)
-            currentNativeReadoutModeId = id
-            true
-        } catch (error: Throwable) {
-            FileLogger.e(TAG, "QHY readout mode switch failed: ${error.message}", error)
-            false
-        } finally {
-            if (wasCapturing && callback != null) startCapture(callback)
-        }
-    }
-
-    private val formatLock = Any()
-
-    @Synchronized override fun setPixelFormat(format: PixelFormat) {
         captureGeneration.invalidateScience()
-        synchronized(formatLock) {
-            if (format !in supportedPixelFormats) return
-            if (format == currentPixelFormat) return
-            if (!_isOpen.value) return
 
-            val previous = currentPixelFormat
-            val wasCapturing = _isCapturing.value
-            val cb = frameCallback
-            try {
-                if (wasCapturing) stopCapture()
-                if (captureThread?.isAlive == true || captureStopFailed) return
+        val settings = ReadoutSettings(currentRoi, sensorWidth / currentBin, sensorHeight / currentBin,
+            currentBin, currentExposureUs, currentGain, currentOffset.takeIf { offsetSupported }, currentUsbBandwidth)
+        val needsInit = mode != previousMode || single != previousSingle
+        val applied = runCatching {
+            if (needsInit) configureReadout(mode, single, format, settings, allowUsbReset = single != previousSingle)
+            else applyTransferBit(format.nativeBits)
+        }.onFailure { FileLogger.e(TAG, "QHY readout change failed", it) }.getOrDefault(false)
 
-                val bits = format.nativeBits
-                val needSingleFrame = bits > 8
-                Log.i(TAG, "setPixelFormat: ${previous.name} -> ${format.name} (${bits}bit) singleFrame=$needSingleFrame")
-
-                val applied = if (needSingleFrame != useSingleFrameMode) {
-                    switchStreamMode(needSingleFrame, bits)
-                } else {
-                    applyTransferBit(bits)
-                }
-
-                if (applied) {
-                    currentPixelFormat = format
-                } else {
-                    FileLogger.e(TAG, "Switch to ${format.name} failed, reverting to ${previous.name}")
-                    revertTo(previous)
-                }
-            } catch (e: Throwable) {
-                FileLogger.e(TAG, "setPixelFormat(${format.name}) failed", e)
-                runCatching { revertTo(previous) }
-            }
-
-            if (wasCapturing && cb != null) startCapture(cb)
+        if (applied) {
+            currentPixelFormat = format
+        } else {
+            captureConfigurationValid = runCatching {
+                if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, settings, allowUsbReset = single != previousSingle)
+                else applyTransferBit(previousFormat.nativeBits)
+            }.getOrDefault(false)
+            FileLogger.e(TAG, "QHY readout change rejected: mode=$mode format=$format restored=$captureConfigurationValid")
         }
+        if (captureConfigurationValid && callback != null) startCapture(callback)
+        return applied
     }
 
-    /**
-     * Moves between live and single-frame streaming, then restores everything
-     * the SDK drops on re-init (resolution, exposure, gain, transfer bit).
-     */
-    private fun switchStreamMode(singleFrame: Boolean, bits: Int): Boolean {
-        val camId = savedCameraId ?: return false
-        val roi = currentRoi
-        val exposure = currentExposureUs
-        val gain = currentGain
+    private data class ReadoutSettings(
+        val roi: Roi,
+        val fullWidth: Int,
+        val fullHeight: Int,
+        val bin: Int,
+        val exposureUs: Float,
+        val gain: Float,
+        val offset: Float?,
+        val usbBandwidth: Int?
+    )
 
-        if (!reinitStreamMode(singleFrame) && !reopenWithUsbReset(camId, singleFrame, bits)) {
-            return false
-        }
+    private fun configureReadout(mode: Int, singleFrame: Boolean, format: PixelFormat,
+                                 settings: ReadoutSettings, allowUsbReset: Boolean): Boolean {
+        val cameraId = savedCameraId ?: return false
+        val bits = format.nativeBits
+        if ((!_isOpen.value || !initSdkMode(singleFrame, mode)) &&
+            (!allowUsbReset || !reopenWithUsbReset(cameraId, singleFrame, bits, mode))) return false
+        val chip = QhyccdJni.getChipInfo() ?: return false
+        val bins = probeSupportedBins()
+        val bin = settings.bin.takeIf { it in bins } ?: 1
+        val roi = qhyReadoutRoi(settings.roi, settings.fullWidth, settings.fullHeight,
+            chip[0] / bin, chip[1] / bin, bin == settings.bin)
 
-        QhyccdJni.setResolution(roi.x, roi.y, roi.width, roi.height)
+        if (QhyccdJni.setBinMode(bin, bin) != QhyccdJni.QHYCCD_SUCCESS) return false
+        if (!applyTransferBit(bits) ||
+            QhyccdJni.setResolution(roi.x, roi.y, roi.width, roi.height) != QhyccdJni.QHYCCD_SUCCESS) return false
+        QhyccdJni.setDebayerOnOff(false)
+
+        sensorWidth = chip[0]
+        sensorHeight = chip[1]
+        supportedHardwareBins = bins
+        currentBin = bin
+        binningStateValid = true
         currentRoi = roi
         cropInfo = CropInfo(roi.x, roi.y, roi.width, roi.height)
+        initPixelFormats(bits)
+        cameraInfo = cameraInfo?.copy(
+            sensorWidth = sensorWidth, sensorHeight = sensorHeight,
+            maxBitDepth = supportedPixelFormats.maxOf(PixelFormat::nativeBits)
+        )
         initExposureRange()
         initGainRange()
         initOffsetRange()
-        setExposureTime(exposure)
-        setGain(gain)
-        if (!applyTransferBit(bits)) return false
-
-        FileLogger.i(
-            TAG,
-            "Stream mode -> ${if (singleFrame) "single-frame" else "live"} @${bits}bit, " +
-                "ROI=${roi.width}x${roi.height} exp=${exposure.toInt()}us gain=$gain"
-        )
+        setExposureTime(settings.exposureUs)
+        setGain(settings.gain)
+        settings.offset?.let(::setOffset)
+        settings.usbBandwidth?.let(::setUsbBandwidth)
+        useSingleFrameMode = singleFrame
+        currentNativeReadoutModeId = mode.toString()
+        FileLogger.i(TAG, "QHY readout applied: mode=$mode single=$singleFrame format=$format bin=$bin roi=$roi")
         return true
     }
 
-    /**
-     * SetQHYCCDStreamMode followed by InitQHYCCD on the open handle is the SDK's
-     * own way to change streaming mode. Trying it before [reopenWithUsbReset]
-     * avoids a USB re-enumeration, which regularly fails to bring the camera
-     * back and then leaves it unusable.
-     */
-    private fun reinitStreamMode(singleFrame: Boolean): Boolean {
-        val mode = if (singleFrame) 0 else 1
-        val smRet = QhyccdJni.setStreamMode(mode)
-        if (smRet != QhyccdJni.QHYCCD_SUCCESS) {
-            Log.w(TAG, "SetStreamMode($mode) failed: $smRet, falling back to USB reset")
+    private fun initSdkMode(singleFrame: Boolean, readoutMode: Int): Boolean {
+        val stream = if (singleFrame) 0 else 1
+        val streamRet = QhyccdJni.setStreamMode(stream)
+        if (streamRet != QhyccdJni.QHYCCD_SUCCESS) {
+            FileLogger.e(TAG, "SetStreamMode($stream) failed: $streamRet")
+            return false
+        }
+        val modeRet = QhyccdJni.setReadMode(readoutMode)
+        // Older SDK models have no readout mode controls and open in vendor mode 0.
+        if (modeRet != QhyccdJni.QHYCCD_SUCCESS &&
+            (readoutMode != 0 || supportedNativeReadoutModes.isNotEmpty())) {
+            FileLogger.e(TAG, "SetReadMode($readoutMode) failed: $modeRet")
             return false
         }
         val initRet = QhyccdJni.initCamera()
-        if (initRet != QhyccdJni.QHYCCD_SUCCESS) {
-            Log.w(TAG, "InitQHYCCD after stream mode change failed: $initRet, falling back to USB reset")
-            return false
-        }
-        useSingleFrameMode = singleFrame
-        QhyccdJni.setBinMode(currentBin, currentBin)
-        QhyccdJni.setDebayerOnOff(false)
-        return true
+        val actual = if (modeRet == QhyccdJni.QHYCCD_SUCCESS && initRet == QhyccdJni.QHYCCD_SUCCESS) {
+            QhyccdJni.getReadMode()
+        } else null
+        FileLogger.i(TAG, "QHY init: stream=$stream readout=$readoutMode modeRet=$modeRet initRet=$initRet readback=$actual")
+        return initRet == QhyccdJni.QHYCCD_SUCCESS && (actual == null || actual == readoutMode)
     }
 
-    /**
-     * Best-effort return to the depth that was already working, so a rejected
-     * format cannot leave the camera closed or streaming a depth nobody asked for.
-     */
-    private fun revertTo(format: PixelFormat) {
-        val bits = format.nativeBits
-        val restored = if ((bits > 8) != useSingleFrameMode) {
-            switchStreamMode(bits > 8, bits)
-        } else {
-            applyTransferBit(bits)
-        }
-        if (!restored) {
-            FileLogger.e(TAG, "Could not restore ${format.name}; camera needs a reconnect")
-        }
-        currentPixelFormat = format
-    }
-
-    private fun reopenWithUsbReset(cameraId: String, singleFrame: Boolean, desiredBits: Int): Boolean {
+    private fun reopenWithUsbReset(cameraId: String, singleFrame: Boolean, desiredBits: Int, readoutMode: Int): Boolean {
         val ctx = appContext ?: run { Log.e(TAG, "No app context for USB reset"); return false }
         val dev = usbDevice ?: run { Log.e(TAG, "No USB device for reset"); return false }
 
@@ -924,7 +760,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         QhyccdJni.initFirmware(usbVid, usbPid, newFd)
         Thread.sleep(300)
 
-        return openInternal(cameraId, singleFrame, desiredBits)
+        return openInternal(cameraId, singleFrame, desiredBits, readoutMode)
     }
 
     @Synchronized override fun setRoi(roi: Roi) {
@@ -1015,8 +851,18 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     }
 
     override fun recycleBuffer(buf: ByteArray) {
-        if (bufferPool.size < 8) {
-            bufferPool.offer(buf)
+        if (buf.size <= MAX_RETAINED_FRAME_BYTES) {
+            if (_isCapturing.value) bufferPool.release(buf)
+        } else {
+            releaseLargeFrame(buf, reuse = true)
+        }
+    }
+
+    private fun releaseLargeFrame(buf: ByteArray, reuse: Boolean) = synchronized(largeFrameSlot) {
+        if (leasedLargeFrame === buf) {
+            leasedLargeFrame = null
+            if (reuse && _isCapturing.value) bufferPool.release(buf)
+            largeFrameSlot.release()
         }
     }
 
@@ -1043,4 +889,37 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     fun setCoolerPwm(pwm: Double) {
         QhyccdJni.setParam(QhyccdJni.CONTROL_COOLER, pwm)
     }
+}
+
+/** Chip info reports the current transfer depth. The SDK range and flags advertise capabilities. */
+internal fun qhyTransferDepths(range: DoubleArray?, has16Bit: Boolean, activeBits: Int): List<Int> {
+    val min = range?.getOrNull(0)?.toInt() ?: activeBits
+    val max = range?.getOrNull(1)?.toInt() ?: activeBits
+    val step = range?.getOrNull(2)?.toInt() ?: 0
+    return buildSet {
+        if (8 in min..max) add(8)
+        if (12 in min..max && (min == 12 || max == 12 || step > 0 && (12 - min) % step == 0)) add(12)
+        if (16 in min..max || has16Bit) add(16)
+        add(activeBits)
+    }.sorted()
+}
+
+/** A full-frame ROI follows the new sensor size. A custom ROI keeps its position when it fits. */
+internal fun qhyReadoutRoi(roi: Roi, previousWidth: Int, previousHeight: Int,
+                           width: Int, height: Int, sameBin: Boolean): Roi {
+    val full = Roi(0, 0, width, height)
+    if (!sameBin || roi == Roi(0, 0, previousWidth, previousHeight)) return full
+    return roi.takeIf { it.x + it.width <= width && it.y + it.height <= height } ?: full
+}
+
+/** Copy a complete SDK image. The native buffer can also contain unused capacity. */
+internal fun copyQhyFrame(source: ByteBuffer, width: Int, height: Int, format: PixelFormat,
+                          pool: ReusableByteArrayPool): ByteArray {
+    require(width in 1..20000 && height in 1..20000) { "Invalid QHY dimensions: ${width}x$height" }
+    val bytes = width.toLong() * height * format.bytesPerPixel
+    require(bytes <= source.capacity()) { "QHY frame needs $bytes bytes, SDK buffer holds ${source.capacity()}" }
+    val pixels = pool.acquire(bytes.toInt())
+    source.position(0)
+    source.get(pixels)
+    return pixels
 }

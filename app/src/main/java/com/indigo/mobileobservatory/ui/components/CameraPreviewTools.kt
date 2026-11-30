@@ -49,10 +49,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.R
 
 /**
- * Shared preview chrome: panel toggle, fit-to-view, and one overflow.
+ * Shared preview chrome: panel toggle, fit, actual pixels, and one overflow.
  * Do not restack these as a vertical FAB column — it covers focus assist.
  */
 @Composable
@@ -82,7 +83,9 @@ fun CameraPreviewTools(
     mountConnected: Boolean = false,
     showMountPad: Boolean = false,
     onToggleMountPad: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActualPixels: () -> Unit = {},
+    actualPixelsAvailable: Boolean = false
 ) {
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
@@ -116,6 +119,14 @@ fun CameraPreviewTools(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface
                 )
+            }
+            PreviewChromeButton(
+                onClick = onActualPixels,
+                description = stringResource(R.string.preview_actual_pixels),
+                enabled = actualPixelsAvailable
+            ) {
+                Text("100%", fontSize = 11.sp, maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (actualPixelsAvailable) 1f else 0.38f))
             }
         }
         Box {
@@ -258,6 +269,7 @@ private fun PreviewChromeButton(
     onClick: () -> Unit,
     description: String,
     highlighted: Boolean = false,
+    enabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Surface(
@@ -267,7 +279,7 @@ private fun PreviewChromeButton(
         shadowElevation = 2.dp,
         modifier = Modifier
             .size(44.dp)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = description }
     ) {
         Box(contentAlignment = Alignment.Center) {

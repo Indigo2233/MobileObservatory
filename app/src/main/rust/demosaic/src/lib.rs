@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod jpeg;
+
 use jni::objects::{JByteArray, JClass, JDoubleArray, JFloatArray, JObject, ReleaseMode};
 use jni::sys::jint;
 use jni::JNIEnv;

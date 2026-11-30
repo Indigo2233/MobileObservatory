@@ -43,10 +43,10 @@ internal object PreviewScale {
         for (y in 0 until outH) {
             // Select intact 2x2 sensor cells. An even stride alone would select only
             // one CFA color at every output position and destroy the mosaic.
-            val sourceY = if (keepBayerPhase) (y / 2) * (2 * s) + y % 2 else y * s
+            val sourceY = sourceCoordinate(y, s, keepBayerPhase)
             val srcRow = sourceY * width * bpp
             for (x in 0 until outW) {
-                val sourceX = if (keepBayerPhase) (x / 2) * (2 * s) + x % 2 else x * s
+                val sourceX = sourceCoordinate(x, s, keepBayerPhase)
                 val si = srcRow + sourceX * bpp
                 if (si + bpp > src.size) return outW to outH
                 src.copyInto(dst, di, si, si + bpp)
@@ -55,4 +55,7 @@ internal object PreviewScale {
         }
         return outW to outH
     }
+
+    fun sourceCoordinate(index: Int, step: Int, keepBayerPhase: Boolean): Int =
+        if (keepBayerPhase) (index / 2) * (2 * step) + index % 2 else index * step
 }

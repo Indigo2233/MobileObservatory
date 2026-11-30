@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.camera.qhyccd
 
 import android.util.Log
+import java.nio.ByteBuffer
 
 object QhyccdJni {
 
@@ -22,9 +23,11 @@ object QhyccdJni {
     const val CAM_BIN2X2MODE = 22
     const val CAM_BIN3X3MODE = 23
     const val CAM_BIN4X4MODE = 24
+    const val CAM_16BITS = 35
 
     const val QHYCCD_SUCCESS = 0
     const val QHYCCD_ERROR = 0xFFFFFFFF.toInt()
+    const val QHYCCD_READ_DIRECTLY = 0x2001
 
     const val BAYER_GB = 1
     const val BAYER_GR = 2
@@ -100,7 +103,6 @@ object QhyccdJni {
         0xC531,  // QHY530
 
         // Large format cameras
-        0xC600,  // QHY600
         0xC601,  // QHY600
         0xC603,  // QHY600
         0xC411,  // QHY411
@@ -144,9 +146,7 @@ object QhyccdJni {
      */
     fun isFirmwareLoaded(pid: Int): Boolean {
         val normalizedPid = pid and 0xFFFF
-        return normalizedPid in FX3_LOADED_PIDS ||
-            (normalizedPid and 0xF000) == 0xC000 ||
-            (normalizedPid and 0xF000) == 0xD000
+        return isQhyRuntimeProduct(normalizedPid, normalizedPid in FX3_LOADED_PIDS)
     }
 
     @JvmField
@@ -174,6 +174,7 @@ object QhyccdJni {
     fun markDisconnected() = nMarkDisconnected()
     fun setStreamMode(mode: Int): Int = nSetStreamMode(mode)
     fun setReadMode(mode: Int): Int = nSetReadMode(mode)
+    fun getReadMode(): Int? = nGetReadMode().takeIf { it >= 0 }
     fun initCamera(): Int = nInitCamera()
     fun getChipInfo(): IntArray? = nGetChipInfo()
     fun setParam(controlId: Int, value: Double): Int = nSetParam(controlId, value)
@@ -185,10 +186,22 @@ object QhyccdJni {
     fun setDebayerOnOff(on: Boolean): Int = nSetDebayerOnOff(on)
     fun getMemLength(): Int = nGetMemLength()
     fun beginLive(): Int = nBeginLive()
-    fun getLiveFrame(outBuf: ByteArray, outInfo: IntArray): Int = nGetLiveFrame(outBuf, outInfo)
     fun stopLive(): Int = nStopLive()
     fun expSingleFrame(): Int = nExpSingleFrame()
-    fun getSingleFrame(outBuf: ByteArray, outInfo: IntArray): Int = nGetSingleFrame(outBuf, outInfo)
+    internal fun readFrame(singleFrame: Boolean, buffer: ByteBuffer, outInfo: IntArray): Int =
+        nReadFrame(singleFrame, buffer, outInfo)
+
+    /** The SDK writes into native memory. Only copied frame pixels may leave [read]. */
+    internal fun withFrameBuffer(capacity: Int, read: (ByteBuffer) -> Unit) {
+        val buffer = nAllocateFrameBuffer(capacity)
+            ?: throw OutOfMemoryError("Cannot allocate $capacity bytes for the QHY SDK")
+        try {
+            read(buffer)
+        } finally {
+            nFreeFrameBuffer(buffer)
+        }
+    }
+
     fun cancelExposing(): Int = nCancelExposing()
     fun getNumberOfReadModes(): Int = nGetNumberOfReadModes()
     fun getReadModeName(index: Int): String = nGetReadModeName(index)
@@ -204,6 +217,7 @@ object QhyccdJni {
     private external fun nMarkDisconnected()
     private external fun nSetStreamMode(mode: Int): Int
     private external fun nSetReadMode(mode: Int): Int
+    private external fun nGetReadMode(): Int
     private external fun nInitCamera(): Int
     private external fun nGetChipInfo(): IntArray?
     private external fun nSetParam(controlId: Int, value: Double): Int
@@ -215,10 +229,11 @@ object QhyccdJni {
     private external fun nSetDebayerOnOff(on: Boolean): Int
     private external fun nGetMemLength(): Int
     private external fun nBeginLive(): Int
-    private external fun nGetLiveFrame(outBuf: ByteArray, outInfo: IntArray): Int
     private external fun nStopLive(): Int
     private external fun nExpSingleFrame(): Int
-    private external fun nGetSingleFrame(outBuf: ByteArray, outInfo: IntArray): Int
+    private external fun nAllocateFrameBuffer(capacity: Int): ByteBuffer?
+    private external fun nFreeFrameBuffer(buffer: ByteBuffer)
+    private external fun nReadFrame(singleFrame: Boolean, buffer: ByteBuffer, outInfo: IntArray): Int
     private external fun nCancelExposing(): Int
     private external fun nGetNumberOfReadModes(): Int
     private external fun nGetReadModeName(index: Int): String

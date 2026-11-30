@@ -88,6 +88,9 @@ interface Camera {
      */
     val scienceCaptureGeneration: Long? get() = null
 
+    /** This adapter needs disk-backed retention for large delivered frames. */
+    val retainLargeExposuresOnDisk: Boolean get() = false
+
     /** This adapter currently needs a high-bit single-frame path to verify capture provenance. */
     val requiresHighBitScienceCapture: Boolean get() = false
 }

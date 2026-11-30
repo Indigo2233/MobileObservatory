@@ -10,8 +10,6 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static qhyccd_handle *g_camhandle = nullptr;
-static uint8_t *g_imgbuf = nullptr;
-static uint32_t g_imgbuf_len = 0;
 
 extern "C"
 JNIEXPORT jint JNICALL
@@ -71,11 +69,6 @@ Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nClose(JNIEnv *, jobje
         CloseQHYCCD(g_camhandle);
         g_camhandle = nullptr;
     }
-    if (g_imgbuf) {
-        free(g_imgbuf);
-        g_imgbuf = nullptr;
-        g_imgbuf_len = 0;
-    }
 }
 
 // Called when the USB device has been physically unplugged. CloseQHYCCD would
@@ -86,9 +79,6 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nMarkDisconnected(JNIEnv *, jobject) {
     LOGI("MarkDisconnected: dropping camera handle without USB I/O");
-    // Deliberately do NOT free g_imgbuf here: the capture thread might still be
-    // blocked inside a native Get*Frame call using it. The buffer is reused or
-    // reallocated by the next BeginLive/ExpSingleFrame, and freed by nClose.
     g_camhandle = nullptr;
 }
 
@@ -104,6 +94,14 @@ JNIEXPORT jint JNICALL
 Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nSetReadMode(JNIEnv *, jobject, jint mode) {
     if (!g_camhandle) return QHYCCD_ERROR;
     return SetQHYCCDReadMode(g_camhandle, (uint32_t)mode);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetReadMode(JNIEnv *, jobject) {
+    uint32_t mode = 0;
+    if (!g_camhandle || GetQHYCCDReadMode(g_camhandle, &mode) != QHYCCD_SUCCESS) return -1;
+    return static_cast<jint>(mode);
 }
 
 extern "C"
@@ -206,62 +204,26 @@ extern "C"
 JNIEXPORT jint JNICALL
 Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nBeginLive(JNIEnv *, jobject) {
     if (!g_camhandle) return QHYCCD_ERROR;
-    uint32_t memLen = GetQHYCCDMemLength(g_camhandle);
-    LOGI("BeginLive: memLen=%u bytes (%.1f MB)", memLen, memLen / (1024.0 * 1024.0));
-    if (memLen > g_imgbuf_len) {
-        if (g_imgbuf) free(g_imgbuf);
-        g_imgbuf = (uint8_t *) malloc(memLen);
-        if (!g_imgbuf) {
-            LOGE("Failed to allocate image buffer (%u bytes)", memLen);
-            g_imgbuf_len = 0;
-            return QHYCCD_ERROR;
-        }
-        g_imgbuf_len = memLen;
-        LOGI("Allocated native image buffer: %u bytes", memLen);
-    }
-    uint32_t ret = BeginQHYCCDLive(g_camhandle);
-    LOGI("BeginQHYCCDLive returned %u", ret);
-    return (jint) ret;
+    return (jint) BeginQHYCCDLive(g_camhandle);
+}
+
+// The capture thread owns this SDK-sized allocation until its last read returns,
+// including when a device is unplugged while the SDK is blocked.
+extern "C"
+JNIEXPORT jobject JNICALL
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nAllocateFrameBuffer(JNIEnv *env, jobject, jint capacity) {
+    if (capacity <= 0) return nullptr;
+    void *pixels = malloc(static_cast<size_t>(capacity));
+    if (!pixels) return nullptr;
+    jobject buffer = env->NewDirectByteBuffer(pixels, capacity);
+    if (!buffer) free(pixels);
+    return buffer;
 }
 
 extern "C"
-JNIEXPORT jint JNICALL
-Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetLiveFrame(JNIEnv *env, jobject,
-                                                                jbyteArray outBuf,
-                                                                jintArray outInfo) {
-    if (!g_camhandle || !g_imgbuf) return QHYCCD_ERROR;
-    uint32_t w = 0, h = 0, bpp = 0, channels = 0;
-    uint32_t ret = GetQHYCCDLiveFrame(g_camhandle, &w, &h, &bpp, &channels, g_imgbuf);
-    if (ret != QHYCCD_SUCCESS) return (jint) ret;
-
-    if (w == 0 || h == 0 || w > 20000 || h > 20000) {
-        LOGE("GetLiveFrame: invalid dimensions %ux%u", w, h);
-        return QHYCCD_ERROR;
-    }
-
-    static int frameLogCount = 0;
-    if (frameLogCount < 5) {
-        LOGI("GetLiveFrame: %ux%u bpp=%u ch=%u", w, h, bpp, channels);
-        frameLogCount++;
-    }
-
-    uint32_t ch = (channels == 0) ? 1 : channels;
-    uint32_t bytesPerPx = (bpp + 7) / 8;
-    uint64_t dataLen64 = (uint64_t)w * h * bytesPerPx * ch;
-    if (dataLen64 > g_imgbuf_len) dataLen64 = g_imgbuf_len;
-    uint32_t dataLen = (uint32_t) dataLen64;
-
-    jint arrLen = env->GetArrayLength(outBuf);
-    if ((jint) dataLen > arrLen) {
-        LOGE("GetLiveFrame: Java buffer too small (%d < %u)", arrLen, dataLen);
-        dataLen = (uint32_t) arrLen;
-    }
-
-    env->SetByteArrayRegion(outBuf, 0, (jsize) dataLen, (jbyte *) g_imgbuf);
-
-    jint info[4] = {(jint)w, (jint)h, (jint)bpp, (jint)ch};
-    env->SetIntArrayRegion(outInfo, 0, 4, info);
-    return QHYCCD_SUCCESS;
+JNIEXPORT void JNICALL
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nFreeFrameBuffer(JNIEnv *env, jobject, jobject buffer) {
+    free(env->GetDirectBufferAddress(buffer));
 }
 
 extern "C"
@@ -275,45 +237,21 @@ extern "C"
 JNIEXPORT jint JNICALL
 Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nExpSingleFrame(JNIEnv *, jobject) {
     if (!g_camhandle) return QHYCCD_ERROR;
-    if (!g_imgbuf) {
-        uint32_t memLen = GetQHYCCDMemLength(g_camhandle);
-        g_imgbuf = (uint8_t *) malloc(memLen);
-        if (!g_imgbuf) return QHYCCD_ERROR;
-        g_imgbuf_len = memLen;
-    }
     return (jint) ExpQHYCCDSingleFrame(g_camhandle);
 }
 
 extern "C"
 JNIEXPORT jint JNICALL
-Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetSingleFrame(JNIEnv *env, jobject,
-                                                                   jbyteArray outBuf,
-                                                                   jintArray outInfo) {
-    if (!g_camhandle || !g_imgbuf) return QHYCCD_ERROR;
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nReadFrame(JNIEnv *env, jobject, jboolean singleFrame,
+                                                                     jobject buffer, jintArray outInfo) {
+    auto *pixels = static_cast<uint8_t *>(env->GetDirectBufferAddress(buffer));
+    if (!g_camhandle || !pixels) return QHYCCD_ERROR;
     uint32_t w = 0, h = 0, bpp = 0, channels = 0;
-    uint32_t ret = GetQHYCCDSingleFrame(g_camhandle, &w, &h, &bpp, &channels, g_imgbuf);
-    if (ret != QHYCCD_SUCCESS) {
-        LOGE("GetSingleFrame failed: %u", ret);
-        return (jint) ret;
-    }
-
-    LOGI("GetSingleFrame: %ux%u bpp=%u ch=%u", w, h, bpp, channels);
-
-    uint32_t ch = (channels == 0) ? 1 : channels;
-    uint32_t bytesPerPx = (bpp + 7) / 8;
-    uint64_t dataLen64 = (uint64_t)w * h * bytesPerPx * ch;
-    if (dataLen64 > g_imgbuf_len) dataLen64 = g_imgbuf_len;
-    uint32_t dataLen = (uint32_t) dataLen64;
-
-    jint arrLen = env->GetArrayLength(outBuf);
-    if ((jint) dataLen > arrLen) {
-        LOGE("GetSingleFrame: Java buffer too small (%d < %u)", arrLen, dataLen);
-        dataLen = (uint32_t) arrLen;
-    }
-
-    env->SetByteArrayRegion(outBuf, 0, (jsize) dataLen, (jbyte *) g_imgbuf);
-
-    jint info[4] = {(jint)w, (jint)h, (jint)bpp, (jint)ch};
+    uint32_t ret = singleFrame
+        ? GetQHYCCDSingleFrame(g_camhandle, &w, &h, &bpp, &channels, pixels)
+        : GetQHYCCDLiveFrame(g_camhandle, &w, &h, &bpp, &channels, pixels);
+    if (ret != QHYCCD_SUCCESS) return (jint) ret;
+    jint info[4] = {(jint)w, (jint)h, (jint)bpp, channels == 0 ? 1 : (jint)channels};
     env->SetIntArrayRegion(outInfo, 0, 4, info);
     return QHYCCD_SUCCESS;
 }

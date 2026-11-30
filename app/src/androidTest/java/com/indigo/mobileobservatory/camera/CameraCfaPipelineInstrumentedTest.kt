@@ -36,6 +36,82 @@ class CameraCfaPipelineInstrumentedTest {
     private val app get() = instrumentation.targetContext.applicationContext as Application
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync(action)
 
+    @Test fun largeSingleExposureSupportsPanAndFitsBeforeAnotherFrameArrives() = runBlocking {
+        checkLargeExposureCache(Roi(0, 0, 6400, 5300), PixelFormat.MONO12)
+    }
+
+    @Test fun largeEightBitExposureSupportsPanAndFitsBeforeAnotherFrameArrives() = runBlocking {
+        checkLargeExposureCache(Roi(0, 0, 9728, 7000), PixelFormat.MONO8)
+    }
+
+    private suspend fun checkLargeExposureCache(roi: Roi, format: PixelFormat) {
+        val fixture = CameraFixture(tokens = true, largeRoi = roi).apply { currentPixelFormat = format }
+        workspace(tokens = true, camera = fixture) { vm, camera ->
+            camera.emitLatest()
+            await { vm.capturePreviewFrame.value?.sourceWidth == roi.width }
+            val region = Roi(3200, 2650, 50, 40)
+            main { vm.setNativePreviewRegion(roi.width, roi.height, region, 1) }
+            await { vm.capturePreviewFrame.value?.nativeTile?.region == region }
+            val directory = File(app.getExternalFilesDir("captures"), "FITS")
+            var fits: File? = null
+            try {
+                main { vm.setCaptureFormat("FITS"); vm.capture() }
+                await {
+                    fits = directory.listFiles()?.firstOrNull { it.name.contains(camera.cameraInfo.name) }
+                    fits?.let { vm.captureNotice.value.contains(it.name) } == true
+                }
+                checkNotNull(fits).inputStream().use { stream ->
+                    val header = ByteArray(2880)
+                    java.io.DataInputStream(stream).readFully(header)
+                    val text = header.toString(Charsets.US_ASCII)
+                    assertEquals(roi.width.toString(), Regex("NAXIS1\\s*=\\s+(\\d+)").find(text)?.groupValues?.get(1))
+                    assertEquals(roi.height.toString(), Regex("NAXIS2\\s*=\\s+(\\d+)").find(text)?.groupValues?.get(1))
+                }
+            } finally {
+                main { vm.setNativePreviewRegion(0, 0, null, 1) }
+                fits?.delete()
+            }
+        }
+    }
+
+    @Test fun previewCropKeepsRecordingAtTheConfiguredFullFrameSize() = runBlocking {
+        workspace(tokens = true) { vm, camera ->
+            camera.resetRoi()
+            val fullFrame = camera.currentRoi
+            main { vm.setBinning(2) }
+            await { camera.starts >= 2 && camera.isCapturing.value }
+            await { camera.emitLatest(); vm.scienceCaptureReady.value && vm.capturePreviewFrame.value?.bitmap?.width == 12 }
+            val starts = camera.starts
+            main { vm.setRecordFormat("SER"); vm.startRecording() }
+            val recording = checkNotNull(vm.getActiveRecordingFile())
+            try {
+                main { vm.setNativePreviewRegion(24, 24, Roi(8, 6, 8, 8), 1) }
+                camera.emitLatest()
+                await { vm.recordingFrameCount.value > 0 && vm.capturePreviewFrame.value?.nativeTile?.region == Roi(8, 6, 8, 8) }
+                val movedRegion = Roi(10, 12, 6, 6)
+                main { vm.setNativePreviewRegion(24, 24, movedRegion, 1) }
+                camera.emitLatest()
+                await { vm.recordingFrameCount.value > 1 && vm.capturePreviewFrame.value?.nativeTile?.region == movedRegion }
+                assertEquals(fullFrame, camera.currentRoi)
+                assertEquals(0, camera.roiWrites)
+                assertEquals(starts, camera.starts)
+                main { vm.stopRecording() }
+                await { vm.getActiveRecordingFile() == null }
+                SERReader(recording).use { reader ->
+                    assertTrue(reader.open())
+                    val image = checkNotNull(reader.readLinearFrame(1))
+                    assertEquals(fullFrame.width, image.width)
+                    assertEquals(fullFrame.height, image.height)
+                }
+            } finally {
+                main { vm.setNativePreviewRegion(0, 0, null, 1); vm.stopRecording() }
+                await { vm.getActiveRecordingFile() == null }
+                recording.delete()
+                File(recording.parentFile, "${recording.name}.capture.json").delete()
+            }
+        }
+    }
+
     @Test fun pausedAcquisitionRejectsRecordingBeforeCreatingAnyOutput() = runBlocking {
         workspace(tokens = true) { vm, camera ->
             await { camera.emitLatest(); vm.scienceCaptureReady.value }
@@ -195,6 +271,41 @@ class CameraCfaPipelineInstrumentedTest {
             } finally {
                 jpeg?.let { file ->
                     // Only this fixture's newly created gallery item and app-owned file.
+                    app.contentResolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.Images.Media.DISPLAY_NAME} = ?", arrayOf(file.name))
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    @Test fun jpgKeepsCameraDimensionsWhenThePreviewUsesSoftwareBin() = runBlocking {
+        workspace(tokens = true) { vm, camera ->
+            main { vm.setBinning(2) }
+            await { camera.starts >= 2 }
+            camera.emitLatest()
+            await { vm.previewBitmap.value?.width == 12 }
+
+            val directory = File(app.getExternalFilesDir("captures"), "JPG")
+            var jpeg: File? = null
+            try {
+                val visible = Roi(6, 8, 8, 8)
+                main { vm.setNativePreviewRegion(24, 24, visible, 1) }
+                await { vm.capturePreviewFrame.value?.nativeTile?.region == visible }
+                main { vm.setCaptureFormat("JPG"); vm.capture() }
+                await {
+                    jpeg = directory.listFiles()?.firstOrNull {
+                        it.extension == "jpg" && it.name.contains(camera.cameraInfo.name)
+                    }
+                    jpeg?.let { vm.captureNotice.value.contains(it.name) } == true
+                }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(checkNotNull(jpeg).absolutePath, bounds)
+                assertEquals(24, bounds.outWidth)
+                assertEquals(24, bounds.outHeight)
+            } finally {
+                main { vm.setNativePreviewRegion(0, 0, null, 1) }
+                jpeg?.let { file ->
                     app.contentResolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         "${MediaStore.Images.Media.DISPLAY_NAME} = ?", arrayOf(file.name))
                     file.delete()
@@ -371,9 +482,9 @@ class CameraCfaPipelineInstrumentedTest {
         }
     }
 
-    private suspend fun workspace(tokens: Boolean, block: suspend (CameraViewModel, CameraFixture) -> Unit) {
+    private suspend fun workspace(tokens: Boolean, camera: CameraFixture = CameraFixture(tokens),
+                                  block: suspend (CameraViewModel, CameraFixture) -> Unit) {
         val store = ViewModelStore(); lateinit var vm: CameraViewModel
-        val camera = CameraFixture(tokens)
         main { vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[CameraViewModel::class.java] }
         try {
             await { vm.stacking.calibration.state.value.initialized }
@@ -395,21 +506,24 @@ class CameraCfaPipelineInstrumentedTest {
 
     private suspend fun await(test: () -> Boolean) = withTimeout(15_000) { while (!test()) delay(20) }
 
-    private class CameraFixture(private val tokens: Boolean) : Camera, CameraSingleExposureCapable {
+    private class CameraFixture(private val tokens: Boolean, private val largeRoi: Roi? = null) : Camera, CameraSingleExposureCapable {
         override val isOpen = MutableStateFlow(true)
         override val isCapturing = MutableStateFlow(false)
-        override val cameraInfo = CameraInfo("CFA${UUID.randomUUID().toString().take(8)}", UUID.randomUUID().toString(), 32,32,12)
+        override val cameraInfo = CameraInfo("CFA${UUID.randomUUID().toString().take(8)}", UUID.randomUUID().toString(),
+            largeRoi?.width ?: 32, largeRoi?.height ?: 32, 12)
         override val exposureRange = FloatRange(1f, 1_000_000f,10_000f)
         override val gainRange = FloatRange(0f,100f,10f)
         override val currentExposureUs = 10_000f
         override val currentGain = 10f
         @Volatile override var currentPixelFormat = PixelFormat.MONO12
         override val supportedPixelFormats = listOf(PixelFormat.MONO8, PixelFormat.MONO12)
-        @Volatile override var currentRoi = Roi(1,1,24,24)
-        override val cropInfo = CropInfo(0,0,24,24)
+        @Volatile override var currentRoi = largeRoi ?: Roi(1,1,24,24)
+        override val cropInfo = CropInfo(0, 0, largeRoi?.width ?: 24, largeRoi?.height ?: 24)
+        override val retainLargeExposuresOnDisk = largeRoi != null
         override val hwExposureMaxUs = 1_000_000f
         override var longExposureEnabled = false
-        override val sciencePixelTraits = PixelTraits(alignment=SampleAlignment.LEFT,validBits=12,bayerPatternAtOutput=false)
+        override val sciencePixelTraits get() = PixelTraits(alignment = SampleAlignment.LEFT,
+            validBits = currentPixelFormat.nativeBits, bayerPatternAtOutput = false)
         @Volatile private var activeRun: Long? = null
         override val scienceCaptureGeneration get() = if (tokens) activeRun else null
         @Volatile var starts = 0
@@ -425,15 +539,21 @@ class CameraCfaPipelineInstrumentedTest {
         override fun stopCapture() { activeRun=null; isCapturing.value=false }
         fun emitLatest() = emit(callbacks.lastIndex, scienceCaptureGeneration)
         fun emit(index: Int, run: Long?, white: Boolean = false): ByteArray {
-            val bytes = ByteArray(24*24*2)
-            for (y in 0 until 24) for (x in 0 until 24) {
+            val width = largeRoi?.width ?: 24
+            val height = largeRoi?.height ?: 24
+            val bytes = ByteArray(width * height * currentPixelFormat.bytesPerPixel)
+            if (largeRoi == null) for (y in 0 until height) for (x in 0 until width) {
                 val fraction = if (white) 1.0 else when { x%2==1 && y%2==1 -> .75; x%2==0 && y%2==0 -> .15; else -> .4 }
-                val value = (fraction * 4095).toInt() shl 4
-                val p = (y*24+x)*2; bytes[p]=value.toByte(); bytes[p+1]=(value ushr 8).toByte()
+                if (currentPixelFormat == PixelFormat.MONO8) {
+                    bytes[y * width + x] = (fraction * 255).toInt().toByte()
+                } else {
+                    val value = (fraction * 4095).toInt() shl 4
+                    val p = (y * width + x) * 2; bytes[p]=value.toByte(); bytes[p+1]=(value ushr 8).toByte()
+                }
             }
             val timestamp = System.currentTimeMillis()
             lastFrameTimestamp = timestamp
-            callbacks[index].onFrame(FrameData(bytes,24,24,currentPixelFormat,ids.incrementAndGet(),timestamp,run))
+            callbacks[index].onFrame(FrameData(bytes,width,height,currentPixelFormat,ids.incrementAndGet(),timestamp,run))
             return bytes
         }
         override fun recycleBuffer(buf: ByteArray) { releases.computeIfAbsent(buf) { AtomicInteger() }.incrementAndGet() }

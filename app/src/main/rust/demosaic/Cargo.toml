@@ -8,4 +8,5 @@ name = "demosaic_jni"
 crate-type = ["cdylib"]
 
 [dependencies]
+jpeg-encoder = "0.7.1"
 jni = "0.21.1"

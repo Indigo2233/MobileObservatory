@@ -10,15 +10,87 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PreviewPipelineLifecycleInstrumentedTest {
+    @Test fun movingViewportRendersTheRetainedFullFrameWithoutRestartingTheStream() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val source = FrameData(ByteArray(128 * 128) { (it % 128).toByte() }, 128, 128, PixelFormat.MONO8, 13, 17)
+        val processed = FrameData(ByteArray(64 * 64), 64, 64, PixelFormat.MONO8, source.frameId, source.timestamp)
+        val overview = FrameProcessor().apply { autoStretchEnabled = false }
+        val pipeline = PreviewPipeline(scope, overview, targetFps = 60, nativePixels = true)
+        val received = CountDownLatch(1)
+        try {
+            pipeline.start(paused = { false }, recycleBuffer = { received.countDown() },
+                readRetainedRegion = { request, renderer, id, timestamp ->
+                    if (id == source.frameId && timestamp == source.timestamp) renderer.copyRegion(source, null, request)
+                    else null
+                })
+            pipeline.submit(processed, sourceWidth = source.width, sourceHeight = source.height)
+            assertTrue(received.await(5, TimeUnit.SECONDS))
+            val before = checkNotNull(pipeline.frame.value)
+
+            val region = Roi(40, 30, 48, 20)
+            pipeline.nativeRequest = NativePreviewRequest(128, 128, region, sampleStep = 2)
+            val zoomed = checkNotNull(withTimeout(5_000) { pipeline.frame.first { it?.nativeTile != null } })
+            assertEquals(128, zoomed.sourceWidth)
+            assertEquals(128, zoomed.sourceHeight)
+            assertEquals(64, zoomed.bitmap.width)
+            assertEquals(before.sequence + 1, zoomed.sequence)
+            val tile = checkNotNull(zoomed.nativeTile)
+            assertEquals(region, tile.region)
+            assertEquals(24, tile.bitmap.width)
+            assertEquals(2, tile.sampleStep)
+            assertEquals(42, android.graphics.Color.red(tile.bitmap.getPixel(1, 0)))
+        } finally {
+            pipeline.close()
+            scope.cancel()
+            job.children.toList().joinAll()
+        }
+    }
+
     private fun frame(id: Long) = FrameData(ByteArray(4), 2, 2, PixelFormat.MONO8, id, id)
+
+    @Test fun nativeTileUsesCameraPixelsBeforeSoftwareBinningAndReleasesBothBuffers() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val sourceData = ByteArray(128 * 128) { index -> if ((index % 128) % 2 == 0) 16 else 220.toByte() }
+        val source = FrameData(sourceData, 128, 128, PixelFormat.MONO8, 1, 1)
+        val binned = FrameData(ByteArray(64 * 64) { 118 }, 64, 64, PixelFormat.MONO8, 1, 1)
+        val recycled = CopyOnWriteArrayList<ByteArray>()
+        val released = CountDownLatch(2)
+        val overview = FrameProcessor().apply { autoStretchEnabled = false }
+        val pipeline = PreviewPipeline(scope, overview, targetFps = 60, nativePixels = true)
+        try {
+            val region = Roi(51, 30, 40, 20)
+            pipeline.nativeRequest = NativePreviewRequest(128, 128, region)
+            pipeline.start(recycleBuffer = { recycled += it; released.countDown() })
+            pipeline.submit(binned, sourceWidth = 128, sourceHeight = 128, nativeSource = source)
+            assertTrue(released.await(5, TimeUnit.SECONDS))
+            val result = checkNotNull(pipeline.frame.value)
+            val tile = checkNotNull(result.nativeTile)
+            assertEquals(64, result.bitmap.width)
+            assertEquals(128, result.sourceWidth)
+            assertEquals(region, tile.region)
+            assertEquals(40, tile.bitmap.width)
+            assertEquals(220, android.graphics.Color.red(tile.bitmap.getPixel(0, 0)))
+            assertEquals(16, android.graphics.Color.red(tile.bitmap.getPixel(1, 0)))
+            assertEquals(1, recycled.count { it === source.data })
+            assertEquals(1, recycled.count { it === binned.data })
+        } finally {
+            pipeline.close()
+            scope.cancel()
+            job.children.toList().joinAll()
+        }
+    }
 
     @Test fun rapidRestartsWaitForBlockedConversionAndPublishOnlyCurrentGeneration() = runBlocking {
         val job = SupervisorJob()

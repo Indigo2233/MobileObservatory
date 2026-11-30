@@ -18,6 +18,7 @@ import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.accessories.power.PowerInterfaceNames
 import com.indigo.mobileobservatory.camera.*
 import com.indigo.mobileobservatory.camera.playerone.PlayerOneCamera
+import com.indigo.mobileobservatory.camera.qhyccd.QhyCamera
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
 import com.indigo.mobileobservatory.camera.toupcam.FilterWheelInfo
 import com.indigo.mobileobservatory.license.License
@@ -121,7 +122,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
-import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -172,7 +174,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val accessoryManager = AccessoryDeviceManager(application)
     private val frameProcessor = FrameProcessor()
     private val guideFrameProcessor = FrameProcessor().apply { rawMonochrome = true }
-    private val captureFrameProcessor = FrameProcessor()
+    private val captureFrameProcessor = FrameProcessor(bitmapBufferCount = 1, downsample = false)
     private val softwareBinning = SoftwareBinning()
     val stacking = StackingCoordinator(application, viewModelScope,
         captureTemperature = { calibrationTemperature() },
@@ -205,7 +207,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _liveStackPixelFormat = MutableStateFlow<PixelFormat?>(null)
     val liveStackPixelFormat: StateFlow<PixelFormat?> = _liveStackPixelFormat.asStateFlow()
     private val guideModule = com.indigo.mobileobservatory.guide.GuideModule()
-    private val previewPipeline = PreviewPipeline(viewModelScope, frameProcessor, targetFps = 30)
+    private val previewPipeline = PreviewPipeline(viewModelScope, frameProcessor, targetFps = 30, nativePixels = true)
     private val guidePreviewPipeline = PreviewPipeline(viewModelScope, guideFrameProcessor, targetFps = 12)
     private val autoExposureController = AutoExposureController()
     private val fitsWriter = FITSWriter()
@@ -271,6 +273,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
+    internal val capturePreviewFrame: StateFlow<PreviewFrame?> = previewPipeline.frame
+    internal val canInspectPreviewPixels = capturePreviewFrame.map { it != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
+
+    internal fun setNativePreviewRegion(width: Int, height: Int, region: Roi?, sampleStep: Int) {
+        previewPipeline.nativeRequest = region?.let { NativePreviewRequest(width, height, it, sampleStep) }
+    }
     val previewPerformance: StateFlow<PreviewPerformanceStats> = previewPipeline.performance
 
     val histogram: StateFlow<HistogramData?> = frameProcessor.histogram
@@ -519,12 +528,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * The science frame behind the picture currently on screen. A still is written
      * from this frame, so a long exposure saves the exposure the user was looking
-     * at instead of a later, unrelated frame. The bytes live in [displayedFrameBuffer]
-     * and every read happens under [displayedFrameLock], so a save never mixes two
-     * frames and never reads a buffer the preview thread is writing.
+     * at instead of a later, unrelated frame. Large single exposures use a private
+     * file so they do not consume another full-frame heap allocation during capture.
+     * [displayedFrameLock] keeps source bytes and metadata consistent.
      */
     private val displayedFrameLock = Any()
     private var displayedFrameBuffer: ByteArray? = null
+    private var displayedFrameFile: RandomAccessFile? = null
     private var displayedFrameWidth = 0
     private var displayedFrameHeight = 0
     private var displayedFrameFormat: PixelFormat? = null
@@ -534,6 +544,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var displayedFrameExposureUs = 0f
     private var displayedFrameGain = 0f
     private var displayedFrameArrivalMs = 0L
+    private var displayedFrameSoftwareBin = 1
     private var displayedFrameValid = false
     @Volatile private var displayedFrameCopyAtMs = 0L
 
@@ -1166,6 +1177,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _gain.value = cam.currentGain
                         _gainCapability.value = cam.gainCapability
                         _pixelFormat.value = cam.currentPixelFormat
+                        _supportedPixelFormats.value = cam.supportedPixelFormats
                         _readoutMode.value = cam.currentReadoutMode
                         (cam as? CameraNativeReadoutModeCapable)?.let { readoutCapable ->
                             _nativeReadoutModes.value = readoutCapable.supportedNativeReadoutModes
@@ -1354,6 +1366,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun cancelOwnedJobs() {
         previewEpoch.invalidate()
         cancelPendingFrameSnapshot("workspace_closed")
+        clearDisplayedScienceFrame()
         stacking.close()
         viewModelScope.coroutineContext.cancelChildren()
         previewPipeline.close()
@@ -1693,6 +1706,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_virtualObservation.value != null) { stopVirtualObservation(); return }
         previewEpoch.invalidate()
         cancelPendingFrameSnapshot("camera_disconnected")
+        clearDisplayedScienceFrame()
         stopRecording()
         stopExposureTimer()
         previewPipeline.stop()
@@ -2700,6 +2714,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun startPreview() {
         val cam = cameraManager.activeCamera ?: return
         val runEpoch = previewEpoch.nextRun()
+        clearDisplayedScienceFrame()
         val selection = loadCameraCfa(cam)
         val colorIdentity = "${CameraReferenceIdentity.of(cam)}|$selection|${cameraCfaLayoutIdentity(cam)}"
         if (colorIdentity != requestedPreviewColorIdentity) { previewPipeline.stop(clearFrame = true); _previewBitmap.value = null }
@@ -2712,6 +2727,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val previewRun = previewPipeline.start(
             paused = { _previewPaused.value },
+            readRetainedRegion = { request, renderer, frameId, timestamp ->
+                synchronized(displayedFrameLock) {
+                    val buffer = displayedFrameBuffer
+                    val format = displayedFrameFormat
+                    if (!displayedFrameValid || format == null || !previewEpoch.isCurrent(runEpoch) ||
+                        frameId != displayedFrameId || timestamp != displayedFrameTimestamp) {
+                        null
+                    } else {
+                        val raw = FrameData(buffer ?: ByteArray(0), displayedFrameWidth, displayedFrameHeight, format, frameId, timestamp)
+                        val traits = displayedFrameTraits
+                        renderer.copyRegion(CameraCfaLayout.displayFrame(raw, traits),
+                            traits?.copy(bayerPatternAtOutput = true), request, file = displayedFrameFile)
+                    }
+                }
+            },
             onProcessed = {
                 if (!previewEpoch.isCurrent(runEpoch)) return@start
                 _previewBitmap.value = previewPipeline.frame.value?.bitmap
@@ -2731,6 +2761,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         )
+
+        fun submitPreview(source: FrameData, processed: FrameData, traits: PixelTraits?) {
+            if (!previewEpoch.isCurrent(runEpoch)) {
+                if (processed.data !== source.data) cam.recycleBuffer(source.data)
+                runRecycler(processed.data)
+                return
+            }
+            val display = CameraCfaLayout.displayFrame(processed, traits)
+            val native = if (processed.data !== source.data) {
+                if (previewPipeline.nativeRequest != null) CameraCfaLayout.displayFrame(source, traits) else {
+                    cam.recycleBuffer(source.data)
+                    null
+                }
+            } else null
+            previewPipeline.submit(display, traits?.copy(bayerPatternAtOutput = true), previewRun,
+                rejectedRecycler = runRecycler, sourceWidth = source.width, sourceHeight = source.height, nativeSource = native)
+        }
 
         startExposureTimer()
         cam.startCapture(object : FrameCallback {
@@ -2752,10 +2799,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (input.previewOnly) {
                     onFrameArrived()
                     val processed = softwareBinning.apply(interpretedFrame, traits)
-                    if (processed.data !== interpretedFrame.data) cam.recycleBuffer(interpretedFrame.data)
-                    if (!previewEpoch.isCurrent(runEpoch)) { runRecycler(processed.data); return }
-                    val display = CameraCfaLayout.displayFrame(processed, traits)
-                    previewPipeline.submit(display, traits?.copy(bayerPatternAtOutput = true), previewRun, runRecycler)
+                    submitPreview(interpretedFrame, processed, traits)
                     return
                 }
                 onFrameArrived()
@@ -2790,14 +2834,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
 
+                val softwareBin = if (processed.data === interpretedFrame.data) 1 else softwareBinning.factor
                 fulfillFrameSnapshot(interpretedFrame, processed, traits, runEpoch)
-                if (processed.data !== interpretedFrame.data) cam.recycleBuffer(interpretedFrame.data)
 
                 // Retain the science frame behind the picture on screen. A still is
                 // written from this frame, so a long exposure saves the exposure the
                 // user was looking at instead of a later, unrelated frame.
-                retainDisplayedScienceFrame(processed, traits, cam.currentExposureUs, cam.currentGain)
-
+                retainDisplayedScienceFrame(interpretedFrame, traits,
+                    cam.currentExposureUs, cam.currentGain, runEpoch, softwareBin,
+                    onDisk = cam.retainLargeExposuresOnDisk && interpretedFrame.data.size > QhyCamera.MAX_RETAINED_FRAME_BYTES)
                 if (autoExpFrameSkip++ % 10 == 0) {
                     val aeMax = if (_longExposureEnabled.value) {
                         ExposureLimits.absoluteMaxUs(cam)
@@ -2813,11 +2858,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 updateSoftwareStackingProgress(cam)
 
-                val display = CameraCfaLayout.displayFrame(processed, traits)
-                if (_isRecording.value && !isSimulationCamera(cam) && rawRecordingLayout == null) enqueueRecordingFrame(display)
+                if (_isRecording.value && !isSimulationCamera(cam) && rawRecordingLayout == null) {
+                    enqueueRecordingFrame(CameraCfaLayout.displayFrame(processed, traits))
+                }
 
                 // Ownership transfers to the preview pipeline after all synchronous readers finish.
-                previewPipeline.submit(display, traits?.copy(bayerPatternAtOutput = true), previewRun, runRecycler)
+                submitPreview(interpretedFrame, processed, traits)
             }
         })
         publishBinImplementation(cam)
@@ -3190,6 +3236,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // Finish queued bytes using their original CFA/alignment before a camera mode or
             // ROI can change the interpretation of subsequently delivered samples.
             if (_isRecording.value || recordingWriteSession != null || currentRecordingFile != null) stopRecording()
+            clearDisplayedScienceFrame()
             stackFrameGeometry = null
             _liveStackPixelFormat.value = null
         }
@@ -3554,6 +3601,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraManager.activeCamera?.let(::updateImagingSize)
                 cameraManager.activeCamera?.let(::syncGainState)
                 syncOffsetCapability(cameraManager.activeCamera)
+            } else {
+                error(app.getString(R.string.native_readout_switch_failed))
             }
         }
     }
@@ -3584,7 +3633,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 var applied = false
                 applyCaptureSettingsAndRestart(camera) {
                     if (cameraManager.activeCamera !== camera) error("device_changed")
-                    applyCameraDefaults(camera, normalizedSettings)
+                    applyCameraDefaults(camera, normalizedSettings, requireReadout = true)
                     applied = true
                 }
                 if (!applied || cameraManager.activeCamera !== camera) error("device_changed")
@@ -3601,6 +3650,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _pixelFormat.value = camera.currentPixelFormat
                     _supportedPixelFormats.value = camera.supportedPixelFormats
                     _readoutMode.value = camera.currentReadoutMode
+                    val native = camera as? CameraNativeReadoutModeCapable
+                    _nativeReadoutModes.value = native?.supportedNativeReadoutModes.orEmpty()
+                    _nativeReadoutModeId.value = native?.currentNativeReadoutModeId
+                    _roi.value = camera.currentRoi
+                    updateImagingSize(camera)
                     syncOffsetCapability(camera)
                     onSaved(persistedSettings)
                 }
@@ -3657,19 +3711,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } catch (failure: Throwable) { onFailure(failure) }
     }
 
-    private suspend fun applyCameraDefaults(camera: Camera, requestedSettings: CameraDefaults? = null) {
+    private suspend fun applyCameraDefaults(camera: Camera, requestedSettings: CameraDefaults? = null,
+                                           requireReadout: Boolean = false) {
         cameraDefaultsMutex.withLock {
             val info = camera.cameraInfo ?: return@withLock
             val settings = requestedSettings ?: deviceSettings.cameraDefaults(cameraSettingsId(info))
             settings.readoutMode
                 ?.takeIf { it in camera.supportedReadoutModes }
                 ?.let(camera::setReadoutMode)
-            settings.nativeReadoutModeId?.let { id ->
-                (camera as? CameraNativeReadoutModeCapable)?.setNativeReadoutMode(id)
+            if (camera is QhyCamera) {
+                val mode = settings.nativeReadoutModeId
+                    ?.takeIf { requireReadout || camera.supportedNativeReadoutModes.any { mode -> mode.id == it } }
+                val format = settings.pixelFormat?.takeIf { requireReadout || it in camera.supportedPixelFormats }
+                if (mode != null || format != null) {
+                    val applied = camera.setReadoutAndPixelFormat(mode, format)
+                    if (requireReadout) check(applied) { app.getString(R.string.native_readout_switch_failed) }
+                }
+            } else {
+                settings.nativeReadoutModeId?.let { id ->
+                    (camera as? CameraNativeReadoutModeCapable)?.setNativeReadoutMode(id)
+                }
+                settings.pixelFormat
+                    ?.takeIf { it in camera.supportedPixelFormats }
+                    ?.let(camera::setPixelFormat)
             }
-            settings.pixelFormat
-                ?.takeIf { it in camera.supportedPixelFormats }
-                ?.let(camera::setPixelFormat)
             settings.gain?.let { gain ->
                 camera.setGain(GainValueNormalizer.normalize(camera.gainCapability, gain))
             }
@@ -5395,12 +5460,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     // Render the still with the live display recipe so the file matches
                     // the picture on screen: same white balance, stretch and LP700 mapping.
                     captureFrameProcessor.inheritDisplayStateFrom(frameProcessor)
-                    val bmp = captureFrameProcessor.frameToBitmap(frame, displayed.traits)
-                    FileOutputStream(file).use { fos ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, fos)
-                    }
-
-                    saveJpgToGallery(bmp, fileName)
+                    captureFrameProcessor.writeFullResolutionJpeg(file, frame, displayed.traits)
+                    FileLogger.i(TAG, "Saved JPG ${frame.width}x${frame.height}: $fileName")
+                    saveJpegFileToGallery(file, fileName)
 
                     withContext(Dispatchers.Main) {
                         showCaptureNotice(app.getString(R.string.saved_file, fileName))
@@ -5408,7 +5470,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                Log.e(TAG, "captureJpg failed", e)
+                FileLogger.e(TAG, "captureJpg failed", e)
                 withContext(Dispatchers.Main) {
                     _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                 }
@@ -5453,48 +5515,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun saveJpgToGallery(bitmap: Bitmap, fileName: String) {
-        val app = getApplication<Application>()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MobileObservatory")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    app.contentResolver.openOutputStream(uri)?.use { os ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, os)
-                    }
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    app.contentResolver.update(uri, values, null, null)
-                    Log.i(TAG, "JPG saved to gallery: $uri")
-                }
-            } else {
-                val picturesDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "MobileObservatory"
-                )
-                picturesDir.mkdirs()
-                val galleryFile = File(picturesDir, fileName)
-                FileOutputStream(galleryFile).use { fos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
-                }
-                MediaScannerConnection.scanFile(
-                    app, arrayOf(galleryFile.absolutePath), arrayOf("image/jpeg")
-                ) { path, uri -> Log.i(TAG, "JPG scanned: $path -> $uri") }
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to save JPG to gallery: ${e.message}")
-        }
-    }
-
     private fun fulfillFrameSnapshot(cameraFrame: FrameData, processed: FrameData, traits: PixelTraits?, runEpoch: Long) {
         frameSnapshots.fulfill(accept = { previewEpoch.isCurrent(runEpoch) && !_previewPaused.value }) { owner ->
-            val frame = if (owner == "solar_roi") cameraFrame else processed
+            val frame = if (owner == "photo_jpg" || owner == "solar_roi") cameraFrame else processed
             CameraCfaLayout.ownedSnapshot(frame, traits)
         }
     }
@@ -5506,21 +5529,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * preview itself, so the copy rate follows a bandwidth budget. A long exposure
      * delivers one frame per exposure and is always copied in full.
      */
-    private fun retainDisplayedScienceFrame(frame: FrameData, traits: PixelTraits?, exposureUs: Float, gain: Float) {
+    private fun retainDisplayedScienceFrame(frame: FrameData, traits: PixelTraits?, exposureUs: Float,
+                                            gain: Float, runEpoch: Long, softwareBin: Int, onDisk: Boolean) {
         if (frame.previewOnly) return
         val bytes = frame.width.toLong() * frame.height * frame.bytesPerPixel
-        if (bytes <= 0 || bytes > MAX_DISPLAYED_FRAME_BYTES) return
+        if (bytes <= 0 || bytes > frame.data.size || (!onDisk && bytes > MAX_DISPLAYED_FRAME_BYTES)) return
         val now = System.currentTimeMillis()
         val intervalMs = (bytes * 1000L / DISPLAYED_FRAME_COPY_BYTES_PER_SECOND)
             .coerceIn(MIN_DISPLAYED_FRAME_COPY_INTERVAL_MS, 1_000L)
         if (now - displayedFrameCopyAtMs < intervalMs) return
-        displayedFrameCopyAtMs = now
         try {
             synchronized(displayedFrameLock) {
-                val buffer = displayedFrameBuffer
-                    ?.takeIf { it.size >= bytes }
-                    ?: ByteArray(bytes.toInt()).also { displayedFrameBuffer = it }
-                frame.data.copyInto(buffer, 0, 0, bytes.toInt())
+                if (!previewEpoch.isCurrent(runEpoch)) return
+                displayedFrameCopyAtMs = now
+                if (onDisk) {
+                    val file = displayedFrameFile ?: openDisplayedFrameFile().also { displayedFrameFile = it }
+                    displayedFrameValid = false
+                    displayedFrameBuffer = null
+                    file.seek(0)
+                    file.write(frame.data, 0, bytes.toInt())
+                    file.setLength(bytes)
+                } else {
+                    displayedFrameFile?.close()
+                    displayedFrameFile = null
+                    val buffer = displayedFrameBuffer
+                        ?.takeIf { it.size >= bytes }
+                        ?: ByteArray(bytes.toInt()).also { displayedFrameBuffer = it }
+                    frame.data.copyInto(buffer, 0, 0, bytes.toInt())
+                }
                 // The buffer now holds this frame together with the metadata of the
                 // same frame. A save that starts after this point sees a consistent
                 // image and matching exposure.
@@ -5532,11 +5568,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 displayedFrameTraits = traits
                 displayedFrameExposureUs = exposureUs
                 displayedFrameGain = gain
+                displayedFrameSoftwareBin = softwareBin
                 displayedFrameArrivalMs = System.currentTimeMillis()
                 displayedFrameValid = true
             }
+        } catch (failure: IOException) {
+            FileLogger.w(TAG, "Could not cache current exposure: ${failure.message}")
         } catch (_: OutOfMemoryError) {
             // A still is a convenience; failing to keep the copy only disables it.
+        }
+    }
+
+    private fun openDisplayedFrameFile(): RandomAccessFile {
+        val path = File.createTempFile("current-exposure-", ".raw", app.cacheDir)
+        try {
+            val file = RandomAccessFile(path, "rw")
+            // Android keeps the allocation alive through this descriptor after unlink.
+            if (path.delete()) return file
+            file.close()
+            throw IOException("Could not unlink exposure cache")
+        } finally {
+            if (path.exists()) path.delete()
         }
     }
 
@@ -5544,7 +5596,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun camGain(): Float = cameraManager.activeCamera?.currentGain ?: _gain.value
 
     private fun clearDisplayedScienceFrame() {
-        synchronized(displayedFrameLock) { displayedFrameValid = false }
+        synchronized(displayedFrameLock) {
+            displayedFrameValid = false
+            displayedFrameBuffer = null
+            runCatching { displayedFrameFile?.close() }
+            displayedFrameFile = null
+            displayedFrameCopyAtMs = 0
+        }
     }
 
     private fun cancelPendingFrameSnapshot(reason: String) {
@@ -5573,17 +5631,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // wait must cover the exposure length.
         val exposureUs = camExposureUs()
         val timeoutMs = (exposureUs / 1000f).toLong().coerceAtLeast(0L) + 45_000L
-        val retained = copyDisplayedFrame()
+        var retained: DisplayedScienceFrame? = null
         frameSnapshots.hold(owner, timeoutMs, {
             check(!_cameraCfaApplying.value) { app.getString(R.string.camera_cfa_busy_settings) }
             check(!_previewPaused.value) { app.getString(R.string.capture_snapshot_paused) }
             check(cameraManager.activeCamera?.isCapturing?.value == true) { app.getString(R.string.polar_capture_interrupted) }
             FileLogger.i("CaptureSnapshot", "Waiting owner=$owner timeoutMs=$timeoutMs exposureUs=${_exposureUs.value}")
-        }, { retained != null }) { snapshot ->
+        }, {
+            retained = copyDisplayedFrame(applySoftwareBin = owner != "photo_jpg")
+            retained != null
+        }) { snapshot ->
             val displayed = if (snapshot != null) {
-                // The snapshot owns its bytes, so it can be retained without another copy.
-                retainDisplayedScienceFrame(snapshot.frame, snapshot.traits, camExposureUs(), camGain())
-                copyDisplayedFrame()
+                DisplayedScienceFrame(snapshot.frame, snapshot.traits, camExposureUs(), camGain(),
+                    System.currentTimeMillis())
             } else {
                 retained
             } ?: return@hold
@@ -5595,26 +5655,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Takes a private copy of the retained frame under the same lock the preview
      * thread uses, so the bytes and the metadata always belong to the same frame.
      */
-    private fun copyDisplayedFrame(): DisplayedScienceFrame? {
+    private fun copyDisplayedFrame(applySoftwareBin: Boolean): DisplayedScienceFrame? {
         return synchronized(displayedFrameLock) {
             val format = displayedFrameFormat ?: return@synchronized null
             val bytes = displayedFrameWidth.toLong() * displayedFrameHeight * format.bytesPerPixel
             if (!displayedFrameValid || bytes <= 0 || bytes > Int.MAX_VALUE) return@synchronized null
-            val copied = try {
-                displayedFrameBuffer?.copyOf(bytes.toInt())
-            } catch (_: OutOfMemoryError) {
-                null
-            } ?: return@synchronized null
-            // The saved file carries the canonical sensor layout: right-aligned,
-            // little-endian samples and the CFA descriptor of the ROI origin.
-            val raw = FrameData(
-                data = copied,
-                width = displayedFrameWidth,
-                height = displayedFrameHeight,
-                pixelFormat = format,
-                frameId = displayedFrameId,
-                timestamp = displayedFrameTimestamp)
-            val canonical = CameraCfaLayout.canonicalOwned(raw, displayedFrameTraits)
+            val canonical = try {
+                val disk = displayedFrameFile
+                val buffer = displayedFrameBuffer ?: disk?.let {
+                    ByteArray(bytes.toInt()).also { data ->
+                        it.seek(0)
+                        it.readFully(data)
+                    }
+                } ?: return@synchronized null
+                val raw = FrameData(buffer, displayedFrameWidth, displayedFrameHeight, format,
+                    displayedFrameId, displayedFrameTimestamp)
+                val binned = if (applySoftwareBin)
+                    softwareBinning.apply(raw, displayedFrameTraits, bin = displayedFrameSoftwareBin) else raw
+                try {
+                    if (disk != null && binned === raw) CameraCfaLayout.canonicalOwned(raw, displayedFrameTraits)
+                    else CameraCfaLayout.ownedSnapshot(binned, displayedFrameTraits)
+                }
+                finally { if (binned !== raw) softwareBinning.release(binned.data) }
+            } catch (failure: IOException) {
+                throw IOException("Could not read current exposure", failure)
+            } catch (oom: OutOfMemoryError) {
+                if (displayedFrameFile != null) throw oom
+                return@synchronized null
+            }
             DisplayedScienceFrame(
                 frame = canonical.frame,
                 traits = canonical.traits,

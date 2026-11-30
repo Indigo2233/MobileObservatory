@@ -694,7 +694,7 @@ class ObservingUiWiringTest {
         )
         assertTrue(!fitsCatch.contains("showCaptureNotice"))
         val jpgCatch = viewModel.substring(
-            viewModel.indexOf("Log.e(TAG, \"captureJpg failed\""),
+            viewModel.indexOf("FileLogger.e(TAG, \"captureJpg failed\""),
             viewModel.indexOf("private fun saveJpegFileToGallery")
         )
         assertTrue(!jpgCatch.contains("showCaptureNotice"))
@@ -721,7 +721,7 @@ class ObservingUiWiringTest {
         )
         assertTrue(stillCatch.contains("_statusMessage.value = app.getString(R.string.capture_error_detail"))
         val jpgCatch = viewModel.substring(
-            viewModel.indexOf("Log.e(TAG, \"captureJpg failed\""),
+            viewModel.indexOf("FileLogger.e(TAG, \"captureJpg failed\""),
             viewModel.indexOf("private fun saveJpegFileToGallery")
         )
         assertTrue(jpgCatch.contains("_statusMessage.value = app.getString(R.string.capture_error_detail"))

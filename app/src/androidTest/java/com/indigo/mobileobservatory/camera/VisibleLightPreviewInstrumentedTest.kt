@@ -1,8 +1,11 @@
 package com.indigo.mobileobservatory.camera
 
+import android.graphics.BitmapFactory
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import com.indigo.mobileobservatory.stacking.SampleAlignment
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.*
@@ -43,6 +46,59 @@ class VisibleLightPreviewInstrumentedTest {
         assertEquals((pixel ushr 16) and 255, (pixel ushr 8) and 255)
         assertEquals((pixel ushr 8) and 255, pixel and 255)
         assertTrue((pixel and 255) > 0)
+    }
+
+    @Test fun ae676JpegPreservesFullDimensionsAndBayerColorAcrossBands() {
+        val width = 3536
+        val frame = mosaic(width, width, false, 192, 80, 32)
+        val traits = PixelTraits(validBits = 12, alignment = SampleAlignment.RIGHT)
+        val preview = FrameProcessor(bitmapBufferCount = 1).apply { autoStretchEnabled = false }
+        val previewBitmap = preview.frameToBitmap(frame, traits)
+        assertEquals(1768, previewBitmap.width)
+        val file = File.createTempFile("ae676-still-", ".jpg", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+        try {
+            FrameProcessor(bitmapBufferCount = 1, downsample = false).apply {
+                inheritDisplayStateFrom(preview)
+                writeFullResolutionJpeg(file, frame, traits)
+            }
+            val decoded = checkNotNull(BitmapFactory.decodeFile(file.absolutePath))
+            try {
+                assertEquals(width, decoded.width)
+                assertEquals(width, decoded.height)
+                for (row in listOf(63, 64, 127, 128, width - 2)) {
+                    val pixel = decoded.getPixel(width / 2, row)
+                    assertEquals(191f, ((pixel ushr 16) and 255).toFloat(), 6f)
+                    assertEquals(79f, ((pixel ushr 8) and 255).toFloat(), 6f)
+                    assertEquals(31f, (pixel and 255).toFloat(), 6f)
+                }
+            } finally { decoded.recycle() }
+        } finally {
+            previewBitmap.recycle()
+            file.delete()
+        }
+    }
+
+    @Test fun largeJpegStreamsAtTheFullSensorDimensions() {
+        val width = 9576
+        val height = 6388
+        val frame = FrameData(ByteArray(width * height) { 70 }, width, height, PixelFormat.MONO8, 1, 1)
+        val file = File.createTempFile("imx455-still-", ".jpg", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+        try {
+            FrameProcessor(bitmapBufferCount = 1, downsample = false).apply {
+                autoStretchEnabled = false
+                fixedWindow = PreviewWindow(0f, 1f)
+                writeFullResolutionJpeg(file, frame, null)
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            assertEquals(width, bounds.outWidth)
+            assertEquals(height, bounds.outHeight)
+            val decoded = checkNotNull(BitmapFactory.decodeFile(file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = 8 }))
+            try {
+                assertEquals(70f, ((decoded.getPixel(500, 400) ushr 16) and 255).toFloat(), 3f)
+            } finally { decoded.recycle() }
+        } finally { file.delete() }
     }
 
     @Test fun sdkRightAndLeftAlignedTwelveBitRawHaveTheSamePreviewBrightnessAndColor() {

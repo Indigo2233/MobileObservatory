@@ -1,4 +1,4 @@
-﻿package com.indigo.mobileobservatory.camera
+package com.indigo.mobileobservatory.camera
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -11,6 +11,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.indigo.mobileobservatory.BuildConfig
@@ -20,6 +21,8 @@ import com.indigo.mobileobservatory.camera.playerone.PlayerOneCamera
 import com.indigo.mobileobservatory.camera.playerone.PlayerOneSdkHost
 import com.indigo.mobileobservatory.camera.qhyccd.QhyCamera
 import com.indigo.mobileobservatory.camera.qhyccd.QhyccdJni
+import com.indigo.mobileobservatory.camera.qhyccd.QHY600_BOOTLOADER_PID
+import com.indigo.mobileobservatory.camera.qhyccd.isQhyFirmwareSuccessor
 import com.indigo.mobileobservatory.camera.toupcam.EAFController
 import com.indigo.mobileobservatory.camera.toupcam.FilterWheelController
 import com.indigo.mobileobservatory.camera.toupcam.ToupTekDevices
@@ -71,7 +74,6 @@ class DahengCameraManager(
     private val actionUsbPermissionFw = "com.indigo.mobileobservatory.USB_PERMISSION_FW.$sessionName"
     private val actionUsbPermissionEaf = "com.indigo.mobileobservatory.USB_PERMISSION_EAF.$sessionName"
     private val actionUsbPermissionQhy = "com.indigo.mobileobservatory.USB_PERMISSION_QHY.$sessionName"
-    private val actionUsbPermissionQhyFw = "com.indigo.mobileobservatory.USB_PERMISSION_QHY_FW.$sessionName"
     private val actionUsbPermissionZwo = "com.indigo.mobileobservatory.USB_PERMISSION_ZWO.$sessionName"
     private val actionUsbPermissionDslr = "com.indigo.mobileobservatory.USB_PERMISSION_DSLR.$sessionName"
 
@@ -187,6 +189,9 @@ class DahengCameraManager(
                             _accessoryDevices.value = _accessoryDevices.value.filterNot {
                                 it.usbDevice.deviceId == usbDevice.deviceId
                             }
+                        } else if (holdsSameUsb(qhyFirmwareDevice, usbDevice)) {
+                            // Firmware upload intentionally disconnects the bootloader.
+                            dropListedDevice(usbDevice)
                         } else if (!holdsUsbDevice(usbDevice)) {
                             // The other session (main or guide) may own this camera.
                             // Dropping it here would disconnect a camera this session did not open.
@@ -272,8 +277,9 @@ class DahengCameraManager(
                 }
                 actionUsbPermissionQhy -> {
                     val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    if (usbDevice == null || !holdsUsbDevice(usbDevice)) return
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && usbDevice != null) {
+                    if (granted) {
                         Log.i(TAG, "USB permission granted for QHY ${usbDevice.deviceName}")
                         val pid = usbDevice.productId
                         val fwLoaded = QhyccdJni.isFirmwareLoaded(pid)
@@ -288,17 +294,6 @@ class DahengCameraManager(
                         Log.w(TAG, "QHY USB permission denied")
                         abandonReservation()
                         _connectionState.value = ConnectionState.Error("USB permission denied")
-                    }
-                }
-                actionUsbPermissionQhyFw -> {
-                    val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && usbDevice != null) {
-                        Log.i(TAG, "USB permission granted for QHY firmware upload ${usbDevice.deviceName}")
-                        uploadQhyFirmware(usbDevice)
-                    } else {
-                        Log.w(TAG, "QHY firmware upload USB permission denied")
-                        _connectionState.value = ConnectionState.Error("USB permission denied for firmware upload")
                     }
                 }
                 actionUsbPermissionZwo -> {
@@ -337,7 +332,6 @@ class DahengCameraManager(
             addAction(actionUsbPermissionFw)
             addAction(actionUsbPermissionEaf)
             addAction(actionUsbPermissionQhy)
-            addAction(actionUsbPermissionQhyFw)
             addAction(actionUsbPermissionZwo)
             addAction(actionUsbPermissionDslr)
         }
@@ -759,124 +753,82 @@ class DahengCameraManager(
 
     private var qhySdkInitialized = false
     private var qhyUsbConnection: android.hardware.usb.UsbDeviceConnection? = null
-    private var qhyFirmwareUploading = false
+    @Volatile private var qhyFirmwareDevice: UsbDevice? = null
 
-    /**
-     * Request permission to upload firmware to a QHY camera in bootloader mode.
-     */
-    private fun requestQhyFirmwareUpload(usbDevice: UsbDevice) {
-        if (!QhyccdJni.nativeAvailable) {
-            Log.w(TAG, "QHY native library not available, cannot upload firmware")
-            return
-        }
-        if (qhyFirmwareUploading) {
-            Log.i(TAG, "QHY firmware upload already in progress")
-            return
-        }
-
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (usbManager.hasPermission(usbDevice)) {
-            uploadQhyFirmware(usbDevice)
-        } else {
-            Log.i(TAG, "Requesting USB permission for QHY firmware upload")
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            else PendingIntent.FLAG_UPDATE_CURRENT
-            val pi = PendingIntent.getBroadcast(context, 4, Intent(actionUsbPermissionQhyFw).setPackage(context.packageName), flags)
-            usbManager.requestPermission(usbDevice, pi)
-        }
-    }
-
-    /**
-     * Upload firmware to a QHY camera in bootloader mode.
-     * After firmware upload, the camera will re-enumerate with a different PID.
-     */
     private fun uploadQhyFirmware(usbDevice: UsbDevice) {
-        qhyFirmwareUploading = true
+        if (qhyFirmwareDevice != null || !holdsUsbDevice(usbDevice)) return
+        qhyFirmwareDevice = usbDevice
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val devicesBeforeUpload = usbManager.deviceList.keys.toSet()
         val connection = usbManager.openDevice(usbDevice)
         if (connection == null) {
-            Log.e(TAG, "Failed to open USB device for QHY firmware upload")
-            qhyFirmwareUploading = false
+            finishQhyFirmware(usbDevice, null, "Failed to open QHY USB bootloader")
             return
         }
-
-        val fd = connection.fileDescriptor
-        val vid = usbDevice.vendorId
         val pid = usbDevice.productId
-        Log.i(TAG, "Uploading QHY firmware: fd=$fd VID=0x${vid.toString(16)} PID=0x${pid.toString(16)}")
-
-        Thread(Runnable {
-            CameraSdkLease.process.withSdkLock("qhy") {
-                if (CameraSdkLease.process.isClaimed("qhy")) {
-                    abandonReservation()
-                    _connectionState.value = ConnectionState.Error(context.getString(com.indigo.mobileobservatory.R.string.wfa_sdk_single_camera))
-                    connection.close()
-                    qhyFirmwareUploading = false
-                    return@withSdkLock
-                }
+        trace("Uploading QHY firmware for PID=0x${pid.toString(16)}")
+        Thread({
             try {
-                if (!qhySdkInitialized) {
-                    val initRet = QhyccdJni.initResource()
-                    if (initRet != QhyccdJni.QHYCCD_SUCCESS) {
-                        Log.e(TAG, "InitQHYCCDResource failed during firmware upload: $initRet")
-                        connection.close()
-                        qhyFirmwareUploading = false
-                        return@withSdkLock
+                val fwRet = try {
+                    CameraSdkLease.process.withSdkLock("qhy") {
+                        if (qhyFirmwareDevice !== usbDevice) return@withSdkLock QhyccdJni.QHYCCD_ERROR
+                        check(!CameraSdkLease.process.isClaimed("qhy")) {
+                            context.getString(com.indigo.mobileobservatory.R.string.wfa_sdk_single_camera)
+                        }
+                        if (!qhySdkInitialized) {
+                            val initRet = QhyccdJni.initResource()
+                            check(initRet == QhyccdJni.QHYCCD_SUCCESS) { "QHY SDK init failed ($initRet)" }
+                            qhySdkInitialized = true
+                        }
+                        QhyccdJni.initFirmware(usbDevice.vendorId, pid, connection.fileDescriptor)
                     }
-                    qhySdkInitialized = true
+                } finally {
+                    connection.close()
                 }
-
-                val fwRet = QhyccdJni.initFirmware(vid, pid, fd)
-                Log.i(TAG, "QHY firmware upload result: $fwRet")
-
-                connection.close()
-                qhyFirmwareUploading = false
-
-                if (fwRet != QhyccdJni.QHYCCD_SUCCESS) {
-                    Log.e(TAG, "QHY firmware upload failed: ret=$fwRet PID=0x${pid.toString(16)}")
-                    _connectionState.value = ConnectionState.Error(
-                        "QHY firmware upload failed (ret=$fwRet) 鈥?SDK may lack firmware for this model")
-                    return@withSdkLock
+                trace("QHY firmware upload result: $fwRet")
+                if (pid != QHY600_BOOTLOADER_PID) {
+                    check(fwRet == QhyccdJni.QHYCCD_SUCCESS) { "QHY firmware upload failed ($fwRet)" }
                 }
-
-                _connectionState.value = ConnectionState.Connecting
-
-                // The camera re-enumerates with its firmware-loaded PID (0xCxxx).
-                // Poll instead of a fixed 2.5s wait: faster on quick phones,
-                // more tolerant on slow ones.
                 var reloaded: UsbDevice? = null
-                val deadline = System.currentTimeMillis() + 8000
-                while (System.currentTimeMillis() < deadline) {
-                    Thread.sleep(300)
-                    reloaded = usbManager.deviceList.values.firstOrNull {
-                        it.vendorId == QHY_VENDOR_ID && QhyccdJni.isFirmwareLoaded(it.productId)
+                val deadline = SystemClock.elapsedRealtime() + 12_000
+                while (qhyFirmwareDevice === usbDevice && SystemClock.elapsedRealtime() < deadline) {
+                    val currentDevices = usbManager.deviceList
+                    if (currentDevices[usbDevice.deviceName]?.productId != pid) {
+                        reloaded = currentDevices.values.singleOrNull {
+                            it.vendorId == QHY_VENDOR_ID && isQhyFirmwareSuccessor(pid, it.productId,
+                                it.deviceName == usbDevice.deviceName || it.deviceName !in devicesBeforeUpload,
+                                QhyccdJni.isFirmwareLoaded(it.productId))
+                        }
                     }
                     if (reloaded != null) break
+                    Thread.sleep(250)
                 }
-
-                if (reloaded == null) {
-                    Log.e(TAG, "QHY camera did not re-enumerate after firmware upload")
-                    _connectionState.value = ConnectionState.Error(
-                        "QHY camera did not re-enumerate after firmware upload")
-                    return@withSdkLock
-                }
-
-                Log.i(TAG, "QHY re-enumerated after firmware upload: PID=0x${reloaded.productId.toString(16)}")
-                val device = reloaded
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    enumerateDevices()
-                    requestQhyPermission(device)
-                }
-            } catch (e: Throwable) {
-                Log.e(TAG, "QHY firmware upload failed: ${e.message}", e)
-                qhyFirmwareUploading = false
-            }
+                finishQhyFirmware(usbDevice, reloaded, "QHY camera did not re-enumerate after firmware upload ($fwRet)")
+            } catch (failure: Exception) {
+                finishQhyFirmware(usbDevice, null, failure.message ?: "QHY firmware upload failed")
             }
         }, "QHY-FirmwareThread").start()
     }
 
+    private fun finishQhyFirmware(bootloader: UsbDevice, runtime: UsbDevice?, error: String) {
+        mainHandler.post {
+            if (qhyFirmwareDevice !== bootloader) return@post
+            qhyFirmwareDevice = null
+            if (runtime == null) {
+                trace(error)
+                abandonReservation()
+                closeQhyUsbConnection()
+                _connectionState.value = ConnectionState.Error(error)
+            } else {
+                trace("QHY re-enumerated after firmware upload: PID=0x${runtime.productId.toString(16)}")
+                enumerateDevices()
+                requestQhyPermission(runtime)
+            }
+        }
+    }
+
     private fun requestQhyPermission(usbDevice: UsbDevice) {
+        if (qhyFirmwareDevice != null) return
         if (!QhyccdJni.nativeAvailable) {
             _connectionState.value = ConnectionState.Error("QHY native library not available on this device")
             return
@@ -887,7 +839,7 @@ class DahengCameraManager(
 
         val pid = usbDevice.productId
         val fwLoaded = QhyccdJni.isFirmwareLoaded(pid)
-        Log.i(TAG, "requestQhyPermission: PID=0x${pid.toString(16)} fwLoaded=$fwLoaded")
+        trace("Request QHY permission: PID=0x${pid.toString(16)} firmwareLoaded=$fwLoaded")
 
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         if (usbManager.hasPermission(usbDevice)) {
@@ -929,7 +881,6 @@ class DahengCameraManager(
                     abandonReservation()
                     _connectionState.value = ConnectionState.Error(context.getString(com.indigo.mobileobservatory.R.string.wfa_sdk_single_camera))
                     connection.close()
-                    qhyFirmwareUploading = false
                     return@withSdkLock
                 }
             try {
@@ -1372,6 +1323,7 @@ class DahengCameraManager(
     }
 
     fun closeCamera() {
+        qhyFirmwareDevice = null
         activeCamera?.close()
         activeCamera = null
         releaseUsbHold()

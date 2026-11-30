@@ -18,8 +18,7 @@ class SoftwareBinning(
     @Volatile
     var factor: Int = 1
 
-    fun apply(frame: FrameData, traits: PixelTraits? = null): FrameData {
-        val bin = factor
+    fun apply(frame: FrameData, traits: PixelTraits? = null, bin: Int = factor): FrameData {
         if (bin <= 1) return frame
         val outW = frame.width / bin
         val outH = frame.height / bin

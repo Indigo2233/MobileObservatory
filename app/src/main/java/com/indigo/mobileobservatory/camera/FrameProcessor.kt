@@ -1,12 +1,14 @@
 package com.indigo.mobileobservatory.camera
 
 import android.graphics.Bitmap
+import android.util.AtomicFile
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.BayerDemosaic
 import com.indigo.mobileobservatory.util.ImageUtils
 import com.indigo.mobileobservatory.util.Lp700PreviewMapping
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import com.indigo.mobileobservatory.stacking.SampleAlignment
+import java.io.File
 import java.nio.ByteOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +102,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
         const val HISTOGRAM_PUBLISH_INTERVAL_MS = 200L
         const val HIGH_BIT_LAYOUT_STABLE_FRAMES = 12
         const val HIGH_BIT_LAYOUT_MAX_SAMPLE_FRAMES = 30
+        const val JPEG_BAND_ROWS = 64
     }
 
     private val _histogram = MutableStateFlow<HistogramData?>(null)
@@ -173,6 +176,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     fun inheritDisplayStateFrom(source: FrameProcessor) {
         detectedBitShift = source.detectedBitShift
         detectedEffectiveBits = source.detectedEffectiveBits
+        useInheritedBitLayout = source.detectedBitShift >= 0
         applyPreviewSettings(source.previewSettings())
         // Reuse the stretch and the LP700 mapping the live renderer last produced, so
         // the saved still shows the same brightness and colour as the preview.
@@ -189,6 +193,61 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     private var previewSampleBuf: ByteArray? = null
     private var cfaLuminanceBuf: ByteArray? = null
     private var lastPreviewScaleLogKey: String? = null
+    private var useInheritedBitLayout = false
+
+    internal fun writeFullResolutionJpeg(file: File, frame: FrameData, traits: PixelTraits?) {
+        check(!downsample) { "JPG renderer must preserve source dimensions" }
+        val width = frame.width
+        val height = frame.height
+        val rowBytes = width * frame.bytesPerPixel
+        require(width in 1..20000 && height in 1..20000 && rowBytes.toLong() * height <= frame.data.size) {
+            "Invalid JPG source dimensions or truncated frame"
+        }
+        // All bands must use the same stretch, high-bit layout and LP700 recipe.
+        val needsLpRecipe = lp750Enabled && (frame.pixelFormat.isBayer || frame.pixelFormat == PixelFormat.RGB48)
+        if (fixedWindow == null || (needsLpRecipe && fixedLpRecipe == null) ||
+            (frame.pixelFormat.is10bit && !useInheritedBitLayout)) {
+            val sample = FrameProcessor(bitmapBufferCount = 1)
+            sample.applyPreviewSettings(previewSettings().copy(focusAssist = false))
+            sample.fixedWindow = fixedWindow
+            sample.fixedLpRecipe = fixedLpRecipe
+            try {
+                sample.frameToBitmap(frame, traits)
+                if (fixedWindow == null) fixedWindow = sample.renderedWindow
+                if (fixedLpRecipe == null) fixedLpRecipe = sample.renderedLpRecipe
+                if (!useInheritedBitLayout && sample.detectedBitShift >= 0) {
+                    detectedBitShift = sample.detectedBitShift
+                    detectedEffectiveBits = sample.detectedEffectiveBits
+                    useInheritedBitLayout = true
+                }
+            } finally {
+                sample.releasePreviewBitmaps()
+            }
+        }
+        val atomicFile = AtomicFile(file)
+        val stream = atomicFile.startWrite()
+        try {
+            val rows = JPEG_BAND_ROWS
+            val halo = if (frame.pixelFormat.isBayer) 2 else 0
+            val buffer = ByteArray(rowBytes * minOf(height, rows + 2 * halo))
+            StreamingJpeg.write(stream.fd, width, height, rows) { top, pixels ->
+                val bottom = minOf(top + rows, height)
+                // Even start rows preserve Bayer phase. Neighboring rows preserve interpolation at joins.
+                val first = maxOf(0, top - halo)
+                val end = minOf(height, bottom + halo)
+                frame.data.copyInto(buffer, 0, first * rowBytes, end * rowBytes)
+                val band = frameToBitmap(frame.copy(data = buffer, height = end - first), traits)
+                check(band.width == width && band.height == end - first) { "Could not render full-resolution JPG" }
+                band.getPixels(pixels, 0, width, 0, top - first, width, bottom - top)
+            }
+            atomicFile.finishWrite(stream)
+        } catch (error: Throwable) {
+            atomicFile.failWrite(stream)
+            throw error
+        } finally {
+            releasePreviewBitmaps()
+        }
+    }
 
     fun frameToBitmap(frame: FrameData, traits: PixelTraits? = null): Bitmap {
         val sourceBytes = frame.width.toLong() * frame.height * frame.pixelFormat.bytesPerPixel
@@ -401,6 +460,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
 
     fun resetBitShiftDetection(forceDeclaredLayout: Boolean = false) {
         forceDeclaredHighBitLayout = forceDeclaredLayout
+        useInheritedBitLayout = false
         detectedBitShift = -1
         detectedEffectiveBits = 16
         highBitLayoutDetector.reset()
@@ -796,7 +856,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
             } else if (forceDeclaredHighBitLayout) {
                 detectedEffectiveBits = frame.pixelFormat.nativeBits
                 detectedBitShift = (frame.pixelFormat.nativeBits - 10).coerceAtLeast(0)
-            } else if (highBitLayoutDetector.sampledFrames < HIGH_BIT_LAYOUT_MAX_SAMPLE_FRAMES) {
+            } else if (!useInheritedBitLayout && highBitLayoutDetector.sampledFrames < HIGH_BIT_LAYOUT_MAX_SAMPLE_FRAMES) {
                 var maxVal = 0
                 var lowBitsMask = 0
                 val sampleCount = totalPixels.coerceAtMost(10000)

@@ -46,6 +46,7 @@
     <string name="error">Error</string>
     <string name="retry">Retry</string>
     <string name="fit_to_view">Fit to view</string>
+    <string name="preview_actual_pixels">Actual pixels (100%)</string>
     <string name="toggle_panel">Toggle panel</string>
     <string name="toggle_roi">Toggle ROI</string>
     <string name="toggle_overlay">Toggle overlay</string>
@@ -603,6 +604,7 @@
     <string name="recording_limit_reached">Capture limit reached</string>
     <string name="recording_error_detail">Recording error: %s</string>
     <string name="pixel_format_switch_failed">Camera rejected %s, kept the previous bit depth</string>
+    <string name="native_readout_switch_failed">The camera could not apply the selected readout mode.</string>
     <string name="trial_recording_disabled">Trial version — recording disabled</string>
     <string name="record_error_detail">Record error: %s</string>
     <string name="record_storage_unavailable">Recording storage is unavailable</string>
