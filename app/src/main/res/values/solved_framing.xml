@@ -5,7 +5,7 @@
     <string name="solved_framing_camera">Capture camera</string>
     <string name="solved_framing_field">%1$.2f° × %2$.2f° · position angle %3$.1f°</string>
     <string name="solved_framing_repeat">Solve a new exposure after moving the mount.</string>
-    <string name="solved_framing_back">Back to plate solve</string>
+    <string name="solved_framing_return_to_preview">Back to camera preview</string>
     <string name="solved_framing_apply">Apply camera and focal length</string>
     <string name="solved_framing_confirm">Apply</string>
     <string name="solved_framing_applied">Applied to framing</string>

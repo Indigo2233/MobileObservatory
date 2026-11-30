@@ -370,6 +370,7 @@ fun StarMapScreen(
     solvedFraming: SolvedFrameFraming? = null,
     solvedFramingOpticsApplied: Boolean = false,
     onApplySolvedFramingOptics: () -> Unit = {},
+    onReturnToCameraPreview: () -> Unit = {},
     opticalPathIds: Map<OpticsTrainId, String> = emptyMap(),
     onOpticalPathInvalidated: (OpticsTrainId, PointingOpticsChange) -> Unit = { _, _ -> },
     onOpenTargets: () -> Unit = {},
@@ -2309,7 +2310,7 @@ fun StarMapScreen(
         if (solvedFraming != null) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(8.dp)) {
-                    SolvedFramingControls(solvedFraming, solvedFramingOpticsApplied, onApplySolvedFramingOptics, onBack)
+                    SolvedFramingControls(solvedFraming, solvedFramingOpticsApplied, onApplySolvedFramingOptics, onReturnToCameraPreview)
                 }
             }
         }

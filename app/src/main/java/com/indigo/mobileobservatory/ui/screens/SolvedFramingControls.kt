@@ -49,7 +49,7 @@ internal fun SolvedFramingControls(
     framing: SolvedFrameFraming,
     opticsApplied: Boolean,
     onApplyOptics: () -> Unit,
-    onBack: () -> Unit
+    onReturnToCameraPreview: () -> Unit
 ) {
     var confirm by remember(framing) { mutableStateOf(false) }
     val exposureTime = remember(framing.exposureStartedAt) {
@@ -65,7 +65,7 @@ internal fun SolvedFramingControls(
             style = MaterialTheme.typography.bodySmall)
         Text(stringResource(R.string.solved_framing_repeat), style = MaterialTheme.typography.bodySmall)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.solved_framing_back)) }
+            TextButton(onClick = onReturnToCameraPreview) { Text(stringResource(R.string.solved_framing_return_to_preview)) }
             if (framing.sensor != null && focal != null) {
                 TextButton(onClick = { confirm = true }, enabled = !opticsApplied,
                     modifier = Modifier.testTag("solved-framing-apply-optics")) {

@@ -162,7 +162,13 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     }
     val selectNow: (ObservatoryWorkspace) -> Unit = { workspace ->
         focus.clearFocus()
-        navigation = navigation.select(workspace)
+        if (workspace == ObservatoryWorkspace.CAPTURE && navigation.current == ObservatoryDestination.SOLVED_FRAMING) {
+            val previousPages = navigation.allPages
+            navigation = navigation.returnFromSolvedFramingToPreview()
+            solvedFraming = null
+            previousPages.filter { old -> navigation.allPages.none { it.id == old.id } }
+                .forEach { savedScreens.removeState("page-${it.id}") }
+        } else navigation = navigation.select(workspace)
         if (navigation.current == ObservatoryDestination.STACK) {
             navigation.pages.last().argument?.takeIf { it != viewModel.stacking.destination.value?.name }
                 ?.let { viewModel.stacking.open(StackMode.valueOf(it)) }
@@ -570,6 +576,7 @@ private fun ObservatoryContent(
                 onPreparation = { open(ObservatoryDestination.PREPARATION) }, onPushTo = pushTo,
                 onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
                 solvedFraming = solvedFraming,
+                onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
                 opticalPathIds = mapOf(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY to "primary",
                     com.indigo.mobileobservatory.astro.OpticsTrainId.SECONDARY to "secondary"),
                 onOpticalPathInvalidated = { train, reason -> vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name) })

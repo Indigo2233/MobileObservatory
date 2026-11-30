@@ -20,6 +20,19 @@ class ObservatoryNavigationTest {
         assertEquals(sky.pages, returned.workspaceStacks.getValue(STAR_MAP))
     }
 
+    @Test fun solvedFramingCameraPreviewActionClosesTheCaptureSolveAndRetainsOtherWorkspaces() {
+        val sky = ObservatoryNavigation().select(STAR_MAP).open(TARGETS)
+        val tools = sky.select(TOOLS).open(POLAR_ALIGNMENT)
+        val framing = tools.select(CAPTURE).open(PLATE_SOLVE, "/frame.fits", "current-frame").viewSolvedFraming()
+        val preview = ObservatoryNavigation.restore(framing.save()).returnFromSolvedFramingToPreview()
+        assertEquals(CAPTURE, preview.workspace)
+        assertNull(preview.current)
+        assertFalse(preview.canGoBack)
+        assertEquals(sky.pages, preview.select(STAR_MAP).pages)
+        assertEquals(tools.pages, preview.select(TOOLS).pages)
+        assertTrue(preview.allPages.none { it.destination == SOLVED_FRAMING || it.destination == PLATE_SOLVE })
+    }
+
     @Test fun backWalksPreparationAndPreservesOriginThenReturnsToCapture() {
         val root = ObservatoryNavigation().select(STAR_MAP)
         val preparation = root.open(PREPARATION)

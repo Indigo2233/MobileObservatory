@@ -41,6 +41,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     onTargetSelected: (StarMapTarget) -> Unit, onBack: () -> Unit,
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
+    onReturnToCameraPreview: () -> Unit,
     opticalPathIds: Map<OpticsTrainId, String> = emptyMap(),
     onOpticalPathInvalidated: (OpticsTrainId, PointingOpticsChange) -> Unit = { _, _ -> }) {
     val mountCoordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
@@ -192,6 +193,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         solvedFraming = solvedFraming,
                         solvedFramingOpticsApplied = opticsApplied,
                         onApplySolvedFramingOptics = applyFramingOptics,
+                        onReturnToCameraPreview = onReturnToCameraPreview,
                         opticalPathIds = opticalPathIds,
                         onOpticalPathInvalidated = onOpticalPathInvalidated,
                         onBack = onBack
@@ -213,7 +215,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
         }
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (solvedFraming != null) {
-                SolvedFramingControls(solvedFraming, opticsApplied, applyFramingOptics, onBack)
+                SolvedFramingControls(solvedFraming, opticsApplied, applyFramingOptics, onReturnToCameraPreview)
                 val targetField = remember(opticsRevision, connectionState, roi, appBinning) {
                     val prefs = context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE)
                     val active = StarMapOpticsPrefs.loadActive(com.indigo.mobileobservatory.astro.AndroidOpticsPrefs(prefs))

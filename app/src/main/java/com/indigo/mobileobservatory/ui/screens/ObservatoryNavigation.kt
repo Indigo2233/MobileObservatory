@@ -58,6 +58,11 @@ data class ObservatoryNavigation(
         return base.open(ObservatoryDestination.SOLVED_FRAMING, category = workspace.name)
     }
 
+    fun returnFromSolvedFramingToPreview(): ObservatoryNavigation {
+        if (current != ObservatoryDestination.SOLVED_FRAMING) return this
+        return copy(pages = pages.dropLast(1)).select(ObservatoryWorkspace.CAPTURE).copy(pages = emptyList())
+    }
+
     fun back(): ObservatoryNavigation = when {
         current == ObservatoryDestination.SOLVED_FRAMING -> {
             val origin = ObservatoryWorkspace.entries.firstOrNull { it.name == pages.last().category } ?: workspace
