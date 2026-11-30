@@ -1,5 +1,9 @@
 # Mobile Observatory TODO
 
+## 行星拍摄追踪
+
+- [~] 软件裁框和两种赤道仪追踪模式已接入拍摄。待实拍同一行星，核对回移前后帧、帧率和全局 STOP。[现场检查](docs/PLANET_CAPTURE_TRACKING.md#现场检查)
+
 ## 太阳线扫第一实施批次（2026-11-27）
 
 - [~] 已接入手动 SER 谱线拟合、ROI 推荐、显示 PNG/线性 PNG/线性 FITS 重建、双向往返仿真、原子任务清单、原片保留/七天回收站/直接删除策略，以及回收站后台到期清理。实现与验收边界见 [太阳线扫第一实施批次](docs/SOLAR_SCAN_IMPLEMENTATION.md)。

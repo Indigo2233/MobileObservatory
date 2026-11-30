@@ -101,6 +101,16 @@ internal fun CaptureWorkspaceScreen(
     val fps by viewModel.fps.collectAsStateWithPageLifecycle()
     val histogram by viewModel.histogram.collectAsStateWithPageLifecycle()
     val isRecording by viewModel.isRecording.collectAsStateWithPageLifecycle()
+    var planetDialog by rememberSaveable { mutableStateOf(false) }
+    val captureForeground = rememberPageForeground()
+    DisposableEffect(captureForeground, viewModel) {
+        onDispose { if (captureForeground) viewModel.planetTracking.leaveCapture() }
+    }
+    if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
+        val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+        PlanetTrackingDialog(tracking, isRecording, viewModel.planetTracking.mountAvailable,
+            viewModel.planetTracking::configure, viewModel.planetTracking::arm) { planetDialog = false }
+    }
     val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsStateWithPageLifecycle()
     val recordingBytes by viewModel.recordingBytes.collectAsStateWithPageLifecycle()
@@ -396,6 +406,8 @@ internal fun CaptureWorkspaceScreen(
                                 )
                             }
 
+                            val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+                            PlanetTrackingBadge(tracking, isRecording) { planetDialog = true }
                             if (isRecording) {
                                 if (mountPadVisible && ((focusAssistEnabled && previewHeight < 320.dp) || shortMountPreview)) {
                                     Spacer(Modifier.height(48.dp))
@@ -563,6 +575,7 @@ internal fun CaptureWorkspaceScreen(
                     onSolveCurrentFrame = ::requestCurrentFrameSolve,
                     onChooseTarget = onTargets,
                     onCfaSettings = viewModel::showCameraCfaSettings,
+                    onPlanetTracking = { planetDialog = true },
                     portrait = portrait,
                     showSequence = SequenceFeature.ENABLED,
                     onOpenSequence = onSequence,
@@ -1042,6 +1055,8 @@ private fun MainPreviewImage(
     sourceRoi: Roi
 ) {
     val frame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
+    val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+    val geometryMatches = frame?.sourceWidth == tracking.width && frame?.sourceHeight == tracking.height
     LivePreview(
         bitmap = frame?.bitmap,
         flipH = flipH,
@@ -1053,6 +1068,10 @@ private fun MainPreviewImage(
         nativeTile = frame?.nativeTile,
         onNativeRegionChanged = viewModel::setNativePreviewRegion,
         showCenterMarker = showCenterMarker,
+        trackingWindow = tracking.crop.takeIf { geometryMatches },
+        trackingCenter = tracking.target?.takeIf { geometryMatches }?.let {
+            androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat())
+        },
         proposedRoi = proposedRoi,
         sourceRoi = sourceRoi,
         preferFullWidth = preferFullWidth,

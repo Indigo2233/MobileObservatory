@@ -62,7 +62,9 @@ fun LivePreview(
     nativeTrigger: Int = 0,
     nativeSourceSize: IntSize? = null,
     nativeTile: NativePreviewTile? = null,
-    onNativeRegionChanged: ((width: Int, height: Int, region: Roi?, sampleStep: Int) -> Unit)? = null
+    onNativeRegionChanged: ((width: Int, height: Int, region: Roi?, sampleStep: Int) -> Unit)? = null,
+    trackingWindow: Roi? = null,
+    trackingCenter: Offset? = null
 ) {
     val offsetSaver = remember {
         Saver<Offset, List<Float>>(save = { listOf(it.x, it.y) }, restore = { Offset(it[0], it[1]) })
@@ -256,6 +258,18 @@ fun LivePreview(
                             size = outline.size,
                             style = Stroke(width = strokeWidth)
                         )
+                    }
+                }
+                if (trackingWindow != null && sourceSize.width > 0 && sourceSize.height > 0) {
+                    val sx = imgW / sourceSize.width
+                    val sy = imgH / sourceSize.height
+                    val stroke = (roiStrokeWidthPx / displayScale).coerceAtLeast(0.25f)
+                    val color = Color(0xFFFFCA64)
+                    drawRect(color, Offset(trackingWindow.x * sx, trackingWindow.y * sy),
+                        androidx.compose.ui.geometry.Size(trackingWindow.width * sx, trackingWindow.height * sy),
+                        style = Stroke(stroke))
+                    trackingCenter?.let { point ->
+                        drawCircle(color, stroke * 3, Offset(point.x * sx, point.y * sy), style = Stroke(stroke))
                     }
                 }
                 if (showCenterMarker) {

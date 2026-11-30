@@ -67,7 +67,7 @@ class SERWriter(private val file: File) {
 
     private var upscaleBuf: ByteArray? = null
 
-    fun writeFrame(frame: FrameData) {
+    fun writeFrame(frame: FrameData, readoutUtc: Instant? = null) {
         val r = raf ?: return
 
         if (frame.width != width || frame.height != height) {
@@ -108,7 +108,7 @@ class SERWriter(private val file: File) {
                 r.write(frame.data, 0, bytesPerFrame)
             }
         }
-        timestamps.add(instantToFileTime(Instant.now()))
+        timestamps.add(instantToFileTime(readoutUtc ?: Instant.now()))
         frameCount++
         totalBytesWritten += bytesPerFrame
         updateFrameCount(r)

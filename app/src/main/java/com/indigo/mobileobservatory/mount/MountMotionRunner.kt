@@ -20,7 +20,8 @@ enum class MountMotionType {
     HOME,
     RA_MOVE,
     SOLAR_SWEEP,
-    MANUAL
+    MANUAL,
+    PLANET_TRACKING
 }
 
 data class MountMotionState(

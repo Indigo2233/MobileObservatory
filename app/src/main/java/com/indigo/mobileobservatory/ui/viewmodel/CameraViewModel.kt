@@ -19,8 +19,10 @@ import com.indigo.mobileobservatory.accessories.power.PowerInterfaceNames
 import com.indigo.mobileobservatory.camera.*
 import com.indigo.mobileobservatory.camera.playerone.PlayerOneCamera
 import com.indigo.mobileobservatory.camera.qhyccd.QhyCamera
+import com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
 import com.indigo.mobileobservatory.camera.toupcam.FilterWheelInfo
+import com.indigo.mobileobservatory.camera.toupcam.ToupcamCamera
 import com.indigo.mobileobservatory.license.License
 import com.indigo.mobileobservatory.astrometry.AstapRunner
 import com.indigo.mobileobservatory.astrometry.D50Manager
@@ -33,6 +35,7 @@ import com.indigo.mobileobservatory.mount.MountModule
 import com.indigo.mobileobservatory.mount.MountAccessMode
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.solar.SolarFrameCadence
@@ -71,6 +74,8 @@ import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.ImageUtils
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
+import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
+import com.indigo.mobileobservatory.recording.PlanetRecordingClock
 import com.indigo.mobileobservatory.recording.Mp4Writer
 import com.indigo.mobileobservatory.recording.PSERWriter
 import com.indigo.mobileobservatory.recording.SERWriter
@@ -212,6 +217,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val autoExposureController = AutoExposureController()
     private val fitsWriter = FITSWriter()
     private val mountModule = MountModule(application, viewModelScope)
+    internal val planetTracking = PlanetCaptureCoordinator(viewModelScope, mountModule, ::canMoveForPlanet)
+    private val planetFrameLock = Any()
     val mountMotionState: StateFlow<MountMotionState> = mountModule.motionState
     val precisionGotoProgress: StateFlow<PrecisionGotoProgress> = mountModule.precisionGotoProgress
     private val astapRunner = AstapRunner(application)
@@ -759,12 +766,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private data class RawRecordingLayout(val width: Int, val height: Int, val format: PixelFormat, val traits: PixelTraits)
     @Volatile private var rawRecordingLayout: RawRecordingLayout? = null
     private val recordingEnqueueLock = Any()
-    private var recordingStartTime: Long = 0
-    private val recordWriteQueue = LinkedBlockingQueue<FrameData>(RECORD_QUEUE_CAPACITY)
+    internal data class QueuedSample(val frame: FrameData, val readoutUtc: Instant?, val activeMs: Long)
+    private class RecordingAdmission(val window: PlanetRecordingWindow?, startedMs: Long) {
+        val clock = PlanetRecordingClock(startedMs)
+    }
+    @Volatile private var recordingAdmission: RecordingAdmission? = null
+    private val recordWriteQueue = LinkedBlockingQueue<QueuedSample>(RECORD_QUEUE_CAPACITY)
     private val recordBufferPool = ReusableByteArrayPool(RECORD_QUEUE_CAPACITY)
     private val recordDroppedFrames = AtomicLong(0)
     private val recordingLifecycleLock = Any()
-    @Volatile private var recordingWriteSession: RecordingWriteSession<FrameData>? = null
+    @Volatile private var recordingWriteSession: RecordingWriteSession<QueuedSample>? = null
     @Volatile private var solarRecordingCadence: SolarFrameCadence? = null
     @Volatile private var recordingSaveToGallery = false
     private val _recordingFinalizing = MutableStateFlow(false)
@@ -1225,7 +1236,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _statusMessage.value = state.message
                     }
                     is ConnectionState.Disconnected -> {
-                        previewEpoch.invalidate()
+                        invalidatePreviewRun()
                         cancelPendingFrameSnapshot("camera_disconnected")
                         clearDisplayedScienceFrame()
                         _showCameraCfaDialog.value = false
@@ -1380,7 +1391,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun cancelOwnedJobs() {
-        previewEpoch.invalidate()
+        invalidatePreviewRun()
         cancelPendingFrameSnapshot("workspace_closed")
         clearDisplayedScienceFrame()
         stacking.close()
@@ -1654,10 +1665,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun ensureMountTracking() = mountModule.ensureMountTracking()
     fun stopMountMotion() {
         _mountStopSignal.value += 1L
+        mountModule.stopMountMotion()
+        planetTracking.reset()
+        stopTrackedRecording()
         if (SequenceFeature.ENABLED && sequenceRuntime.running()) sequenceRuntime.pauseForMountStop()
         stopGuideOperations()
         _guideStatus.value = app.getString(R.string.guiding_stopped)
-        mountModule.stopMountMotion()
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
     fun stopMountManualMove(direction: MountDirection? = null) = mountModule.stopMountManualMove(direction)
@@ -1726,7 +1739,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun disconnectCamera() {
         if (_virtualObservation.value != null) { stopVirtualObservation(); return }
-        previewEpoch.invalidate()
+        invalidatePreviewRun()
         cancelPendingFrameSnapshot("camera_disconnected")
         clearDisplayedScienceFrame()
         stopRecording()
@@ -1896,6 +1909,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startGuiding() {
         synchronized(guideOperationLock) {
+            if (mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+                _guideStatus.value = app.getString(R.string.guide_operation_busy); return
+            }
             if (_guideRunning.value || _guideCalibrating.value || _guideAutoStarting.value ||
                 auxiliaryCaptureOwned.get() || pendingGuideSettings > 0 || guideTasks.busy) {
                 _guideStatus.value = app.getString(R.string.guide_operation_busy); return
@@ -2143,6 +2159,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setGuideRunning(enabled: Boolean) {
         synchronized(guideOperationLock) {
+            if (enabled && mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+                _guideStatus.value = app.getString(R.string.guide_operation_busy); return
+            }
             if (enabled && auxiliaryCaptureOwned.get()) {
                 _guideStatus.value = app.getString(R.string.wfa_capture_busy); return
             }
@@ -2308,6 +2327,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startGuideCalibration() {
         synchronized(guideOperationLock) {
+            if (mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+                _guideStatus.value = app.getString(R.string.guide_operation_busy); return
+            }
             if (!_guideExposing.value) { _guideStatus.value = app.getString(R.string.gw_start_exposure_first); return }
             if (auxiliaryCaptureOwned.get()) {
                 _guideStatus.value = app.getString(R.string.wfa_capture_busy); return
@@ -2732,10 +2754,46 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         guideAcquisition.withMotion(camera) { guideTasks.pulse(direction, durationMs) }
     }
 
+    private fun invalidatePreviewRun() {
+        synchronized(planetFrameLock) {
+            previewEpoch.invalidate()
+            planetTracking.reset()
+        }
+        stopTrackedRecording()
+    }
+
+    private fun stopTrackedRecording() {
+        synchronized(recordingLifecycleLock) {
+            if (_isRecording.value && recordingAdmission?.window != null) stopRecording()
+        }
+    }
+
+    private fun planetOutputBin(): Int = when (_recordFormat.value) {
+        RecordFormat.MP4, RecordFormat.FITS -> softwareBinning.factor
+        RecordFormat.SER, RecordFormat.PSER -> 1
+    }
+
+    private fun canMoveForPlanet(): Boolean {
+        val cam = cameraManager.activeCamera ?: return false
+        val virtual = cam as? com.indigo.mobileobservatory.simulation.VirtualCamera
+        if (cam is SimulatedCamera || virtual?.observatory !== mountModule.virtualObservatory ||
+            (virtual != null && virtual !== _virtualObservation.value?.primary)) return false
+        return mountModule.isConnected && cam.isCapturing.value && !_previewPaused.value &&
+            mountAccessMode.value == com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE &&
+            !_guideRunning.value && !_guideCalibrating.value && !_guideAutoStarting.value && !guideTasks.busy &&
+            !auxiliaryCaptureOwned.get() && !pointingCaptureOwned.get() && pendingCaptureChanges.get() == 0 &&
+            solarRecordingCadence == null && stacking.live.state.value.phase != LiveStackPhase.RUNNING &&
+            !(SequenceFeature.ENABLED && sequenceRuntime.running())
+    }
+
     private fun startPreview() {
         val cam = cameraManager.activeCamera ?: return
         _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
-        val runEpoch = previewEpoch.nextRun()
+        stopTrackedRecording()
+        val runEpoch = synchronized(planetFrameLock) {
+            planetTracking.reset()
+            previewEpoch.nextRun()
+        }
         clearDisplayedScienceFrame()
         stackFrameGeometry = null
         val selection = loadCameraCfa(cam)
@@ -2805,7 +2863,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         startExposureTimer()
         val callback = object : FrameCallback {
             override fun onFrame(frame: FrameData) {
+                val admission = recordingAdmission
                 val cadence = solarRecordingCadence
+                val arrivalMs = if (admission != null) android.os.SystemClock.elapsedRealtime() else 0L
+                val trackingFrame = planetTracking.enabled || admission?.window != null
+                val arrivalUtcMs = if (trackingFrame) System.currentTimeMillis() else 0L
+                // SDKs use different clocks. Player One may queue a completed read before calling onFrame.
+                val readoutAgeMs = when {
+                    !trackingFrame || frame.timestamp <= 0L -> 0L
+                    cam is QhyCamera -> (System.nanoTime() - frame.timestamp).coerceAtLeast(0) / 1_000_000L
+                    cam is PlayerOneCamera || cam is ZwoAsiCamera || cam is ToupcamCamera ->
+                        (arrivalUtcMs - frame.timestamp).coerceAtLeast(0)
+                    else -> 0L
+                }
+                val readoutUtc = if (admission?.window != null && !isSimulationCamera(cam))
+                    Instant.ofEpochMilli(arrivalUtcMs - readoutAgeMs) else null
                 val deliveredAtNs = if (cadence != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
                 val input = frame
                 if (!previewEpoch.isCurrent(runEpoch) || cameraManager.activeCamera !== cam) { cam.recycleBuffer(input.data); return }
@@ -2827,6 +2899,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
 
+                if (cam is SimulatedCamera) cam.showTrackingPlanet = planetTracking.enabled
+                if (cam is com.indigo.mobileobservatory.simulation.VirtualCamera) cam.showTrackingPlanet = planetTracking.enabled
+                val planetFrame = synchronized(planetFrameLock) {
+                    if (!previewEpoch.isCurrent(runEpoch)) { cam.recycleBuffer(input.data); return }
+                    planetTracking.onFrame(interpretedFrame, traits, admission?.window != null &&
+                        admission === recordingAdmission && _isRecording.value, cam.currentExposureUs.toLong(),
+                        readoutAgeMs, planetOutputBin())
+                }
+
+                if (isSimulationCamera(cam) && admission?.window != null) {
+                    synchronized(recordingEnqueueLock) {
+                        if (admission === recordingAdmission && _isRecording.value) {
+                            val crop = admission.window.position(planetFrame.crop, frame.width, frame.height)
+                            val skip = planetFrame.pause || crop == null
+                            _recordingDurationMs.value = admission.clock.elapsed(arrivalMs, skip)
+                            if (!skip) _recordingFrameCount.value += 1
+                        }
+                    }
+                }
+
                 // Science receives private raw bytes before display/capture binning and before
                 // PreviewPipeline takes ownership. Recording keeps its separate bounded copy.
                 stackFrameGeometry = Triple(interpretedFrame.width, interpretedFrame.height, interpretedFrame.pixelFormat)
@@ -2846,7 +2938,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val initialTemperature = recordingCaptureTemperature
                     val temperature = calibrationTemperature()
                     if (initialTemperature != null && (temperature == null || kotlin.math.abs(temperature - initialTemperature) > 2.0)) recordingCaptureChanged = true
-                    enqueueRecordingFrame(interpretedFrame, cadence, deliveredAtNs)
+                    enqueueRecordingFrame(interpretedFrame, admission, planetFrame, arrivalMs, readoutUtc, cadence, deliveredAtNs)
                 }
 
                 val processed = softwareBinning.apply(interpretedFrame, traits)
@@ -2882,7 +2974,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 updateSoftwareStackingProgress(cam)
 
                 if (_isRecording.value && !isSimulationCamera(cam) && rawRecordingLayout == null) {
-                    enqueueRecordingFrame(CameraCfaLayout.displayFrame(processed, traits))
+                    enqueueRecordingFrame(CameraCfaLayout.displayFrame(processed, traits), admission, planetFrame, arrivalMs, readoutUtc)
                 }
 
                 // Ownership transfers to the preview pipeline after all synchronous readers finish.
@@ -3248,7 +3340,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 captureSettingsMutex.withLock {
                     if (cameraManager.activeCamera !== cam) return@withLock
                     if (_previewPaused.value) {
-                        previewEpoch.invalidate()
+                        invalidatePreviewRun()
                         cam.stopCapture()
                         scienceProvenance.clear()
                         _scienceCaptureReady.value = false
@@ -3267,7 +3359,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun invalidateStackSettings(layoutChanged: Boolean = false) {
-        previewEpoch.invalidate()
+        invalidatePreviewRun()
         stacking.live.invalidate("settings_changed")
         scienceProvenance.clear()
         _scienceCaptureReady.value = false
@@ -3310,7 +3402,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             finishing?.awaitCompletion()
             if (cameraManager.activeCamera !== cam) return@withLock
             val restart = cam.isCapturing.value
-            previewEpoch.invalidate()
+            invalidatePreviewRun()
             if (restart) cam.stopCapture()
             try {
                 action()
@@ -3337,24 +3429,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun enqueueRecordingFrame(
-        frame: FrameData,
-        cadence: SolarFrameCadence? = null,
-        deliveredAtNs: Long = 0L
+        frame: FrameData, admission: RecordingAdmission?, planet: PlanetCaptureFrame, arrivalMs: Long,
+        readoutUtc: Instant?, cadence: SolarFrameCadence? = null, deliveredAtNs: Long = 0L
     ): Unit = synchronized(recordingEnqueueLock) {
-        if (!_isRecording.value) return
-        // A callback from before this recording began cannot provide a sample for it.
-        if (cadence !== solarRecordingCadence) return
+        if (!_isRecording.value || admission == null || admission !== recordingAdmission || cadence !== solarRecordingCadence) return
+        val window = admission.window
+        val crop = window?.position(planet.crop, frame.width, frame.height)
+        val paused = window != null && (planet.pause || crop == null)
+        val activeMs = admission.clock.elapsed(arrivalMs, paused)
+        if (paused) return
         if (recordWriteQueue.remainingCapacity() == 0) { reportRecordingDrop(); return }
-        val size = frame.width.toLong() * frame.height * frame.pixelFormat.bytesPerPixel
-        if (size > frame.data.size || size > Int.MAX_VALUE) { reportRecordingDrop(); return }
-        // At full QHY600M resolution one queued RAW16 frame is about 122 MB.
+        val width = crop?.width ?: frame.width
+        val height = crop?.height ?: frame.height
+        val sourcePixels = frame.width.toLong() * frame.height
+        if (frame.width <= 0 || frame.height <= 0 || sourcePixels > frame.data.size / frame.bytesPerPixel) {
+            reportRecordingDrop()
+            return
+        }
+        val size = width * height * frame.bytesPerPixel
         if (size > QhyCamera.MAX_RETAINED_FRAME_BYTES && cameraManager.activeCamera is QhyCamera && recordWriteQueue.isNotEmpty()) {
             reportRecordingDrop()
             return
         }
-        val copy = recordBufferPool.acquire(size.toInt())
-        System.arraycopy(frame.data, 0, copy, 0, size.toInt())
-        if (!recordWriteQueue.offer(frame.copy(data = copy))) {
+        val copy = recordBufferPool.acquire(size)
+        if (crop == null) System.arraycopy(frame.data, 0, copy, 0, size)
+        else PlanetRecordingWindow.copyRows(frame, crop, copy)
+        val sample = QueuedSample(frame.copy(data = copy, width = width, height = height), readoutUtc, activeMs)
+        if (!recordWriteQueue.offer(sample)) {
             recordBufferPool.release(copy)
             reportRecordingDrop()
         } else cadence?.observe(deliveredAtNs)
@@ -3370,11 +3471,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startRecordWriteThread(solarCadence: SolarFrameCadence? = null) {
-        lateinit var session: RecordingWriteSession<FrameData>
+        lateinit var session: RecordingWriteSession<QueuedSample>
         var limitReached = false
         session = RecordingWriteSession(
             queue = recordWriteQueue,
-            write = { frame ->
+            write = { sample ->
+                val frame = sample.frame
                 val ser = serWriter
                 val pser = pserWriter
                 val mp4 = mp4Writer
@@ -3382,14 +3484,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 when {
                     ser != null && ser.isOpen -> {
                         val before = ser.currentFrameCount
-                        ser.writeFrame(canonicalRecordingFrame(frame))
+                        ser.writeFrame(canonicalRecordingFrame(frame), sample.readoutUtc)
                         check(ser.currentFrameCount == before + 1) { "recording_frame_not_written" }
                         _recordingFrameCount.value = ser.currentFrameCount
                         _recordingBytes.value = ser.totalBytesWritten
                     }
                     pser != null && pser.isOpen -> {
                         val before = pser.currentFrameCount
-                        pser.writeFrame(canonicalRecordingFrame(frame))
+                        pser.writeFrame(canonicalRecordingFrame(frame), sample.readoutUtc)
                         check(pser.currentFrameCount == before + 1) { "recording_frame_not_written" }
                         _recordingFrameCount.value = pser.currentFrameCount
                         _recordingBytes.value = pser.totalBytesWritten
@@ -3406,13 +3508,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         applyFitsRecordingMeta(fits)
                         val canonical = CameraCfaLayout.canonicalOwned(frame, recordingDisplayTraits).frame
                         fits.configuredFormat = canonical.pixelFormat
-                        fits.writeFrame(canonical)
+                        fits.writeFrame(canonical, sample.readoutUtc)
                         _recordingFrameCount.value = fits.currentFrameCount
                         _recordingBytes.value = fits.totalBytesWritten
                     }
                     else -> error("recording_writer_unavailable")
                 }
-                _recordingDurationMs.value = System.currentTimeMillis() - recordingStartTime
+                _recordingDurationMs.value = sample.activeMs
                 val limit = _recordLimit.value
                 val shouldStop = when (limit.type) {
                     RecordLimitType.FRAMES -> _recordingFrameCount.value >= limit.value
@@ -3422,16 +3524,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (solarCadence == null && shouldStop && !limitReached && !session.hasFailed) {
                     limitReached = true
                     synchronized(recordingEnqueueLock) { _isRecording.value = false }
+                    planetTracking.recordingStopped()
                     recordingSaveToGallery = true
                     _recordingFinalizing.value = true
                     session.requestStop()
                     _statusMessage.value = app.getString(R.string.recording_limit_reached)
                 }
             },
-            release = { recordBufferPool.release(it.data) },
+            release = { recordBufferPool.release(it.frame.data) },
             closeWriter = ::closeRecorders,
             onFailure = { outcome ->
                 synchronized(recordingEnqueueLock) { _isRecording.value = false }
+                planetTracking.recordingStopped()
                 _recordingFinalizing.value = true
                 FileLogger.e(TAG, outcome.failure.orEmpty(), outcome.cause)
                 _statusMessage.value = app.getString(R.string.recording_error_detail,
@@ -4252,11 +4356,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun isSimulationCamera(camera: Camera?): Boolean =
         camera is SimulatedCamera || camera is com.indigo.mobileobservatory.simulation.VirtualCamera
 
-    private fun startSimulatedRecording(camera: Camera, framesEmitted: () -> Long) {
+    private fun startSimulatedRecording(camera: Camera, crop: Roi?, framesEmitted: () -> Long) {
         if (!camera.isCapturing.value) { _statusMessage.value = app.getString(R.string.sim_camera_resume); return }
         val run = simulatedRecordingEpoch.incrementAndGet()
         val started = android.os.SystemClock.elapsedRealtime()
         val first = framesEmitted()
+        val admission = crop?.let { roi ->
+            val source = stackFrameGeometry ?: run {
+                _statusMessage.value = app.getString(R.string.planet_record_wait_lock)
+                return
+            }
+            RecordingAdmission(PlanetRecordingWindow(source.first, source.second, roi, 1), started)
+        }
+        recordingAdmission = admission
         _recordingFrameCount.value = 0; _recordingDurationMs.value = 0; _recordingBytes.value = 0
         _isRecording.value = true
         _statusMessage.value = app.getString(R.string.sim_camera_recording)
@@ -4265,15 +4377,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 while (isActive && _isRecording.value && camera.isCapturing.value &&
                     cameraManager.activeCamera === camera && simulatedRecordingEpoch.get() == run) {
                     delay(100)
-                    _recordingDurationMs.value = android.os.SystemClock.elapsedRealtime() - started
-                    _recordingFrameCount.value = (framesEmitted() - first).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                    if (admission == null) {
+                        _recordingDurationMs.value = android.os.SystemClock.elapsedRealtime() - started
+                        _recordingFrameCount.value = (framesEmitted() - first).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                    }
                     val limit = _recordLimit.value
                     if (limit.type == RecordLimitType.TIME && _recordingDurationMs.value >= limit.value * 1000L ||
                         limit.type == RecordLimitType.FRAMES && _recordingFrameCount.value >= limit.value) break
                 }
             } finally {
                 if (simulatedRecordingEpoch.get() == run) {
-                    _isRecording.value = false; simulatedRecordingJob = null
+                    synchronized(recordingEnqueueLock) {
+                        _isRecording.value = false
+                        recordingAdmission = null
+                    }
+                    planetTracking.recordingStopped()
+                    simulatedRecordingJob = null
                     _statusMessage.value = app.getString(R.string.sim_camera_recording_done)
                 }
             }
@@ -4312,10 +4431,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _statusMessage.value = app.getString(R.string.record_resume_capture)
             return
         }
+        val tracking = if (solarCadence == null) planetTracking.recordingFrame(planetOutputBin()) else null
+        if (tracking?.pause == true) {
+            _statusMessage.value = app.getString(R.string.planet_record_wait_lock)
+            return
+        }
         when (source) {
-            is SimulatedCamera -> { startSimulatedRecording(source) { source.framesEmitted }; return }
+            is SimulatedCamera -> { startSimulatedRecording(source, tracking?.crop) { source.framesEmitted }; return }
             is com.indigo.mobileobservatory.simulation.VirtualCamera -> {
-                startSimulatedRecording(source) { source.framesEmitted }; return
+                startSimulatedRecording(source, tracking?.crop) { source.framesEmitted }; return
             }
         }
         if (!License.canRecord) {
@@ -4358,7 +4482,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             recordingDisplayTraits = displayTraits
             val rawWidth = geometry?.first ?: roi.width
             val rawHeight = geometry?.second ?: roi.height
-            rawRecordingLayout = if (rawTraits != null) RawRecordingLayout(rawWidth, rawHeight, rawFormat, rawTraits) else null
+            val window = tracking?.crop?.let { crop ->
+                PlanetRecordingWindow(rawWidth, rawHeight, crop, if (rawRecording) 1 else softwareBinning.factor)
+            }
+            rawRecordingLayout = if (rawTraits != null) RawRecordingLayout(
+                window?.width ?: rawWidth, window?.height ?: rawHeight, rawFormat, rawTraits) else null
             val useSERForPser8bit = fmt == RecordFormat.PSER && pixFmt.nativeBits <= 8
             val effectiveExt = when {
                 useSERForPser8bit -> "ser"
@@ -4400,12 +4528,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 fmt == RecordFormat.SER || useSERForPser8bit -> {
                     val ser = SERWriter(file)
                     serWriter = ser
-                    ser.open(rawWidth, rawHeight, pixFmt, cam.cameraInfo?.name, filterName)
+                    ser.open(window?.width ?: rawWidth, window?.height ?: rawHeight, pixFmt, cam.cameraInfo?.name, filterName)
                 }
                 fmt == RecordFormat.PSER -> {
                     val pser = PSERWriter(file)
                     pserWriter = pser
-                    pser.open(rawWidth, rawHeight, pixFmt, cam.cameraInfo?.name, filterName)
+                    pser.open(window?.width ?: rawWidth, window?.height ?: rawHeight, pixFmt, cam.cameraInfo?.name, filterName)
                 }
                 fmt == RecordFormat.MP4 -> {
                     val mp4 = Mp4Writer(file)
@@ -4415,7 +4543,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     mp4.wbBlueGain = frameProcessor.wbBlueGain
                     val recordFps = _fps.value.toInt().coerceIn(1, 60)
                     mp4Writer = mp4
-                    mp4.open(rawWidth / softwareBinning.factor, rawHeight / softwareBinning.factor, recordFps)
+                    mp4.open(window?.width ?: (rawWidth / softwareBinning.factor),
+                        window?.height ?: (rawHeight / softwareBinning.factor), recordFps)
                 }
                 fmt == RecordFormat.FITS -> {
                     val fits = FitsSequenceWriter(file)
@@ -4426,12 +4555,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            recordingStartTime = System.currentTimeMillis()
             _recordingFrameCount.value = 0
             _recordingBytes.value = 0
             _recordingDurationMs.value = 0
             recordDroppedFrames.set(0)
             synchronized(recordingEnqueueLock) {
+                recordingAdmission = RecordingAdmission(window, android.os.SystemClock.elapsedRealtime())
                 solarRecordingCadence = solarCadence
                 _isRecording.value = true
             }
@@ -4544,7 +4673,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal class SolarSerRecording(
         val file: File,
-        internal val session: RecordingWriteSession<FrameData>,
+        internal val session: RecordingWriteSession<QueuedSample>,
         internal val cadence: SolarFrameCadence,
         internal val droppedAtStop: AtomicLong = AtomicLong()
     )
@@ -4591,6 +4720,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _isRecording.value = false
                 solarRecordingCadence = null
             }
+            planetTracking.recordingStopped()
             recordingSaveToGallery = recordingSaveToGallery || saveToGallery
             recordingWriteSession?.also {
                 _recordingFinalizing.value = true
@@ -4601,6 +4731,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val error = runCatching { closeRecorders() }.exceptionOrNull()
                     finishRecordingResources(RecordingWriteOutcome("recording_start_failed", error))
                 } else {
+                    recordingAdmission = null
                     rawRecordingLayout = null
                 }
                 null
@@ -4618,6 +4749,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 if (!outcome.succeeded)
                     CalibrationRecordingContext.invalidate(recordedFile, outcome.failure ?: "recording_failed")
+                else if (recordingAdmission?.window != null)
+                    CalibrationRecordingContext.invalidate(recordedFile, "moving_planet_roi")
                 else if (recordingCaptureChanged || captureKey == null)
                     CalibrationRecordingContext.invalidate(recordedFile, "capture_settings_changed")
                 else CalibrationRecordingContext.writeForRecording(recordedFile, captureKey, recordingCaptureTemperature)
@@ -4628,13 +4761,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         // Release the library's busy gate only after the sidecar is final (or explicitly invalid).
+        recordingAdmission = null
         currentRecordingFile = null
         recordingCaptureKey = null
         recordingCaptureChanged = false
         recordingCaptureTemperature = null
         rawRecordingLayout = null
         recordingDisplayTraits = null
-        while (true) recordBufferPool.release((recordWriteQueue.poll() ?: break).data)
+        while (true) recordBufferPool.release((recordWriteQueue.poll() ?: break).frame.data)
         recordBufferPool.clear()
         if (outcome.succeeded && recordingSaveToGallery && recordedFile != null &&
             recordedFile.extension.equals("mp4", ignoreCase = true) && recordedFile.exists()) {
@@ -4734,7 +4868,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     _previewPaused.value = true
                     cancelPendingFrameSnapshot("polar_capture_started")
-                    previewEpoch.invalidate(); previewPipeline.stop(clearFrame = false); stopExposureTimer()
+                    invalidatePreviewRun(); previewPipeline.stop(clearFrame = false); stopExposureTimer()
                     return@withLock session.capture(requestedExposureUs ?: session.primary.currentExposureUs, requestedGain)
                 } finally {
                     if (cameraManager.activeCamera === session.primary) {
@@ -4780,7 +4914,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 _previewPaused.value = true
                 cancelPendingFrameSnapshot("polar_capture_started")
-                previewEpoch.invalidate()
+                invalidatePreviewRun()
                 previewPipeline.stop(clearFrame = false)
                 stopExposureTimer()
                 scienceProvenance.clear()
@@ -5328,7 +5462,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
     private suspend fun <T> withQhyCaptureStopped(cam: QhyCamera, capture: suspend () -> T): T {
-        previewEpoch.invalidate()
+        invalidatePreviewRun()
         previewPipeline.stop(clearFrame = false)
         stopExposureTimer()
         scienceProvenance.clear()
@@ -5422,7 +5556,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val restart = cam.isCapturing.value
             try {
                 if (cameraManager.activeCamera !== cam || !cam.isOpen.value) throw DeviceUnavailable("camera")
-                previewEpoch.invalidate()
+                invalidatePreviewRun()
                 previewPipeline.stop(clearFrame = false)
                 stopExposureTimer()
                 withContext(NonCancellable) { cam.stopCapture() }

@@ -10,6 +10,11 @@ class VirtualMountSession(val observatory: VirtualObservatory) : MountSession {
     override val supportsTimeSync = true
     override val coordinateMode = "SIMULATION"
     private var rate = MountSlewRate.RATE_MAX
+    private var pulseRate = MountSlewRate.GUIDE
+    internal fun motionStatus(): OnStepMotionStatus {
+        check(observatory.isTracking) { "Enable tracking on the virtual mount." }
+        return OnStepMotionStatus('K', observatory.isMotionIdle, pulseRate.index, rate.index, true, null)
+    }
     private var home = observatory.coordinates()
     override fun open() = readCoordinates()
     override fun readCoordinates() = observatory.coordinates()
@@ -21,8 +26,10 @@ class VirtualMountSession(val observatory: VirtualObservatory) : MountSession {
         this.rate = rate
         // A guide pulse travels at the commanded rate; the calibration estimator
         // divides the requested travel by the same multiplier.
-        if (rate == MountSlewRate.GUIDE || rate.guideRateMultiplier < 1f)
+        if (rate == MountSlewRate.GUIDE || rate.guideRateMultiplier < 1f) {
+            pulseRate = rate
             observatory.guideRate(rate.guideRateMultiplier.toDouble())
+        }
     }
     override fun setTracking(enabled: Boolean) = observatory.tracking(enabled)
     override fun readTracking() = if (observatory.isTracking) MountTrackingState(true, MountTrackingRate.SIDEREAL)

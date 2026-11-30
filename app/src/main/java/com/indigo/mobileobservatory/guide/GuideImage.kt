@@ -6,7 +6,8 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 /** PHD2 QuickLRecon's unsigned, sliding 2x2 mean. The image dimensions remain unchanged.
  * Only requested pixels are reconstructed. Local photometry reuses a bounded patch.
  * Craig Stark (2006–2010), BSD; distributed in assets/THIRD_PARTY_PHD2.txt. */
-internal class GuideImage(private val frame: FrameData) {
+internal class GuideImage(private val frame: FrameData, private val littleEndian: Boolean = true,
+                          private val bgr: Boolean = false) {
     val width = frame.width
     val height = frame.height
     val bayer = frame.pixelFormat.isBayer
@@ -40,7 +41,7 @@ internal class GuideImage(private val frame: FrameData) {
     }
 
     fun value(x: Int, y: Int): Int {
-        if (!bayer) return GuidePixelAccess.raw(frame, x, y)
+        if (!bayer) return GuidePixelAccess.raw(frame, x, y, littleEndian, bgr)
         val localX = x - patchX
         val localY = y - patchY
         if (localX !in 0 until patchWidth || localY !in 0 until patchHeight) return reconstruct(x, y)
@@ -63,7 +64,7 @@ internal class GuideImage(private val frame: FrameData) {
     }
 
     private fun scalar(offset: Int): Int = if (stride == 1) data[offset].toInt() and 255 else
-        (data[offset].toInt() and 255) or ((data[offset + 1].toInt() and 255) shl 8)
+        GuidePixelAccess.u16(data, offset, littleEndian)
 }
 
 /** Conservative RAW prefilter for full 2x2 QLR windows. If the average exceeds threshold,
@@ -110,24 +111,28 @@ internal class GuideCandidateMask(private val frame: FrameData, phaseMeans: Doub
 
 /** Raw samples stay available for clipping checks and unsmoothed PSF diagnostics. */
 internal object GuidePixelAccess {
-    fun raw(frame: FrameData, x: Int, y: Int): Int {
+    fun raw(frame: FrameData, x: Int, y: Int, littleEndian: Boolean = true, bgr: Boolean = false): Int {
         val index = y * frame.width + x
         return when (frame.pixelFormat) {
             PixelFormat.RGB24 -> {
                 val base = index * 3
-                ((frame.data[base].toInt() and 255) * 299 + (frame.data[base + 1].toInt() and 255) * 587 +
-                    (frame.data[base + 2].toInt() and 255) * 114) / 1000
+                val red = base + if (bgr) 2 else 0
+                val blue = base + if (bgr) 0 else 2
+                ((frame.data[red].toInt() and 255) * 299 + (frame.data[base + 1].toInt() and 255) * 587 +
+                    (frame.data[blue].toInt() and 255) * 114) / 1000
             }
             PixelFormat.RGB48 -> {
                 val base = index * 6
                 if (base + 5 >= frame.data.size) 0 else
-                    (u16(frame.data, base) * 299 + u16(frame.data, base + 2) * 587 + u16(frame.data, base + 4) * 114) / 1000
+                    (u16(frame.data, base + if (bgr) 4 else 0, littleEndian) * 299 +
+                        u16(frame.data, base + 2, littleEndian) * 587 +
+                        u16(frame.data, base + if (bgr) 0 else 4, littleEndian) * 114) / 1000
             }
             else -> if (frame.pixelFormat.bytesPerPixel == 1) {
                 if (index >= frame.data.size) 0 else frame.data[index].toInt() and 255
             } else {
                 val base = index * 2
-                if (base + 1 >= frame.data.size) 0 else u16(frame.data, base)
+                if (base + 1 >= frame.data.size) 0 else u16(frame.data, base, littleEndian)
             }
         }
     }
@@ -140,5 +145,9 @@ internal object GuidePixelAccess {
             else -> raw(frame, x, y)
         }
     }
-    private fun u16(data: ByteArray, index: Int) = (data[index].toInt() and 255) or ((data[index + 1].toInt() and 255) shl 8)
+    internal fun u16(data: ByteArray, index: Int, littleEndian: Boolean = true): Int {
+        val a = data[index].toInt() and 255
+        val b = data[index + 1].toInt() and 255
+        return if (littleEndian) a or (b shl 8) else (a shl 8) or b
+    }
 }

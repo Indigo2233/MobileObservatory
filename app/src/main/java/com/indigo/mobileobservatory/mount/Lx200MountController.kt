@@ -103,11 +103,13 @@ enum class SkyWatcherMountMode {
     ALTAZ
 }
 
-enum class MountDirection(val command: String, val stopCommand: String) {
-    NORTH(":Mn#", ":Qn#"),
-    SOUTH(":Ms#", ":Qs#"),
-    EAST(":Me#", ":Qe#"),
-    WEST(":Mw#", ":Qw#")
+enum class MountDirection(val command: String, val stopCommand: String, private val axis: Char) {
+    NORTH(":Mn#", ":Qn#", 'n'),
+    SOUTH(":Ms#", ":Qs#", 's'),
+    EAST(":Me#", ":Qe#", 'e'),
+    WEST(":Mw#", ":Qw#", 'w');
+
+    internal fun timedPulse(durationMs: Int) = ":MG$axis$durationMs#"
 }
 
 /**
@@ -241,25 +243,22 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     private val isOnStepX: Boolean
         get() = mountModel?.filter(Char::isLetterOrDigit)?.contains("OnStepX", ignoreCase = true) == true
 
-    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus = withContext(Dispatchers.IO) {
+    internal suspend fun readOnStepMotionStatus(): OnStepMotionStatus = withContext(Dispatchers.IO) {
         pointingAccess.requireWritable()
-        check(supportsSolarSweep) { "Connect a writable OnStep mount for a solar sweep." }
-        val status = sendCommand(":GU#", 750)
-        check(('E' in status || 'K' in status) && 'A' !in status && 'p' in status && 'n' !in status &&
-            status.none { it in "IPF" }) {
-            "Unpark the OnStep mount and select its equatorial mode."
-        }
+        check(supportsSolarSweep) { "Connect a writable OnStep equatorial mount." }
+        OnStepMotionStatus.decode(sendCommand(":GU#", 750))
+    }
+
+    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus {
+        val status = readOnStepMotionStatus()
         if (rate != null) {
-            val rates = status.takeLast(3)
-            check(rates.length == 3 && rates[1].digitToIntOrNull() == rate.index && rates[2] == '0' &&
-                if (isOnStepX) rates[0] in '0'..'2' else rates[0].digitToIntOrNull() == rate.index
+            check(status.manualRate == rate.index && status.faultFree &&
+                if (isOnStepX) status.pulseRate in 0..2 else status.pulseRate == rate.index
             ) {
                 "OnStep must confirm the selected RA rate and report no mount error. Use shared pulse and manual rates."
             }
         }
-        val pier = if ('K' in status) 'K' else status.singleOrNull { it in "TW" }
-        checkNotNull(pier) { "OnStep did not report the equatorial pier side." }
-        SolarMountStatus(pier, 'N' in status && status.none { it in "Gg" })
+        return SolarMountStatus(status.pier, status.still)
     }
 
     internal suspend fun readSolarCoordinates(): MountCoordinates = withContext(Dispatchers.IO) {
@@ -932,14 +931,8 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         pointingAccess.requireWritable()
         skyWatcherAdapter?.let { it.startGuidePulse(direction, durationMs); return@withContext }
         if (isOnStepFirmware) {
-            val axis = when (direction) {
-                MountDirection.NORTH -> 'n'
-                MountDirection.SOUTH -> 's'
-                MountDirection.EAST -> 'e'
-                MountDirection.WEST -> 'w'
-            }
             FileLogger.i(TAG, "Mount timed guide ${direction.name} durationMs=$durationMs")
-            check(sendBooleanCommand(":MG$axis$durationMs#")) { "OnStep rejected the timed guide pulse." }
+            check(sendBooleanCommand(direction.timedPulse(durationMs))) { "OnStep rejected the timed guide pulse." }
         } else {
             startMove(direction)
         }
@@ -999,6 +992,17 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             // OnStep / LX200-OnStep path: `:R0#`…`:R9#`.
             sendNoReplyCommand(rate.command)
         }
+    }
+
+    /** Planet tracking requires a device-side deadline, even if the Android transport disappears. */
+    internal suspend fun startPlanetPulse(direction: MountDirection, durationMs: Int): Unit = withContext(Dispatchers.IO) {
+        require(durationMs in 20..5000)
+        pointingAccess.requireWritable()
+        virtualSession?.let { it.startGuidePulse(direction, durationMs); return@withContext }
+        check(supportsSolarSweep) { "Timed guide pulse unavailable." }
+        val context = coroutineContext
+        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+        Unit
     }
 
     suspend fun setTracking(enabled: Boolean) = setTrackingRate(
