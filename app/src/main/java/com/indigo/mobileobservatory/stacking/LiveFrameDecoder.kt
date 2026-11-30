@@ -28,7 +28,7 @@ internal class LiveFrameDecoder {
         require(frame.width == key.width && frame.height == key.height && frame.pixelFormat == key.format) {
             "source_geometry_changed"
         }
-        val traits = key.pixelTraits.copy(roiX = key.roi.x, roiY = key.roi.y, binning = key.hardwareBin)
+        val traits = key.pixelTraits.copy(roiX = key.sensorRoiX, roiY = key.sensorRoiY, binning = key.hardwareBin)
         require(!frame.pixelFormat.isBayer || traits.bayerPatternAtOutput || traits.binning % 2 == 1) {
             "bayer_hardware_bin"
         }

@@ -855,6 +855,8 @@
     <string name="no_active_cover">请连接平场板或防尘盖以配置默认设置。</string>
     <string name="no_active_rotator">请连接 CAA 以配置默认设置。</string>
     <string name="default_readout_mode">默认读出模式</string>
+    <string name="camera_include_overscan">包含过扫区</string>
+    <string name="camera_overscan_apply_failed">相机无法应用所选的过扫区设置。</string>
     <string name="anti_dew_heater">防结露加热</string>
     <string name="fan_speed">风扇速度</string>
     <string name="state_on">开</string>

@@ -44,8 +44,14 @@ data class CameraInfo(
     val sensorHeight: Int,
     val maxBitDepth: Int,
     val sensorName: String? = null,
-    val pixelSizeUm: Float? = null
+    val pixelSizeUm: Float? = null,
+    // Offset from the geometric center in unbinned capture pixels.
+    val opticalCenterOffsetX: Double = 0.0,
+    val opticalCenterOffsetY: Double = 0.0
 ) {
+    val opticalCenterX: Double get() = sensorWidth / 2.0 + opticalCenterOffsetX
+    val opticalCenterY: Double get() = sensorHeight / 2.0 + opticalCenterOffsetY
+
     companion object {
         private val SENSOR_LOOKUP = mapOf(
             "MER-230" to "IMX174",

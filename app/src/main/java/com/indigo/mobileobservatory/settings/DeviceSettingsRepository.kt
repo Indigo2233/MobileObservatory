@@ -11,7 +11,8 @@ data class CameraDefaults(
     val nativeReadoutModeId: String? = null,
     val gain: Float? = null,
     val offset: Float? = null,
-    val pixelFormat: PixelFormat? = null
+    val pixelFormat: PixelFormat? = null,
+    val includeOverscan: Boolean = false
 )
 
 data class FocuserDefaults(
@@ -50,7 +51,8 @@ class DeviceSettingsRepository(context: Context) {
             offset = preferences.takeIf { it.contains("${prefix}offset") }
                 ?.getFloat("${prefix}offset", 0f),
             pixelFormat = preferences.getString("${prefix}pixel_format", null)
-                ?.let { value -> PixelFormat.entries.firstOrNull { it.name == value } }
+                ?.let { value -> PixelFormat.entries.firstOrNull { it.name == value } },
+            includeOverscan = preferences.getBoolean("${prefix}include_overscan", false)
         )
     }
 
@@ -60,6 +62,7 @@ class DeviceSettingsRepository(context: Context) {
             .putString("${prefix}readout", settings.readoutMode?.name)
             .putString("${prefix}native_readout", settings.nativeReadoutModeId)
             .putString("${prefix}pixel_format", settings.pixelFormat?.name)
+            .putBoolean("${prefix}include_overscan", settings.includeOverscan)
             .applyNullableFloat("${prefix}${CameraGainSettings.VALUE_SUFFIX}", settings.gain)
             .remove("${prefix}${CameraGainSettings.LEGACY_SUFFIX}")
             .applyNullableFloat("${prefix}offset", settings.offset)

@@ -19,16 +19,22 @@ data class PointingReferenceCameraState(
     val roiSensorScale: Int,
     val exposureUs: Float,
     val hardwareExposureMaxUs: Float,
-    val softwareStacking: Boolean
+    val softwareStacking: Boolean,
+    val opticalCenterX: Double = sensorWidth / 2.0,
+    val opticalCenterY: Double = sensorHeight / 2.0
 ) {
     companion object {
-        fun of(camera: Camera) = PointingReferenceCameraState(camera.isOpen.value,
-            camera.recordsLiveViewAsScience, camera.sciencePixelTraits != null,
-            camera.scienceCaptureGeneration, camera.requiresHighBitScienceCapture,
-            camera.isCapturing.value, camera.currentPixelFormat,
-            camera.cameraInfo?.sensorWidth ?: 0, camera.cameraInfo?.sensorHeight ?: 0,
-            camera.currentRoi, camera.roiSensorScale, camera.currentExposureUs,
-            camera.hwExposureMaxUs, camera.supportsSoftwareStacking)
+        fun of(camera: Camera): PointingReferenceCameraState {
+            val info = camera.cameraInfo
+            return PointingReferenceCameraState(camera.isOpen.value,
+                camera.recordsLiveViewAsScience, camera.sciencePixelTraits != null,
+                camera.scienceCaptureGeneration, camera.requiresHighBitScienceCapture,
+                camera.isCapturing.value, camera.currentPixelFormat,
+                info?.sensorWidth ?: 0, info?.sensorHeight ?: 0,
+                camera.currentRoi, camera.roiSensorScale, camera.currentExposureUs,
+                camera.hwExposureMaxUs, camera.supportsSoftwareStacking,
+                info?.opticalCenterX ?: 0.0, info?.opticalCenterY ?: 0.0)
+        }
     }
 }
 
@@ -75,7 +81,7 @@ object PointingReferencePreflight {
                 camera.exposureUs > camera.hardwareExposureMaxUs)) return PointingReferenceIssue.EXPOSURE
         val axisAvailable = runCatching {
             ReferencePixelMapper.sensorCenter(camera.sensorWidth, camera.sensorHeight, camera.roi,
-                camera.roiSensorScale, camera.roi.width, camera.roi.height)
+                camera.roiSensorScale, camera.roi.width, camera.roi.height, camera.opticalCenterX, camera.opticalCenterY)
         }.isSuccess
         if (!axisAvailable) return PointingReferenceIssue.OPTICAL_AXIS
         return null

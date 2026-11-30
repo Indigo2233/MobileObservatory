@@ -376,7 +376,7 @@ class StackingCoordinator(
             report(it)
             return
         }
-        val traits = key.pixelTraits.copy(roiX = key.roi.x, roiY = key.roi.y, binning = key.hardwareBin)
+        val traits = key.pixelTraits.copy(roiX = key.sensorRoiX, roiY = key.sensorRoiY, binning = key.hardwareBin)
         val geometry = try { CalibrationGeometry.from(key.width, key.height, key.format, traits) }
             catch (error: Exception) { report(error.message ?: "calibration_geometry_mismatch"); return }
         val capture = liveCapture(key)

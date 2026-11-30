@@ -133,6 +133,19 @@ Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetChipInfo(JNIEnv *e
 }
 
 extern "C"
+JNIEXPORT jintArray JNICALL
+Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nGetEffectiveArea(JNIEnv *env, jobject) {
+    if (!g_camhandle) return nullptr;
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+    if (GetQHYCCDEffectiveArea(g_camhandle, &x, &y, &width, &height) != QHYCCD_SUCCESS) return nullptr;
+    const jint values[] = {static_cast<jint>(x), static_cast<jint>(y),
+                           static_cast<jint>(width), static_cast<jint>(height)};
+    jintArray result = env->NewIntArray(4);
+    if (result) env->SetIntArrayRegion(result, 0, 4, values);
+    return result;
+}
+
+extern "C"
 JNIEXPORT jint JNICALL
 Java_com_indigo_mobileobservatory_camera_qhyccd_QhyccdJni_nSetParam(JNIEnv *, jobject,
                                                             jint controlId, jdouble value) {

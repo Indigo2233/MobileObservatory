@@ -19,7 +19,9 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     CameraUsbBandwidthCapable, CameraBinningCapable {
 
     override val sciencePixelTraits get() = if (binningStateValid && captureConfigurationValid)
-        CameraScienceLayouts.fullContainer(currentPixelFormat) else null
+        CameraScienceLayouts.fullContainer(currentPixelFormat)?.copy(
+            roiX = cropInfo.offsetX, roiY = cropInfo.offsetY, binning = currentBin
+        ) else null
     private val captureGeneration = CaptureGeneration()
     override val scienceCaptureGeneration get() = captureGeneration.scienceGeneration
     override val requiresHighBitScienceCapture get() = !useSingleFrameMode
@@ -62,8 +64,12 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     override var hwExposureMaxUs = 3600_000_000f; private set
     override var longExposureEnabled = false
 
-    private var sensorWidth = 0
-    private var sensorHeight = 0
+    private var fullArea = Roi(0, 0, 1, 1)
+    private var effectiveArea: Roi? = null
+    @Volatile var includeOverscan = false; private set
+    val supportsOverscan: Boolean get() = effectiveArea != null
+    private val captureArea get() = effectiveArea?.takeUnless { includeOverscan } ?: fullArea
+    private val binnedCaptureArea get() = qhyBinnedArea(captureArea, currentBin)
     private var currentBin = 1
     private var binningStateValid = true
     override val currentHardwareBin: Int get() = currentBin
@@ -102,6 +108,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
     }
 
     fun open(cameraId: String): Boolean {
+        includeOverscan = false
         return openInternal(cameraId, singleFrame = false)
     }
 
@@ -146,8 +153,6 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
                 return false
             }
 
-            sensorWidth = chipInfo[0]
-            sensorHeight = chipInfo[1]
             val pixelSizeUm = chipInfo[3] / 1000.0f
 
             bayerType = QhyccdJni.getBayerType()
@@ -161,12 +166,20 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
                 }
             }
 
-            currentRoi = Roi(0, 0, sensorWidth, sensorHeight)
-            cropInfo = CropInfo(0, 0, sensorWidth, sensorHeight)
-
             check(QhyccdJni.setBinMode(1, 1) == QhyccdJni.QHYCCD_SUCCESS) { "Cannot initialize camera binning" }
-            check(QhyccdJni.setResolution(0, 0, sensorWidth, sensorHeight) == QhyccdJni.QHYCCD_SUCCESS) { "Cannot initialize camera ROI" }
             currentBin = 1
+            fullArea = Roi(0, 0, chipInfo[0], chipInfo[1])
+            effectiveArea = readEffectiveArea(fullArea)
+            val area = binnedCaptureArea
+            val roi = Roi(0, 0, area.width, area.height)
+            if (applyRoi(roi, area)) {
+                updateRoi(roi, area)
+            } else {
+                check(area != fullArea && applyRoi(fullArea, fullArea)) { "Cannot initialize camera ROI" }
+                FileLogger.w(TAG, "QHY effective area rejected at open: $area; using $fullArea")
+                effectiveArea = null
+                updateRoi(fullArea, fullArea)
+            }
             binningStateValid = true
             QhyccdJni.setDebayerOnOff(false)
             supportedHardwareBins = probeSupportedBins()
@@ -183,12 +196,13 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             cameraInfo = CameraInfo(
                 name = modelName,
                 serialNumber = resolvedId.trim(),
-                sensorWidth = sensorWidth,
-                sensorHeight = sensorHeight,
+                sensorWidth = binnedCaptureArea.width,
+                sensorHeight = binnedCaptureArea.height,
                 maxBitDepth = supportedPixelFormats.maxOf(PixelFormat::nativeBits),
                 sensorName = null,
                 pixelSizeUm = pixelSizeUm.takeIf { it > 0f }
             )
+            updateCaptureAreaInfo()
             initExposureRange()
             initGainRange()
             initOffsetRange()
@@ -200,7 +214,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             captureStopFailed = false
             captureConfigurationValid = true
             _isOpen.value = true
-            Log.i(TAG, "Opened: $modelName ${sensorWidth}x${sensorHeight}, bayer=$bayerType pixelSize=${pixelSizeUm}um")
+            Log.i(TAG, "Opened: $modelName roi=$cropInfo bayer=$bayerType pixelSize=${pixelSizeUm}um")
             return true
         } catch (e: Throwable) {
             FileLogger.e(TAG, "QHY open failed", e)
@@ -600,19 +614,22 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         setReadoutAndPixelFormat(null, format)
     }
 
-    @Synchronized internal fun setReadoutAndPixelFormat(id: String?, format: PixelFormat?): Boolean {
+    @Synchronized internal fun setReadoutAndPixelFormat(
+        id: String?, format: PixelFormat?, overscan: Boolean = includeOverscan
+    ): Boolean {
         val requestedMode = id ?: currentNativeReadoutModeId
         val mode = requestedMode.toIntOrNull() ?: return false
         if (id != null && supportedNativeReadoutModes.none { it.id == id }) return false
         if (format != null && format !in supportedPixelFormats) return false
-        return changeReadout(mode, format ?: currentPixelFormat)
+        return changeReadout(mode, format ?: currentPixelFormat, overscan)
     }
 
-    private fun changeReadout(mode: Int, format: PixelFormat): Boolean {
+    private fun changeReadout(mode: Int, format: PixelFormat, overscan: Boolean): Boolean {
         if (!_isOpen.value || !captureConfigurationValid) return false
         val previousMode = currentNativeReadoutModeId.toInt()
         val previousFormat = currentPixelFormat
-        if (mode == previousMode && format == previousFormat) return true
+        val previousOverscan = includeOverscan
+        if (mode == previousMode && format == previousFormat && overscan == previousOverscan) return true
         val previousSingle = useSingleFrameMode
         val single = format.nativeBits > 8
         val callback = frameCallback
@@ -620,20 +637,22 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         if (captureThread?.isAlive == true || captureStopFailed) return false
         captureGeneration.invalidateScience()
 
-        val settings = ReadoutSettings(currentRoi, sensorWidth / currentBin, sensorHeight / currentBin,
+        val settings = ReadoutSettings(currentRoi, binnedCaptureArea,
             currentBin, currentExposureUs, currentGain, currentOffset.takeIf { offsetSupported }, currentUsbBandwidth)
         val needsInit = mode != previousMode || single != previousSingle
         val applied = runCatching {
-            if (needsInit) configureReadout(mode, single, format, settings, allowUsbReset = single != previousSingle)
-            else applyTransferBit(format.nativeBits)
+            if (needsInit) configureReadout(mode, single, format, overscan, settings, allowUsbReset = single != previousSingle)
+            else (format == previousFormat || applyTransferBit(format.nativeBits)) && applyOverscan(overscan)
         }.onFailure { FileLogger.e(TAG, "QHY readout change failed", it) }.getOrDefault(false)
 
         if (applied) {
             currentPixelFormat = format
         } else {
             captureConfigurationValid = runCatching {
-                if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, settings, allowUsbReset = single != previousSingle)
-                else applyTransferBit(previousFormat.nativeBits)
+                if (needsInit) configureReadout(previousMode, previousSingle, previousFormat, previousOverscan,
+                    settings, allowUsbReset = single != previousSingle)
+                else (format == previousFormat || applyTransferBit(previousFormat.nativeBits)) &&
+                    (overscan == previousOverscan || applyRoi(settings.roi, settings.area))
             }.getOrDefault(false)
             FileLogger.e(TAG, "QHY readout change rejected: mode=$mode format=$format restored=$captureConfigurationValid")
         }
@@ -643,8 +662,7 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
     private data class ReadoutSettings(
         val roi: Roi,
-        val fullWidth: Int,
-        val fullHeight: Int,
+        val area: Roi,
         val bin: Int,
         val exposureUs: Float,
         val gain: Float,
@@ -652,34 +670,37 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         val usbBandwidth: Int?
     )
 
-    private fun configureReadout(mode: Int, singleFrame: Boolean, format: PixelFormat,
+    private fun configureReadout(mode: Int, singleFrame: Boolean, format: PixelFormat, overscan: Boolean,
                                  settings: ReadoutSettings, allowUsbReset: Boolean): Boolean {
         val cameraId = savedCameraId ?: return false
         val bits = format.nativeBits
         if ((!_isOpen.value || !initSdkMode(singleFrame, mode)) &&
             (!allowUsbReset || !reopenWithUsbReset(cameraId, singleFrame, bits, mode))) return false
+        if (QhyccdJni.setBinMode(1, 1) != QhyccdJni.QHYCCD_SUCCESS) return false
         val chip = QhyccdJni.getChipInfo() ?: return false
         val bins = probeSupportedBins()
         val bin = settings.bin.takeIf { it in bins } ?: 1
-        val roi = qhyReadoutRoi(settings.roi, settings.fullWidth, settings.fullHeight,
-            chip[0] / bin, chip[1] / bin, bin == settings.bin)
+        val full = Roi(0, 0, chip[0], chip[1])
+        val effective = readEffectiveArea(full)
+        if (bin != 1 && QhyccdJni.setBinMode(bin, bin) != QhyccdJni.QHYCCD_SUCCESS) return false
+        val area = qhyBinnedArea(effective?.takeUnless { overscan } ?: full, bin)
+        val roi = qhyReadoutRoi(settings.roi, settings.area, area, bin == settings.bin)
 
-        if (QhyccdJni.setBinMode(bin, bin) != QhyccdJni.QHYCCD_SUCCESS) return false
-        if (!applyTransferBit(bits) ||
-            QhyccdJni.setResolution(roi.x, roi.y, roi.width, roi.height) != QhyccdJni.QHYCCD_SUCCESS) return false
+        if (!applyTransferBit(bits) || !applyRoi(roi, area)) return false
         QhyccdJni.setDebayerOnOff(false)
 
-        sensorWidth = chip[0]
-        sensorHeight = chip[1]
+        fullArea = full
+        effectiveArea = effective
+        includeOverscan = overscan
         supportedHardwareBins = bins
         currentBin = bin
         binningStateValid = true
-        currentRoi = roi
-        cropInfo = CropInfo(roi.x, roi.y, roi.width, roi.height)
+        updateRoi(roi, area)
+        updateCaptureAreaInfo()
         initPixelFormats(bits)
         cameraInfo = cameraInfo?.copy(
-            sensorWidth = sensorWidth, sensorHeight = sensorHeight,
-            maxBitDepth = supportedPixelFormats.maxOf(PixelFormat::nativeBits)
+            maxBitDepth = supportedPixelFormats.maxOf(PixelFormat::nativeBits),
+            pixelSizeUm = (chip[3] / 1000.0f).takeIf { it > 0f } ?: cameraInfo?.pixelSizeUm
         )
         initExposureRange()
         initGainRange()
@@ -763,11 +784,50 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         return openInternal(cameraId, singleFrame, desiredBits, readoutMode)
     }
 
+    private fun readEffectiveArea(full: Roi): Roi? {
+        val effective = qhyEffectiveArea(full, QhyccdJni.getEffectiveArea(), savedCameraId.orEmpty())
+        FileLogger.i(TAG, "QHY sensor area: full=$full effective=$effective")
+        return effective
+    }
+
+    private fun applyRoi(roi: Roi, area: Roi): Boolean =
+        QhyccdJni.setResolution(area.x + roi.x, area.y + roi.y, roi.width, roi.height) == QhyccdJni.QHYCCD_SUCCESS
+
+    private fun updateRoi(roi: Roi, area: Roi) {
+        currentRoi = roi
+        cropInfo = CropInfo(area.x + roi.x, area.y + roi.y, roi.width, roi.height)
+    }
+
+    private fun updateCaptureAreaInfo() {
+        val area = binnedCaptureArea
+        val imagingArea = effectiveArea ?: fullArea
+        cameraInfo = cameraInfo?.copy(
+            sensorWidth = area.width * currentBin,
+            sensorHeight = area.height * currentBin,
+            opticalCenterOffsetX = imagingArea.x + imagingArea.width / 2.0 - (area.x + area.width / 2.0) * currentBin,
+            opticalCenterOffsetY = imagingArea.y + imagingArea.height / 2.0 - (area.y + area.height / 2.0) * currentBin
+        )
+    }
+
+    private fun applyOverscan(enabled: Boolean): Boolean {
+        if (enabled == includeOverscan) return true
+        val previousArea = binnedCaptureArea
+        val area = qhyBinnedArea(effectiveArea?.takeUnless { enabled } ?: fullArea, currentBin)
+        val roi = qhyReadoutRoi(currentRoi, previousArea, area, sameBin = true)
+        if (area != previousArea && !applyRoi(roi, area)) return false
+        includeOverscan = enabled
+        updateRoi(roi, area)
+        updateCaptureAreaInfo()
+        FileLogger.i(TAG, "QHY include overscan=$enabled roi=$cropInfo")
+        return true
+    }
+
     @Synchronized override fun setRoi(roi: Roi) {
         captureGeneration.invalidateScience()
         try {
-            val maxW = sensorWidth / currentBin
-            val maxH = sensorHeight / currentBin
+            val area = binnedCaptureArea
+            val maxW = area.width
+            val maxH = area.height
             val x = roi.x.coerceIn(0, (maxW - roiMinWidth).coerceAtLeast(0))
             val y = roi.y.coerceIn(0, (maxH - roiMinHeight).coerceAtLeast(0))
             val w = roi.width.coerceIn(roiMinWidth, maxW - x)
@@ -779,9 +839,9 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
             if (captureThread?.isAlive == true || captureStopFailed) return
 
             Log.i(TAG, "setRoi: ${x},${y} ${w}x${h} bin=$currentBin")
-            if (QhyccdJni.setResolution(x, y, w, h) != QhyccdJni.QHYCCD_SUCCESS) return
-            currentRoi = Roi(x, y, w, h)
-            cropInfo = CropInfo(x, y, w, h)
+            val requested = Roi(x, y, w, h)
+            if (!applyRoi(requested, area)) return
+            updateRoi(requested, area)
 
             if (wasCapturing && cb != null) startCapture(cb)
         } catch (e: Throwable) {
@@ -791,9 +851,8 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
 
     @Synchronized override fun resetRoi() {
         captureGeneration.invalidateScience()
-        val maxW = sensorWidth / currentBin
-        val maxH = sensorHeight / currentBin
-        setRoi(Roi(0, 0, maxW, maxH))
+        val area = binnedCaptureArea
+        setRoi(Roi(0, 0, area.width, area.height))
     }
 
     @Synchronized override fun setHardwareBin(bin: Int): Boolean {
@@ -806,22 +865,23 @@ class QhyCamera : Camera, CameraOffsetCapable, CameraNativeReadoutModeCapable,
         if (captureThread?.isAlive == true || captureStopFailed) return false
         val previous = currentBin
         val previousRoi = currentRoi
+        val previousArea = binnedCaptureArea
         val applied = try {
             check(QhyccdJni.setBinMode(b, b) == QhyccdJni.QHYCCD_SUCCESS) { "Camera bin mode rejected" }
-            val maxW = sensorWidth / b
-            val maxH = sensorHeight / b
-            check(QhyccdJni.setResolution(0, 0, maxW, maxH) == QhyccdJni.QHYCCD_SUCCESS) { "Binned ROI rejected" }
+            val area = qhyBinnedArea(captureArea, b)
+            val roi = Roi(0, 0, area.width, area.height)
+            check(applyRoi(roi, area)) { "Binned ROI rejected" }
             currentBin = b
             binningStateValid = true
-            currentRoi = Roi(0, 0, maxW, maxH)
-            cropInfo = CropInfo(0, 0, maxW, maxH)
-            FileLogger.i(TAG, "Bin -> $b, imageSize=${maxW}x${maxH}")
+            updateRoi(roi, area)
+            updateCaptureAreaInfo()
+            FileLogger.i(TAG, "Bin -> $b, roi=$cropInfo")
             true
         } catch (e: Throwable) {
             Log.e(TAG, "setHardwareBin($b) failed", e)
             val restored = runCatching {
                 check(QhyccdJni.setBinMode(previous, previous) == QhyccdJni.QHYCCD_SUCCESS)
-                check(QhyccdJni.setResolution(previousRoi.x, previousRoi.y, previousRoi.width, previousRoi.height) == QhyccdJni.QHYCCD_SUCCESS)
+                check(applyRoi(previousRoi, previousArea))
             }.isSuccess
             if (!restored) {
                 binningStateValid = false
@@ -905,11 +965,33 @@ internal fun qhyTransferDepths(range: DoubleArray?, has16Bit: Boolean, activeBit
 }
 
 /** A full-frame ROI follows the new sensor size. A custom ROI keeps its position when it fits. */
-internal fun qhyReadoutRoi(roi: Roi, previousWidth: Int, previousHeight: Int,
-                           width: Int, height: Int, sameBin: Boolean): Roi {
-    val full = Roi(0, 0, width, height)
-    if (!sameBin || roi == Roi(0, 0, previousWidth, previousHeight)) return full
-    return roi.takeIf { it.x + it.width <= width && it.y + it.height <= height } ?: full
+internal fun qhyReadoutRoi(roi: Roi, previousArea: Roi, area: Roi, sameBin: Boolean): Roi {
+    val full = Roi(0, 0, area.width, area.height)
+    if (!sameBin || roi == Roi(0, 0, previousArea.width, previousArea.height)) return full
+    val translated = roi.copy(x = roi.x + previousArea.x - area.x, y = roi.y + previousArea.y - area.y)
+    return translated.takeIf { it.x in 0..(area.width - it.width) && it.y in 0..(area.height - it.height) } ?: full
+}
+
+internal fun qhyEffectiveArea(full: Roi, reported: IntArray?, cameraId: String): Roi? {
+    if (reported?.size == 4) {
+        val (x, y, width, height) = reported
+        if (width in 8..full.width && height in 8..full.height &&
+            x in 0..(full.width - width) && y in 0..(full.height - height)) {
+            val area = Roi(x, y, width, height)
+            if (area != full) return area
+        }
+    }
+    // The bundled SDK's QHY600 1×1 bin path sets the effective origin to (24, 0).
+    return Roi(24, 0, 9576, 6388).takeIf {
+        full == Roi(0, 0, 9600, 6422) && cameraId.startsWith("QHY600", ignoreCase = true)
+    }
+}
+
+internal fun qhyBinnedArea(area: Roi, bin: Int): Roi {
+    // Keep only bins whose entire footprint lies inside the selected area.
+    val x = (area.x + bin - 1) / bin
+    val y = (area.y + bin - 1) / bin
+    return Roi(x, y, (area.x + area.width) / bin - x, (area.y + area.height) / bin - y)
 }
 
 /** Copy a complete SDK image. The native buffer can also contain unused capacity. */

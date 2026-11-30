@@ -58,7 +58,7 @@ data class CalibrationCapture(
     }
     companion object {
         fun from(key: StackSessionKey, temperatureC: Double? = null) = CalibrationCapture(key.camera, key.exposureUs, key.gain.toDouble(),
-            key.offset?.toDouble(), key.roi.x, key.roi.y, key.hardwareBin, key.filter, key.readout, temperatureC)
+            key.offset?.toDouble(), key.sensorRoiX, key.sensorRoiY, key.hardwareBin, key.filter, key.readout, temperatureC)
     }
 }
 

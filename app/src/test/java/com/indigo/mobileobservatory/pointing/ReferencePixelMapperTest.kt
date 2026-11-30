@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReferencePixelMapperTest {
+    @Test fun overscanDoesNotShiftTheOpticalReferenceOnTheSensor() {
+        val withOverscan = ReferencePixelMapper.sensorCenter(9600, 6422, Roi(0, 0, 9600, 6422), 1,
+            9600, 6422, opticalCenterX = 4812.0, opticalCenterY = 3194.0)
+        val effective = ReferencePixelMapper.sensorCenter(9576, 6388, Roi(0, 0, 9576, 6388), 1, 9576, 6388)
+        assertEquals(effective.first + 24, withOverscan.first, 1e-9)
+        assertEquals(effective.second, withOverscan.second, 1e-9)
+    }
+
     @Test fun hardwareBinnedAndOriginalResolutionRoiHaveSameOpticalAxis() {
         // ZWO/PlayerOne/QHY use the binned grid; Toup ROI coordinates remain original resolution.
         val hardware = ReferencePixelMapper.sensorCenter(3536, 3536, Roi(0, 0, 1768, 1768), 2, 1768, 1768)

@@ -177,6 +177,7 @@ object QhyccdJni {
     fun getReadMode(): Int? = nGetReadMode().takeIf { it >= 0 }
     fun initCamera(): Int = nInitCamera()
     fun getChipInfo(): IntArray? = nGetChipInfo()
+    fun getEffectiveArea(): IntArray? = nGetEffectiveArea()
     fun setParam(controlId: Int, value: Double): Int = nSetParam(controlId, value)
     fun getParam(controlId: Int): Double = nGetParam(controlId)
     fun getParamRange(controlId: Int): DoubleArray? = nGetParamRange(controlId)
@@ -220,6 +221,7 @@ object QhyccdJni {
     private external fun nGetReadMode(): Int
     private external fun nInitCamera(): Int
     private external fun nGetChipInfo(): IntArray?
+    private external fun nGetEffectiveArea(): IntArray?
     private external fun nSetParam(controlId: Int, value: Double): Int
     private external fun nGetParam(controlId: Int): Double
     private external fun nGetParamRange(controlId: Int): DoubleArray?

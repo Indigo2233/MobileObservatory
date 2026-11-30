@@ -30,8 +30,13 @@ data class StackSessionKey(
     val offset: Float? = null,
     val pixelTraits: PixelTraits = PixelTraits(alignment = SampleAlignment.RIGHT),
     val demosaicAlgorithm: DemosaicAlgorithm = DemosaicAlgorithm.DDFAPD,
-    val target: StackTarget = StackTarget.DEEP_SKY
+    val target: StackTarget = StackTarget.DEEP_SKY,
+    val sensorOriginX: Int = 0,
+    val sensorOriginY: Int = 0
 ) {
+    val sensorRoiX: Int get() = sensorOriginX + roi.x
+    val sensorRoiY: Int get() = sensorOriginY + roi.y
+
     /** Raw SER capture is independent of the subsequent CFA interpolation choice. */
     fun rawRecordingKey(): StackSessionKey = copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR, target = StackTarget.DEEP_SKY)
 

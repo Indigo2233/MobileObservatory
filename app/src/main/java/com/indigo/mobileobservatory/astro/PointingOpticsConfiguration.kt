@@ -42,9 +42,10 @@ data class ConnectedOpticsGeometry(
 
     companion object {
         fun fromSensorRoi(pixelSizeUm: Float, sensorWidth: Int, sensorHeight: Int, roi: Roi,
-            roiSensorScale: Int, deviceId: String): ConnectedOpticsGeometry {
+            roiSensorScale: Int, deviceId: String, opticalCenterX: Double = sensorWidth / 2.0,
+            opticalCenterY: Double = sensorHeight / 2.0): ConnectedOpticsGeometry {
             val axis = runCatching { ReferencePixelMapper.sensorCenter(sensorWidth, sensorHeight, roi,
-                roiSensorScale, roi.width, roi.height) }.getOrNull()
+                roiSensorScale, roi.width, roi.height, opticalCenterX, opticalCenterY) }.getOrNull()
             return ConnectedOpticsGeometry(pixelSizeUm, roi.width, roi.height, roiSensorScale, deviceId,
                 axis?.first?.minus(1), axis?.second?.minus(1), axis != null)
         }

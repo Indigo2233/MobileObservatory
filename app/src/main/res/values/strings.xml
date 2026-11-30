@@ -855,6 +855,8 @@
     <string name="no_active_cover">Connect a flat panel or cover to configure defaults.</string>
     <string name="no_active_rotator">Connect a CAA to configure defaults.</string>
     <string name="default_readout_mode">Default readout mode</string>
+    <string name="camera_include_overscan">Include overscan</string>
+    <string name="camera_overscan_apply_failed">The camera could not apply the selected overscan setting.</string>
     <string name="anti_dew_heater">Anti-dew heater</string>
     <string name="fan_speed">Fan speed</string>
     <string name="state_on">On</string>

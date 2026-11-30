@@ -417,6 +417,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _supportsHostRoi = MutableStateFlow(true)
     val supportsHostRoi: StateFlow<Boolean> = _supportsHostRoi.asStateFlow()
+    private val _supportsCameraOverscan = MutableStateFlow(false)
+    val supportsCameraOverscan: StateFlow<Boolean> = _supportsCameraOverscan.asStateFlow()
     private val _recordsLiveViewAsScience = MutableStateFlow(true)
     val recordsLiveViewAsScience: StateFlow<Boolean> = _recordsLiveViewAsScience.asStateFlow()
 
@@ -911,7 +913,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val info = camera?.cameraInfo
         val primary = if (camera != null && info?.pixelSizeUm != null) com.indigo.mobileobservatory.astro.ConnectedOpticsGeometry.fromSensorRoi(
             info.pixelSizeUm, info.sensorWidth, info.sensorHeight, camera.currentRoi, camera.roiSensorScale,
-            CameraReferenceIdentity.of(camera)) else null
+            CameraReferenceIdentity.of(camera), info.opticalCenterX, info.opticalCenterY) else null
         return com.indigo.mobileobservatory.astro.PointingOpticsConfiguration.load(
             com.indigo.mobileobservatory.astro.AndroidOpticsPrefs(prefs), primary, guideCameraGeometry.value,
             app.getString(R.string.connected_camera_sensor))
@@ -1231,6 +1233,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _gainCapability.value = null
                         _gainWriteInProgress.value = false
                         _supportsHostRoi.value = true
+                        _supportsCameraOverscan.value = false
                         _recordsLiveViewAsScience.value = true
                         resetBinningState()
                     }
@@ -1740,7 +1743,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val info = cam.cameraInfo ?: return
         _guideCameraGeometry.value = info.pixelSizeUm?.takeIf { it > 0 && it.isFinite() }?.let {
             com.indigo.mobileobservatory.astro.ConnectedOpticsGeometry.fromSensorRoi(it, info.sensorWidth,
-                info.sensorHeight, cam.currentRoi, cam.roiSensorScale, CameraReferenceIdentity.of(cam))
+                info.sensorHeight, cam.currentRoi, cam.roiSensorScale, CameraReferenceIdentity.of(cam),
+                info.opticalCenterX, info.opticalCenterY)
         }
     }
 
@@ -2539,9 +2543,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun guideAnalysisFrame(frame: FrameData): FrameData {
         val camera = guideCameraManager.activeCamera ?: return frame
-        val traits = camera.sciencePixelTraits?.copy(roiX = camera.currentRoi.x, roiY = camera.currentRoi.y,
-            binning = (camera as? CameraBinningCapable)?.currentHardwareBin ?: 1)
-        return CameraCfaLayout.displayFrame(frame, traits)
+        return CameraCfaLayout.displayFrame(frame, cameraCfaTraits(camera, SerCfaInterpretation.AUTO))
     }
 
     private suspend fun awaitGuideStars(
@@ -2886,8 +2888,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun cameraCfaTraits(cam: Camera, selection: SerCfaInterpretation): PixelTraits? =
-        CameraCfaLayout.effectiveTraits(cam.sciencePixelTraits?.copy(roiX = cam.currentRoi.x,
-            roiY = cam.currentRoi.y, binning = (cam as? CameraBinningCapable)?.currentHardwareBin ?: 1), selection)
+        CameraCfaLayout.effectiveTraits(cam.sciencePixelTraits?.let { traits ->
+            if (cam is QhyCamera) traits else traits.copy(roiX = cam.currentRoi.x, roiY = cam.currentRoi.y,
+                binning = (cam as? CameraBinningCapable)?.currentHardwareBin ?: 1)
+        }, selection)
 
     private fun cameraCfaLayoutIdentity(cam: Camera): String =
         "${cam.currentPixelFormat}|${cam.currentRoi}|${cam.cropInfo}|${(cam as? CameraBinningCapable)?.currentHardwareBin ?: 1}|${softwareBinning.factor}|${cam.currentReadoutMode}|${(cam as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId}"
@@ -2993,7 +2997,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             readout = "${cam.currentReadoutMode}/${(cam as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId}",
             offset = (cam as? CameraOffsetCapable)?.takeIf { it.offsetSupported }?.currentOffset,
             pixelTraits = traits,
-            demosaicAlgorithm = stacking.demosaicAlgorithm.value
+            demosaicAlgorithm = stacking.demosaicAlgorithm.value,
+            sensorOriginX = traits.roiX - cam.currentRoi.x,
+            sensorOriginY = traits.roiY - cam.currentRoi.y
         )
     }
 
@@ -3626,7 +3632,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         pendingCaptureChanges.incrementAndGet()
         val layoutChanged = settings.pixelFormat?.let { it != camera.currentPixelFormat } == true ||
             settings.readoutMode?.let { it != camera.currentReadoutMode } == true ||
-            settings.nativeReadoutModeId?.let { it != (camera as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId } == true
+            settings.nativeReadoutModeId?.let { it != (camera as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId } == true ||
+            (camera is QhyCamera && settings.includeOverscan != camera.includeOverscan)
         invalidateStackSettings(layoutChanged = layoutChanged)
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -3723,9 +3730,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val mode = settings.nativeReadoutModeId
                     ?.takeIf { requireReadout || camera.supportedNativeReadoutModes.any { mode -> mode.id == it } }
                 val format = settings.pixelFormat?.takeIf { requireReadout || it in camera.supportedPixelFormats }
-                if (mode != null || format != null) {
-                    val applied = camera.setReadoutAndPixelFormat(mode, format)
-                    if (requireReadout) check(applied) { app.getString(R.string.native_readout_switch_failed) }
+                val changingOverscan = settings.includeOverscan != camera.includeOverscan
+                if (mode != null || format != null || changingOverscan) {
+                    val applied = camera.setReadoutAndPixelFormat(mode, format, settings.includeOverscan)
+                    if (requireReadout) check(applied) {
+                        app.getString(if (changingOverscan) R.string.camera_overscan_apply_failed else R.string.native_readout_switch_failed)
+                    }
                 }
             } else {
                 settings.nativeReadoutModeId?.let { id ->
@@ -3887,6 +3897,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun updateImagingSize(cam: Camera) {
+        _supportsCameraOverscan.value = (cam as? QhyCamera)?.supportsOverscan == true
         val info = cam.cameraInfo
         val hw = (cam as? CameraBinningCapable)?.currentHardwareBin ?: 1
         val fullW = info?.sensorWidth ?: cam.currentRoi.width
@@ -5105,7 +5116,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         opticalRevision: com.indigo.mobileobservatory.pointing.PointingRepository.CaptureRevision): com.indigo.mobileobservatory.pointing.OpticalObservation {
         check(pointingRepository.isCurrent(opticalRevision)) { app.getString(R.string.wfp_configuration_changed) }
         com.indigo.mobileobservatory.pointing.ReferencePixelMapper.sensorCenter(
-            info.sensorWidth, info.sensorHeight, roi, roiSensorScale, frame.width, frame.height)
+            info.sensorWidth, info.sensorHeight, roi, roiSensorScale, frame.width, frame.height,
+            info.opticalCenterX, info.opticalCenterY)
         val directory = File(app.filesDir, "pointing/references").also { it.mkdirs() }
         val file = File(directory, "${opticalPath}_${stamp.utcMidpointMs}_${frame.frameId}.fits")
         fitsWriter.write(file = file, frame = frame, exposureSeconds = stamp.exposureDurationMs / 1000f, gain = referenceGain,
@@ -5124,7 +5136,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         solved: PlateSolveResult): com.indigo.mobileobservatory.pointing.OpticalObservation {
         check(pointingRepository.isCurrent(opticalRevision)) { app.getString(R.string.wfp_configuration_changed) }
         val (axisX, axisY) = com.indigo.mobileobservatory.pointing.ReferencePixelMapper.sensorCenter(
-            info.sensorWidth, info.sensorHeight, roi, roiSensorScale, width, height)
+            info.sensorWidth, info.sensorHeight, roi, roiSensorScale, width, height,
+            info.opticalCenterX, info.opticalCenterY)
         check(solved.success) { solved.message }
         val header = com.indigo.mobileobservatory.astrometry.FitsHeaderReader.read(File(requireNotNull(solved.wcsHeaderPath)))
         val wcs = com.indigo.mobileobservatory.astrometry.OpticalWcs.parse(header)

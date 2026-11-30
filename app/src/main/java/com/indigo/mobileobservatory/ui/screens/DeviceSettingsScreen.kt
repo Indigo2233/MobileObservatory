@@ -216,6 +216,7 @@ private fun deviceSettingsPresentation(vm: CameraViewModel, destination: DeviceC
         val offset by vm.offset.collectAsStateWithPageLifecycle()
         val offsetRange by vm.offsetRange.collectAsStateWithPageLifecycle()
         val offsetLabel by vm.offsetLabel.collectAsStateWithPageLifecycle()
+        val supportsOverscan by vm.supportsCameraOverscan.collectAsStateWithPageLifecycle()
         val info = (connection as? ConnectionState.Connected)?.info
         val defaults = vm.cameraDefaults()
         val fields = buildList {
@@ -227,11 +228,15 @@ private fun deviceSettingsPresentation(vm: CameraViewModel, destination: DeviceC
             if (formats.isNotEmpty()) add(SettingsField("format", stringResource(R.string.default_pixel_format),
                 choices = formats.map { it.name to it.displayName }, valid = { key -> formats.any { it.name == key } }))
             offsetRange?.let { add(floatField("offset", offsetLabel, it.min, it.max, optional = true)) }
+            if (destination == DeviceControlDestination.CAMERA && supportsOverscan) {
+                add(SettingsField("overscan", stringResource(R.string.camera_include_overscan), toggle = true))
+            }
         }
         val values = mapOf("readout" to (defaults?.readoutMode ?: currentMode).name,
             "native" to (defaults?.nativeReadoutModeId ?: nativeCurrent).orEmpty(),
             "format" to (defaults?.pixelFormat ?: currentFormat).name,
-            "gain" to (defaults?.gain ?: gain).toString(), "offset" to (defaults?.offset ?: offset)?.toString().orEmpty())
+            "gain" to (defaults?.gain ?: gain).toString(), "offset" to (defaults?.offset ?: offset)?.toString().orEmpty(),
+            "overscan" to if (defaults?.includeOverscan == true) "1" else "0")
         DeviceSettingsPresentation(cameraSettingsDeviceKey(vm), info?.name ?: stringResource(R.string.camera), info != null, values, fields)
     }
     DeviceControlDestination.FOCUSER -> {
@@ -326,7 +331,8 @@ private fun saveDeviceDraft(vm: CameraViewModel, destination: DeviceControlDesti
             DeviceControlDestination.CAMERA, DeviceControlDestination.COOLER -> vm.saveCameraDefaults(CameraDefaults(
                 readoutMode = ReadoutMode.entries.firstOrNull { it.name == f["readout"] },
                 nativeReadoutModeId = f["native"]?.ifBlank { null }, pixelFormat = PixelFormat.entries.firstOrNull { it.name == f["format"] },
-                gain = f["gain"]?.toFloatOrNull(), offset = f["offset"]?.toFloatOrNull()),
+                gain = f["gain"]?.toFloatOrNull(), offset = f["offset"]?.toFloatOrNull(),
+                includeOverscan = f["overscan"]?.let { it == "1" } ?: (vm.cameraDefaults()?.includeOverscan == true)),
                 onSaved = { applied -> success(f + mapOf("gain" to applied.gain?.toString().orEmpty(), "offset" to applied.offset?.toString().orEmpty(),
                     "format" to applied.pixelFormat?.name.orEmpty(), "readout" to applied.readoutMode?.name.orEmpty(), "native" to applied.nativeReadoutModeId.orEmpty())) }, onFailure = onFailure)
             DeviceControlDestination.FOCUSER -> {
