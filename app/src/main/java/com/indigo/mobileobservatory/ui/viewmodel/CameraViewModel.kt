@@ -4749,7 +4749,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 if (!outcome.succeeded)
                     CalibrationRecordingContext.invalidate(recordedFile, outcome.failure ?: "recording_failed")
-                else if (recordingAdmission?.window != null)
+                else if (recordingAdmission?.window?.preservesReadout == false)
                     CalibrationRecordingContext.invalidate(recordedFile, "moving_planet_roi")
                 else if (recordingCaptureChanged || captureKey == null)
                     CalibrationRecordingContext.invalidate(recordedFile, "capture_settings_changed")

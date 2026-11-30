@@ -16,6 +16,8 @@ internal class PlanetRecordingWindow(
 
     val width = (initial.width / bin) and -2
     val height = (initial.height / bin) and -2
+    val preservesReadout = bin == 1 && width == sourceWidth && height == sourceHeight &&
+        initial.x == 0 && initial.y == 0
 
     init { require(width >= 2 && height >= 2) }
 

@@ -18,6 +18,36 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlanetCaptureCoordinatorTest {
+    @Test fun shortContinuousPulsesCanConvergeFromFarOutsideTheDeadband() {
+        val progress = PlanetCorrectionTrend(6)
+        var distance = 500.0
+        // 350 ms at 15 px/s is 5.25 px no matter where the disk starts.
+        repeat(10) {
+            val next = distance - 5.25
+            assertTrue(progress.converging(distance, next, moved = true))
+            distance = next
+        }
+        // Smaller movements can establish the same trend over multiple observations.
+        repeat(20) {
+            val next = distance - 0.4
+            assertTrue(progress.converging(distance, next, moved = true))
+            distance = next
+        }
+    }
+
+    @Test fun wrongDirectionAndFlatResidualsHaveFinitePulseBudgets() {
+        val continuous = PlanetCorrectionTrend(6)
+        assertTrue(continuous.converging(125.0, 128.0, moved = true))
+        assertFalse(continuous.converging(128.0, 131.0, moved = true))
+        continuous.reset()
+        repeat(5) { assertTrue(continuous.converging(250.0, 250.0 + (it % 2) * .5, moved = true)) }
+        assertFalse(continuous.converging(250.5, 250.0, moved = true))
+
+        val edge = PlanetCorrectionTrend(2)
+        assertTrue(edge.converging(300.0, 300.0, moved = true))
+        assertFalse(edge.converging(300.0, 300.0, moved = true))
+    }
+
     private class Rig(val time: TestScope, val selected: PlanetTrackingMode) {
         var x = 64.0
         var y = 48.0

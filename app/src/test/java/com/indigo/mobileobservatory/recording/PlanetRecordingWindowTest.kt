@@ -12,6 +12,14 @@ import java.time.Instant
 class PlanetRecordingWindowTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun fullReadoutRetainsCalibrationGeometryOnlyWhenAllSensorSamplesAreWritten() {
+        val roi = Roi(0, 0, 64, 48)
+        assertTrue(PlanetRecordingWindow(64, 48, roi, 1).preservesReadout)
+        assertFalse(PlanetRecordingWindow(65, 48, roi, 1).preservesReadout)
+        assertFalse(PlanetRecordingWindow(64, 48, roi, 2).preservesReadout)
+        assertFalse(PlanetRecordingWindow(64, 48, roi.copy(width = 32), 1).preservesReadout)
+    }
+
     @Test fun croppedSerKeepsItsHeaderAndRealTimeGapAcrossAPause() {
         val file = temp.newFile("planet.ser")
         val target = Roi(0, 0, 4, 4)

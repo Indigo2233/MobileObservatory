@@ -40,6 +40,30 @@ private data class PlanetSample(
     val target: PlanetObservation? = null, val width: Int = 0, val height: Int = 0
 )
 
+/** Distances are measured after settling. A capped pulse can shift a distant planet by less than one pixel. */
+internal class PlanetCorrectionTrend(private val maxAttempts: Int) {
+    private var referencePx: Double? = null
+    private var attempts = 0
+
+    fun reset() {
+        referencePx = null
+        attempts = 0
+    }
+
+    fun converging(beforePx: Double, afterPx: Double, moved: Boolean): Boolean {
+        val reference = referencePx ?: beforePx.also { referencePx = it }
+        if (moved && reference - afterPx >= 1.5) {
+            referencePx = afterPx
+            attempts = 0
+            return true
+        }
+        attempts++
+        // Give subpixel motion time to emerge from seeing. Two steps taking the planet
+        // measurably farther away stop early, even in the short-pulse continuous mode.
+        return attempts < maxAttempts && (attempts < 2 || afterPx - reference < 3.0)
+    }
+}
+
 /** Owns one main-camera calibration. Detector, admission decision and trigger share the frame callback lock. */
 internal class PlanetCaptureCoordinator(
     private val scope: CoroutineScope,
@@ -205,19 +229,23 @@ internal class PlanetCaptureCoordinator(
                         diagnostics = PlanetDiagnostics()
                     }
                     var cursor = samples.value.number
-                    var failedSteps = 0
+                    val edge = selected == PlanetTrackingMode.EDGE
+                    val progress = PlanetCorrectionTrend(maxAttempts = if (edge) 2 else 6)
                     var returnSteps = 0
                     var returnStart = 0L
                     while (true) {
                         val s = withTimeout(maxOf(5000, samples.value.exposureMs * 4 + 1000)) {
-                            samples.first { it.number > cursor && it.target != null }
+                            // StateFlow can replay the last frame after a cooldown or a slow device read.
+                            samples.first { it.number > cursor && it.target != null && clock() - it.readoutMs in 0L..500L }
                         }
                         cursor = s.number
                         val p = s.target!!
-                        val edge = selected == PlanetTrackingMode.EDGE
                         val destination = if (edge) synchronized(this@PlanetCaptureCoordinator) { aim }
                             else PlanetFraming.correction(selected, s.width, s.height, p)
-                        if (destination == null) continue
+                        if (destination == null) {
+                            progress.reset()
+                            continue
+                        }
                         if (edge) {
                             if (returnSteps == 0) returnStart = clock()
                             check(++returnSteps <= 32 && clock() - returnStart < 90_000L) { "Return travel limit reached" }
@@ -238,7 +266,7 @@ internal class PlanetCaptureCoordinator(
                         }
                         val tolerance = maxOf(3.0, minOf(s.width, s.height) * 0.035)
                         if (after <= tolerance || (!edge && PlanetFraming.correction(selected, s.width, s.height, q) == null)) {
-                            failedSteps = 0
+                            progress.reset()
                             returnSteps = 0
                             if (edge) synchronized(this@PlanetCaptureCoordinator) {
                                 if (epoch != token) throw CancellationException()
@@ -246,8 +274,7 @@ internal class PlanetCaptureCoordinator(
                                 drive = PlanetPhase.READY
                             }
                         } else {
-                            failedSteps = if (moved && after < before - maxOf(1.0, before * 0.015)) 0 else failedSteps + 1
-                            check(failedSteps < 2) { "Position did not converge" }
+                            check(progress.converging(before, after, moved)) { "Position did not converge" }
                         }
                         if (!edge) delay(700)
                     }

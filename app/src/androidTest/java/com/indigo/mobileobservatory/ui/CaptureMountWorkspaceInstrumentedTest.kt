@@ -101,7 +101,7 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.runOnIdle { vm.planetTracking.arm() }
         compose.waitUntil(180_000) { vm.planetTracking.ui.value.phase in setOf(PlanetPhase.READY, PlanetPhase.FAILED) }
         assertEquals(vm.planetTracking.ui.value.detail, PlanetPhase.READY, vm.planetTracking.ui.value.phase)
-        compose.runOnIdle { vm.startRecording() }
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
         compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.RETURNING }
         val held = vm.recordingFrameCount.value
         assertTrue(vm.isRecording.value)
@@ -112,7 +112,7 @@ class CaptureMountWorkspaceInstrumentedTest {
         assertEquals(settled.detail, PlanetPhase.READY, settled.phase)
         assertTrue(vm.isRecording.value && settled.diagnostics.corrections > 0)
         assertTrue(settled.target!!.y < settled.height * .5)
-        compose.runOnIdle { vm.stopMountMotion() }
+        compose.onNode(hasText("STOP") and hasAnyAncestor(hasTestTag("planet-global-stop"))).performClick()
         compose.waitUntil(10_000) { !vm.isRecording.value && !vm.mountMotionState.value.isActive }
     }
 

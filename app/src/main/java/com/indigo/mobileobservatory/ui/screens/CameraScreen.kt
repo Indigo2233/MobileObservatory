@@ -853,11 +853,14 @@ internal fun MountMotionStopPopup(
     onStop: () -> Unit
 ) {
     if (!state.showsGlobalStop) return
+    val followingPlanet = state.type == MountMotionType.PLANET_TRACKING
     Popup(
-        alignment = Alignment.BottomStart,
+        alignment = if (followingPlanet) Alignment.CenterStart else Alignment.BottomStart,
         properties = PopupProperties(focusable = false)
     ) {
-        MountMotionStopBanner(
+        if (followingPlanet) Box(Modifier.padding(6.dp).testTag("planet-global-stop")) {
+            MountStopButton(state, onStop)
+        } else MountMotionStopBanner(
             state = state,
             onStop = onStop,
             modifier = Modifier.padding(12.dp)
