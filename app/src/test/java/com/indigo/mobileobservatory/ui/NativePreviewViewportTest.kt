@@ -18,7 +18,31 @@ class NativePreviewViewportTest {
     @Test fun rotatedFlippedPanKeepsRegionAlignedWithSource() {
         val viewport = NativePreviewViewport(IntSize(6, 8), IntSize(16, 10), 90, true, false, Offset(1f, 2f))
         assertEquals(Roi(2, 1, 8, 6), viewport.visibleRegion())
-        assertEquals(Offset(2f, 4f), viewport.clampPan(Offset(30f, 30f)))
+        assertEquals(Offset(5f, 8f), viewport.clampPan(Offset(30f, 30f)))
+    }
+
+    @Test fun anyImageCornerCanReachTheViewportCenterAtActualPixels() {
+        val screen = IntSize(800, 600)
+        val frame = IntSize(3840, 2160)
+        for (horizontal in listOf(-1, 1)) {
+            for (vertical in listOf(-1, 1)) {
+                val drag = Offset(5000f * horizontal, 5000f * vertical)
+                val viewport = NativePreviewViewport(screen, frame, 0, false, false, drag)
+                assertEquals(Offset(1920f * horizontal, 1080f * vertical), viewport.pan)
+                assertEquals(
+                    Roi(if (horizontal > 0) 0 else 3440, if (vertical > 0) 0 else 1860, 400, 300),
+                    viewport.visibleRegion()
+                )
+            }
+        }
+    }
+
+    @Test fun aNarrowFitCanPanItsEdgeToTheViewportCenter() {
+        val viewport = NativePreviewViewport(
+            IntSize(800, 600), IntSize(3840, 160), 0, false, false, Offset(0f, 500f), scale = 0.25f
+        )
+        assertEquals(Offset(0f, 20f), viewport.pan)
+        assertEquals(Roi(320, 0, 3200, 160), viewport.visibleRegion())
     }
 
     @Test fun bayerCropIncludesNeighborsAndKeepsTheMosaicPhase() {

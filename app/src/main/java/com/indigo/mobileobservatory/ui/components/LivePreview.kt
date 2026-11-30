@@ -274,6 +274,6 @@ fun LivePreview(
                 }
             }
         }
-        if (nativeViewport != null) clipRect { drawTransformed() } else drawTransformed()
+        clipRect { drawTransformed() }
     }
 }

@@ -56,8 +56,9 @@ internal class NativePreviewViewport(
     }
 
     fun clampPan(pan: Offset): Offset {
-        val maxX = ((rotatedWidth * scale - viewport.width) / 2f).coerceAtLeast(0f)
-        val maxY = ((rotatedHeight * scale - viewport.height) / 2f).coerceAtLeast(0f)
+        // Let the image edges reach the center of the viewport.
+        val maxX = rotatedWidth * scale / 2f
+        val maxY = rotatedHeight * scale / 2f
         return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
     }
 }
