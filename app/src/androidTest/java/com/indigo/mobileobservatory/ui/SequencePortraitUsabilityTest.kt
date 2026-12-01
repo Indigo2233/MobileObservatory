@@ -1,6 +1,10 @@
 package com.indigo.mobileobservatory.ui
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +27,12 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.sequence.SessionFrame
+import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.ui.screens.SimpleEditor
+import com.indigo.mobileobservatory.ui.screens.SequenceFrameHistory
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.sequence.VirtualSequenceHardware
 import com.indigo.mobileobservatory.sequence.addSequenceNode
@@ -58,6 +68,50 @@ class SequencePortraitUsabilityTest {
     }
 
     @Test
+    fun simpleCaptureShowsExposureFirstAndKeepsSelectedActionsVisible() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val plan = mutableStateOf(SimpleSequenceDraft("M31", 0.71, 41.27,
+            rows = listOf(SimpleExposureRow("Ha", 30.0, 150, -1, 10)), endGoHome = true))
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.size(360.dp, 560.dp).verticalScroll(rememberScrollState())) {
+                    SimpleEditor(plan.value, enabled = true, rotatorConnected = false) { plan.value = it }
+                }
+            }
+        }
+        compose.onNodeWithText(app.getString(R.string.sequence_count)).assertIsDisplayed()
+        compose.onAllNodesWithText(app.getString(R.string.gain)).assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.seq_exposure_options, 1)).performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.gain)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.seq_exposure_options, 1)).performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.sequence_end_home)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.seq_finish)).performClick()
+        compose.onNodeWithText(app.getString(R.string.sequence_end_warm)).performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(plan.value.endWarm && plan.value.endGoHome) }
+    }
+
+    @Test
+    fun longRunHistoryShowsLatestFrameThenPagesBackThroughEveryFrame() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val frames = (1..30).map { SessionFrame("frame-$it.fits", null, 30.0, 2.0) }
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.size(360.dp, 560.dp).verticalScroll(rememberScrollState())) {
+                    SequenceFrameHistory(frames, MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        compose.onNodeWithText("frame-30.fits").assertIsDisplayed()
+        compose.onAllNodesWithText("frame-1.fits", substring = true).assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.sequence_history)).performClick()
+        compose.onNodeWithText(app.getString(R.string.seq_earlier)).performClick()
+        compose.onNodeWithText(app.getString(R.string.seq_earlier)).performClick()
+        compose.onNodeWithText("frame-1.fits", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.seq_newer)).performScrollTo().performClick()
+        compose.onNodeWithText("frame-18.fits", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun importAndExportDesktopSequence() {
         val name = InstrumentationRegistry.getArguments().getString("desktopSequence")
         org.junit.Assume.assumeTrue("Provide a desktop NINA JSON fixture", !name.isNullOrBlank())
@@ -66,13 +120,16 @@ class SequencePortraitUsabilityTest {
         val incoming = File(directory, File(requireNotNull(name)).name)
         val templates = File(context.cacheDir, "roundtrip-templates")
         val runtime = SequenceRuntime(templates, File(context.cacheDir, "roundtrip-sessions"), scope, VirtualSequenceHardware())
-        runtime.importJson(incoming.name, incoming.readText())
+        val source = incoming.readText()
+        runtime.importJson(incoming.name, source)
         val exported = runtime.exportJson()
         val root = org.json.JSONObject(exported)
         assertEquals("SequenceRootContainer", root.getString("\$type").substringBefore(',').substringAfterLast('.'))
         File(directory, "android-export.json").writeText(exported)
         val restored = com.indigo.mobileobservatory.sequence.parseNinaSequence(exported)
-        assertEquals(listOf("StartAreaContainer", "TargetAreaContainer", "EndAreaContainer"), restored.childItems().map { it.className })
+        val items = org.json.JSONObject(source).getJSONObject("Items").getJSONArray("\$values")
+        assertEquals((0 until items.length()).map { items.getJSONObject(it).getString("\$type") },
+            restored.childItems().map { it.type })
     }
 
     @Test

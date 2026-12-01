@@ -4,6 +4,8 @@ import com.indigo.mobileobservatory.mount.MountMotionStopped
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -42,10 +45,17 @@ data class SequenceRunState(
     val nodeStatus: Map<String, String> = emptyMap()
 )
 
+/** Inherited target for this invocation of a trigger, including parallel or nested runners. */
+internal class SequenceTriggerTarget(val dso: NinaNode?) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SequenceTriggerTarget>
+}
+
 interface SequenceDevicePort {
     suspend fun execute(instruction: NinaNode, className: String)
-    suspend fun measurePointing(): Pair<Double, Double>? = null
+    suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? = null
 }
+
+private class SequenceConditionExpired : CancellationException("sequence condition expired")
 
 class SequenceStopped : CancellationException("sequence stopped")
 
@@ -227,9 +237,8 @@ class SequenceEngine(
     private val triggerMemory = TriggerMemory()
     private val clockDeadlines = HashMap<NinaNode, Long>()
     private val containerStartedAt = HashMap<NinaNode, Long>()
+    private var lastLightTarget: NinaNode? = null
     private var framesDone = 0
-    private var exposuresSinceCenter = 0
-    private var exposuresSinceAutofocus = 0
     private var lastAutofocusAt = 0L
     private var temperatureAtAutofocus: Double? = null
     private var filterAtAutofocus: String? = null
@@ -267,8 +276,7 @@ class SequenceEngine(
         lastError = null
         currentNodeId = null
         framesDone = 0
-        exposuresSinceCenter = 0
-        exposuresSinceAutofocus = 0
+        lastLightTarget = null
         lastAutofocusAt = 0L
         temperatureAtAutofocus = null
         filterAtAutofocus = null
@@ -277,8 +285,7 @@ class SequenceEngine(
         iterations.clear()
         completedIterations.clear()
         parents.clear()
-        triggerMemory.meridianFired.clear()
-        triggerMemory.lastFireFrame.clear()
+        triggerMemory.clear()
         containerStartedAt.clear()
         clockDeadlines.clear()
         indexParents(root)
@@ -497,41 +504,17 @@ class SequenceEngine(
             }
             currentNodeId = node.id
             publish(SequencePhase.Running, node.className)
-            val skippedByUser = AtomicBoolean(false)
-            val conditionBroke = AtomicBoolean(false)
             try {
-                coroutineScope {
-                    val job = async { port.execute(node, node.className) }
-                    val watch = launch {
-                        while (job.isActive) {
-                            if (control.isStopped || control.peekSkipToEnd()) {
-                                job.cancel()
-                                break
-                            }
-                            if (control.consumeSkip(node) {
-                                skippedByUser.set(true)
-                                job.cancel()
-                            }) break
-                            val parent = parents[node]
-                            if (parent != null && !canContinue(parent)) {
-                                conditionBroke.set(true)
-                                job.cancel()
-                                break
-                            }
-                            delay(500)
-                        }
-                    }
-                    try {
-                        job.await()
-                    } finally {
-                        watch.cancel()
-                    }
-                }
+                monitored(node) { port.execute(node, node.className) }
                 status[node] = EntityStatus.FINISHED
                 if (node.className == "TakeExposure") {
                     framesDone += 1
-                    exposuresSinceCenter += 1
-                    exposuresSinceAutofocus += 1
+                    if (nextIsLight(node)) {
+                        val target = targetContainer(node)
+                        if (lastLightTarget !== target) triggerMemory.resetInterval("CenterAfterDriftTrigger")
+                        lastLightTarget = target
+                        triggerMemory.noteLight(enclosingTriggers(node))
+                    }
                 }
                 noteInstruction(node.className)
                 publish(SequencePhase.Running, node.className)
@@ -553,11 +536,11 @@ class SequenceEngine(
             } catch (cancelled: CancellationException) {
                 if (control.isStopped) throw SequenceStopped()
                 if (control.peekSkipToEnd()) throw SequenceSkipToEnd()
-                if (skippedByUser.get() || cancelled is SequenceInstructionSkipped) {
+                if (cancelled is SequenceInstructionSkipped) {
                     status[node] = EntityStatus.SKIPPED
                     return Outcome.Continue
                 }
-                if (conditionBroke.get()) {
+                if (cancelled is SequenceConditionExpired) {
                     status[node] = EntityStatus.SKIPPED
                     return Outcome.SkipRest
                 }
@@ -579,6 +562,36 @@ class SequenceEngine(
             InstructionErrorBehavior.SkipInstructionSetOnError -> Outcome.SkipRest
             InstructionErrorBehavior.AbortOnError -> Outcome.Abort
             InstructionErrorBehavior.SkipToSequenceEndInstructions -> Outcome.JumpToEnd
+        }
+    }
+
+    /** Applies the same stop, skip and deadline checks to captures and trigger plate solves. */
+    private suspend fun <T> monitored(node: NinaNode, operation: suspend () -> T): T = coroutineScope {
+        val parent = parents[node]
+        if (parent != null && !canContinue(parent)) throw SequenceConditionExpired()
+        val job = async { operation() }
+        val watch = launch {
+            while (job.isActive) {
+                if (control.isStopped) {
+                    job.cancel(SequenceStopped())
+                    break
+                }
+                if (control.peekSkipToEnd()) {
+                    job.cancel(SequenceSkipToEnd())
+                    break
+                }
+                if (control.consumeSkip(node) { job.cancel(SequenceInstructionSkipped()) }) break
+                if (parent != null && !canContinue(parent)) {
+                    job.cancel(SequenceConditionExpired())
+                    break
+                }
+                delay(500)
+            }
+        }
+        try {
+            job.await()
+        } finally {
+            watch.cancel()
         }
     }
 
@@ -629,8 +642,6 @@ class SequenceEngine(
             sunAltitudeDeg = world.sunAltitudeDeg(),
             moonAltitudeDeg = world.moonAltitudeDeg(),
             moonIlluminationPct = world.moonIlluminationPct(),
-            framesDone = framesDone,
-            exposuresSinceCenter = exposuresSinceCenter,
             minutesSinceAutofocus = (now - (if (lastAutofocusAt == 0L) runStartedAt else lastAutofocusAt)) / 60_000.0,
             temperatureAtAutofocus = temperatureAtAutofocus,
             filterAtAutofocus = filterAtAutofocus,
@@ -640,9 +651,9 @@ class SequenceEngine(
 
     private fun noteInstruction(className: String) {
         when (className) {
-            "Center", "CenterAndRotate" -> exposuresSinceCenter = 0
+            "Center", "CenterAndRotate" -> triggerMemory.resetInterval("CenterAfterDriftTrigger")
             "RunAutofocus" -> {
-                exposuresSinceAutofocus = 0
+                triggerMemory.resetInterval("AutofocusAfterExposures")
                 lastAutofocusAt = world.nowMillis()
                 temperatureAtAutofocus = world.temperatureC()
                 filterAtAutofocus = world.filterName()
@@ -651,9 +662,7 @@ class SequenceEngine(
         }
     }
 
-    private suspend fun fireTriggers(previous: NinaNode?, next: NinaNode?, moment: TriggerMoment) {
-        val anchor = if (moment == TriggerMoment.After) previous else next
-        if (anchor == null) return
+    private fun enclosingTriggers(anchor: NinaNode): List<NinaNode> {
         val triggers = mutableListOf<NinaNode>()
         var current: NinaNode? = parents[anchor] ?: if (isContainer(anchor)) anchor else null
         while (current != null) {
@@ -662,16 +671,33 @@ class SequenceEngine(
             }
             current = parents[current]
         }
+        return triggers
+    }
+
+    private suspend fun fireTriggers(previous: NinaNode?, next: NinaNode?, moment: TriggerMoment) {
+        val anchor = if (moment == TriggerMoment.After) previous else next
+        if (anchor == null) return
+        val triggers = enclosingTriggers(anchor)
         for (trigger in triggers) {
             if (!knownTrigger(trigger.className)) pauseOnUnknown(trigger)
             else if (nodeHasUnsupportedExpression(trigger)) pauseOnUnknown(trigger, "expression not supported")
         }
         val enabled = triggers.filter { entityStatus(it) != EntityStatus.SKIPPED }
-        val due = matchingTriggers(enabled, previous, next, moment, liveSignals(anchor), triggerMemory, settings)
+        if (enabled.isEmpty() || moment == TriggerMoment.After) return
+        val activeDso = targetContainer(anchor) ?: currentCoroutineContext()[SequenceTriggerTarget]?.dso
+        val activeCoordinates by lazy(LazyThreadSafetyMode.NONE) { validatedDsoCoordinates(activeDso) }
+        val signals by lazy(LazyThreadSafetyMode.NONE) { liveSignals(anchor) }
+        val due = enabled.filter { shouldTriggerBefore(it, next, { signals }, triggerMemory, settings) }
         for (trigger in due) {
-            markTriggerFired(trigger, liveSignals(anchor), triggerMemory)
+            if (trigger.className == "MeridianFlipTrigger" || trigger.className == "CenterAfterDriftTrigger") {
+                // At a root/area boundary there may be several planned targets, but none in use yet.
+                if (activeCoordinates == null) continue
+                if (trigger.className == "CenterAfterDriftTrigger" && activeDso !== lastLightTarget) continue
+            }
+            triggerMemory.fired(trigger)
             try {
-                if (trigger.className == "CenterAfterDriftTrigger" && !driftExceeded(trigger)) continue
+                if (trigger.className == "CenterAfterDriftTrigger" &&
+                    !driftExceeded(trigger, checkNotNull(activeCoordinates))) continue
                 val runnerItems = triggerRunnerItems(trigger)
                 val items = if (runnerItems.isNotEmpty()) {
                     runnerItems
@@ -679,8 +705,17 @@ class SequenceEngine(
                     insertedInstructions(trigger, settings).map { NinaNode(type = it, id = null) }
                 }
                 for (item in items) {
-                    if (item.id == null) parents[anchor]?.let { parents[item] = it }
-                    val outcome = if (item.id != null) runNode(item) else executeInstruction(item)
+                    val outcome = withContext(SequenceTriggerTarget(activeDso)) {
+                        if (runnerItems.isNotEmpty()) runNode(item) else {
+                            parents[anchor]?.let { parents[item] = it }
+                            try {
+                                runNode(item)
+                            } finally {
+                                parents.remove(item)
+                                status.remove(item)
+                            }
+                        }
+                    }
                     when (outcome) {
                         Outcome.Continue -> Unit
                         Outcome.JumpToEnd, Outcome.Abort, Outcome.SkipRest -> return
@@ -720,17 +755,26 @@ class SequenceEngine(
         }
     }
 
-    private suspend fun driftExceeded(trigger: NinaNode): Boolean {
+    private suspend fun driftExceeded(trigger: NinaNode, target: Pair<Double, Double>): Boolean {
         val limit = expressionNumber(trigger, "DistanceArcMinutes") ?: 10.0
-        val solved = port.measurePointing() ?: return true
-        val target = inheritedTarget(trigger) ?: return true
+        control.instructionStarted(trigger)
+        val solved = try {
+            control.checkpoint()
+            if (control.consumeSkip(trigger)) return false
+            monitored(trigger) { port.measurePointing(trigger) } ?: throw DeviceUnavailable("Plate solve unavailable")
+        } catch (_: SequenceInstructionSkipped) {
+            return false
+        } catch (_: SequenceConditionExpired) {
+            return false
+        } finally {
+            control.instructionFinished(trigger)
+        }
+        if (solved.first !in 0.0..24.0 || solved.second !in -90.0..90.0)
+            throw DeviceUnavailable("Plate solve returned invalid coordinates")
         return equatorialSeparationArcmin(solved.first, solved.second, target.first, target.second) >= limit
     }
 
-    private fun inheritedTarget(node: NinaNode): Pair<Double, Double>? {
-        val target = targetContainer(node) ?: return null
-        return (dsoRaHours(target) ?: return null) to (dsoDecDegrees(target) ?: return null)
-    }
+    private fun inheritedTarget(node: NinaNode): Pair<Double, Double>? = validatedDsoCoordinates(targetContainer(node))
 
     private fun altitudeConditionTarget(node: NinaNode): Pair<Double, Double>? {
         val hasDsoParent = (node.fields["HasDsoParent"] as? NinaValue.Bool)?.value
@@ -806,6 +850,13 @@ class SequenceEngine(
     private class ParallelExit(val outcome: Outcome) : Exception()
 
     private enum class Outcome { Continue, SkipRest, Abort, JumpToEnd }
+}
+
+internal fun validatedDsoCoordinates(target: NinaNode?): Pair<Double, Double>? {
+    target ?: return null
+    val ra = dsoRaHours(target) ?: return null
+    val dec = dsoDecDegrees(target) ?: return null
+    return (ra to dec).takeIf { ra in 0.0..24.0 && dec in -90.0..90.0 }
 }
 
 private fun walkValue(value: NinaValue, visit: (NinaNode) -> Unit) {

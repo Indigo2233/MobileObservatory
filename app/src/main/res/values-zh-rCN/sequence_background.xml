@@ -1,0 +1,10 @@
+<resources>
+    <string name="sequence_bg_channel">序列拍摄</string>
+    <string name="sequence_bg_running">序列拍摄中</string>
+    <string name="sequence_bg_paused">序列已暂停</string>
+    <string name="sequence_bg_saved">已保存 %1$d 张</string>
+    <string name="sequence_bg_busy">另一个拍摄序列正在运行。</string>
+    <string name="sequence_bg_unavailable">请回到应用重新开始，以启用后台拍摄。</string>
+    <string name="sequence_bg_lost">后台拍摄已中断，请核对设备和已保存的图像。</string>
+    <string name="sequence_bg_enable_notifications">在通知栏显示拍摄进度</string>
+</resources>

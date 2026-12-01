@@ -612,6 +612,7 @@ android {
 
     buildTypes {
         debug {
+            manifestPlaceholders["sequenceServiceEnabled"] = sequenceEnabled.toString()
             if (emulatorTest) {
                 applicationIdSuffix = ".emulatortest"
                 versionNameSuffix = "-emulator-test"

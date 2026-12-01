@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seq_file">文件</string>
+    <string name="seq_planned_frames">计划拍摄 %1$d 张</string>
+    <string name="seq_prepare_remaining">准备补拍 %1$d 张</string>
+    <string name="seq_unconfirmed_exposure">上次曝光结果待核对，补拍计划已排除这 1 张。</string>
+    <string name="seq_restart_title">从头开始序列？</string>
+    <string name="seq_restart_full">从头开始</string>
+    <string name="seq_restart_detail">编辑器中的曝光和设备动作将重新执行，已保存的图像会保留。</string>
+    <string name="seq_idle">待拍摄</string>
+    <string name="seq_paused">已暂停</string>
+    <string name="seq_completed">已完成</string>
+    <string name="seq_stopped">已停止</string>
+    <string name="seq_failed">运行失败</string>
+    <string name="seq_expand">展开</string>
+    <string name="seq_collapse">收起</string>
+    <string name="seq_coordinates">目标坐标</string>
+    <string name="seq_exposure_options">第 %1$d 组拍摄参数</string>
+    <string name="seq_before">开拍前</string>
+    <string name="seq_while">拍摄中</string>
+    <string name="seq_finish">结束条件与收尾</string>
+    <string name="seq_every_frames">每 %1$d 张抖动</string>
+    <string name="seq_observing_details">设备与观测状态</string>
+    <string name="seq_earlier">较早</string>
+    <string name="seq_newer">较新</string>
+    <string name="seq_frame_range">%1$d–%2$d / %3$d</string>
+    <string name="seq_stars">%1$d 颗星</string>
+    <string name="seq_check_last_run">正在核对上次拍摄…</string>
+    <string name="seq_session_hfr">全程 HFR</string>
+</resources>

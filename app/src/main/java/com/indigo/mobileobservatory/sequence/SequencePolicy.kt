@@ -11,9 +11,6 @@ data class SequenceSignals(
     val sunAltitudeDeg: Double? = null,
     val moonAltitudeDeg: Double? = null,
     val moonIlluminationPct: Double? = null,
-    val framesDone: Int = 0,
-    val exposuresSinceCenter: Int = 0,
-    val exposuresSinceAutofocus: Int = 0,
     val minutesSinceAutofocus: Double = Double.POSITIVE_INFINITY,
     val temperatureAtAutofocus: Double? = null,
     val filterAtAutofocus: String? = null,
@@ -23,8 +20,36 @@ data class SequenceSignals(
 enum class TriggerMoment { Before, After }
 
 class TriggerMemory {
-    val meridianFired = mutableSetOf<String>()
-    val lastFireFrame = mutableMapOf<String, Int>()
+    val meridianFired = mutableSetOf<NinaNode>()
+    private val lights = mutableMapOf<NinaNode, Int>()
+
+    fun clear() {
+        lights.clear()
+        meridianFired.clear()
+    }
+
+    fun noteLight(triggers: List<NinaNode>) {
+        for (trigger in triggers) {
+            when (trigger.className) {
+                "DitherAfterExposures", "AutofocusAfterExposures", "CenterAfterDriftTrigger" ->
+                    lights[trigger] = (lights[trigger] ?: 0) + 1
+            }
+        }
+    }
+
+    fun intervalDue(trigger: NinaNode, defaultInterval: Int): Boolean {
+        val interval = (expressionNumber(trigger, "AfterExposures") ?: defaultInterval.toDouble()).toInt()
+        return interval > 0 && (lights[trigger] ?: 0) >= interval
+    }
+
+    fun fired(trigger: NinaNode) {
+        lights.remove(trigger)
+        if (trigger.className == "MeridianFlipTrigger") meridianFired += trigger
+    }
+
+    fun resetInterval(className: String) {
+        lights.keys.removeAll { it.className == className }
+    }
 }
 
 fun knownCondition(className: String): Boolean = className in setOf(
@@ -119,19 +144,6 @@ fun localTimeReached(condition: NinaNode, nowMillis: Long): Boolean {
     return local.hour * 60 + local.minute >= hours * 60 + minutes
 }
 
-fun matchingTriggers(
-    triggers: List<NinaNode>,
-    previous: NinaNode?,
-    next: NinaNode?,
-    moment: TriggerMoment,
-    signals: SequenceSignals,
-    memory: TriggerMemory,
-    settings: SequenceSettings
-): List<NinaNode> = triggers.filter { trigger ->
-    if (moment == TriggerMoment.After) shouldTriggerAfter(trigger, previous, next, signals)
-    else shouldTrigger(trigger, previous, next, signals, memory, settings)
-}
-
 fun insertedInstructions(trigger: NinaNode, settings: SequenceSettings = SequenceSettings()): List<String> =
     when (trigger.className) {
         "MeridianFlipTrigger" -> buildList {
@@ -157,87 +169,49 @@ fun triggerRunnerItems(trigger: NinaNode): List<NinaNode> {
     return runner.childItems()
 }
 
-private fun shouldTriggerAfter(
+internal fun shouldTriggerBefore(
     trigger: NinaNode,
-    previous: NinaNode?,
     next: NinaNode?,
-    signals: SequenceSignals
-): Boolean {
-    if (trigger.className.isEmpty()) return false
-    previous ?: next ?: signals
-    return false
-}
-
-private fun shouldTrigger(
-    trigger: NinaNode,
-    previous: NinaNode?,
-    next: NinaNode?,
-    signals: SequenceSignals,
+    readSignals: () -> SequenceSignals,
     memory: TriggerMemory,
     settings: SequenceSettings
 ): Boolean {
-    val key = trigger.id ?: trigger.className
     return when (trigger.className) {
         "MeridianFlipTrigger" -> {
-            if (key in memory.meridianFired) false
+            if (trigger in memory.meridianFired) false
             else {
-                val minutes = signals.minutesToMeridian ?: return false
+                val minutes = readSignals().minutesToMeridian ?: return false
                 meridianFlipDue(minutes, settings)
             }
         }
-        "CenterAfterDriftTrigger" -> {
-            if (!nextIsLight(next)) return false
-            val every = (expressionNumber(trigger, "AfterExposures") ?: 1.0).toInt()
-            every > 0 && signals.exposuresSinceCenter >= every
-        }
-        "DitherAfterExposures" -> {
-            if (!nextIsLight(next)) return false
-            val every = (expressionNumber(trigger, "AfterExposures") ?: 3.0).toInt()
-            val last = memory.lastFireFrame[key] ?: -1
-            every > 0 &&
-                signals.framesDone > 0 &&
-                signals.framesDone % every == 0 &&
-                last < signals.framesDone
-        }
+        "CenterAfterDriftTrigger" -> nextIsLight(next) && memory.intervalDue(trigger, 1)
+        "DitherAfterExposures" -> nextIsLight(next) && memory.intervalDue(trigger, 3)
         "RestoreGuiding" -> nextIsLight(next)
-        "AutofocusAfterExposures" -> {
-            if (!nextIsLight(next)) return false
-            val every = (expressionNumber(trigger, "AfterExposures") ?: 5.0).toInt()
-            every > 0 && signals.exposuresSinceAutofocus > 0 && signals.exposuresSinceAutofocus % every == 0
-        }
+        "AutofocusAfterExposures" -> nextIsLight(next) && memory.intervalDue(trigger, 5)
         "AutofocusAfterTimeTrigger" -> {
             val minutes = expressionNumber(trigger, "Amount") ?: 30.0
-            signals.minutesSinceAutofocus >= minutes
+            readSignals().minutesSinceAutofocus >= minutes
         }
         "AutofocusAfterTemperatureChangeTrigger" -> {
             val delta = expressionNumber(trigger, "Amount") ?: 5.0
-            val now = signals.temperatureC ?: return false
-            val then = signals.temperatureAtAutofocus ?: return false
+            val now = readSignals().temperatureC ?: return false
+            val then = readSignals().temperatureAtAutofocus ?: return false
             kotlin.math.abs(now - then) >= delta
         }
         "AutofocusAfterFilterChange" -> {
-            val now = signals.filterName ?: return false
-            val then = signals.filterAtAutofocus ?: return false
+            val now = readSignals().filterName ?: return false
+            val then = readSignals().filterAtAutofocus ?: return false
             now != then
         }
         "AutofocusAfterHFRIncreaseTrigger" -> {
             val percent = expressionNumber(trigger, "Amount") ?: 5.0
-            val now = signals.lastHfr ?: return false
-            val base = signals.hfrAtAutofocus ?: return false
+            val now = readSignals().lastHfr ?: return false
+            val base = readSignals().hfrAtAutofocus ?: return false
             base > 0.0 && now >= base * (1.0 + percent / 100.0)
         }
         else -> false
     }
 }
 
-private fun nextIsLight(next: NinaNode?): Boolean {
-    if (next?.className != "TakeExposure") return false
-    val imageType = next.textField("ImageType") ?: "LIGHT"
-    return imageType == "LIGHT"
-}
-
-fun markTriggerFired(trigger: NinaNode, signals: SequenceSignals, memory: TriggerMemory) {
-    val key = trigger.id ?: trigger.className
-    memory.lastFireFrame[key] = signals.framesDone
-    if (trigger.className == "MeridianFlipTrigger") memory.meridianFired += key
-}
+internal fun nextIsLight(next: NinaNode?): Boolean =
+    next?.className == "TakeExposure" && (next.textField("ImageType")?.ifBlank { "LIGHT" } ?: "LIGHT").equals("LIGHT", ignoreCase = true)
