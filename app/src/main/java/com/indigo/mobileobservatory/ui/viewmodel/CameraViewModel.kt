@@ -35,6 +35,7 @@ import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountSlewRate
+import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SolarFrameCadence
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.MountProtocolType
@@ -1660,6 +1661,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         mountModule.stopMountMotion()
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
+    internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String) {
+        if ((direction != MountDirection.EAST && direction != MountDirection.WEST) ||
+            !mountModule.canSolarSweep || mountModule.mountTrackingRate.value != MountTrackingRate.SOLAR ||
+            SolarSweepRate.entries.none { it.mountRate == mountModule.mountSlewRate.value }) return
+        mountModule.startMountManualMove(direction, ownerToken)
+    }
+    internal fun releaseSolarManualMove(ownerToken: String) = mountModule.releaseManualHold(ownerToken)
     fun stopMountManualMove(direction: MountDirection? = null) = mountModule.stopMountManualMove(direction)
     fun setMountSlewRate(rate: MountSlewRate) = mountModule.setMountSlewRate(rate)
     fun setMountTracking(enabled: Boolean) = mountModule.setMountTracking(enabled)

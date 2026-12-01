@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.mount
 
+import com.indigo.mobileobservatory.R
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,58 @@ class OnStepGuidePulseTest {
         }
     }
 
+    @Test fun sharedClassicAndStoredOnStepXRatesUseTimedSweepsInBothDirections(): Unit = runBlocking {
+        for (model in listOf("On-Step", "OnStepX")) {
+            Endpoint(model = model, solarStatus = { rate ->
+                val pulse = if (model == "OnStepX") 1 else rate
+                "NpOET${pulse}${rate}0#"
+            }).use { endpoint ->
+                val controller = Lx200MountController { 100 }
+                try {
+                    controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                    endpoint.commands.clear()
+                    startTestSweep(controller, MountSlewRate.RATE_16X, MountDirection.WEST)
+                    controller.stopSolarPulse(MountDirection.WEST)
+                    startTestSweep(controller, MountSlewRate.RATE_24X, MountDirection.EAST)
+                    controller.stopSolarPulse(MountDirection.EAST)
+                    // A query with a reply also makes the final no-reply directional stop observable.
+                    controller.readCoordinates()
+                    assertEquals(model, listOf(":R6#", ":GU#", ":MGw1200#", ":Qw#",
+                        ":R7#", ":GU#", ":MGe1200#", ":Qe#", ":GR#", ":GD#"), endpoint.commands.toList())
+                } finally { controller.disconnect() }
+            }
+        }
+    }
+
+    @Test fun classicSplitRatesAndMountFaultsFailBeforeAnyMotionCommand(): Unit = runBlocking {
+        for ((model, fault) in listOf("On-Step" to 0, "On-Step" to 1, "OnStepX" to 1)) {
+            Endpoint(model = model, solarStatus = { rate -> "NpOET1${rate}${fault}#" }).use { endpoint ->
+                val controller = Lx200MountController { 100 }
+                try {
+                    controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                    endpoint.commands.clear()
+                    for (direction in listOf(MountDirection.EAST, MountDirection.WEST)) {
+                        val failure = runCatching {
+                            startTestSweep(controller, MountSlewRate.RATE_16X, direction)
+                        }.exceptionOrNull()
+                        assertTrue(failure is SolarSweepFailure)
+                        failure as SolarSweepFailure
+                        assertEquals(if (fault == 0) R.string.solar_trial_separate_rates
+                            else R.string.solar_trial_mount_fault, failure.messageRes)
+                        assertEquals(fault == 0, failure.offerManual)
+                    }
+                    assertEquals(listOf(":R6#", ":GU#", ":R6#", ":GU#"), endpoint.commands.toList())
+                } finally { controller.disconnect() }
+            }
+        }
+    }
+
+    private suspend fun startTestSweep(controller: Lx200MountController, rate: MountSlewRate, direction: MountDirection) {
+        controller.setMoveRate(rate)
+        check(controller.readSolarStatus(rate).still)
+        controller.startSolarPulse(direction, 1200)
+    }
+
     @Test fun rejectedTimedPulseDoesNotFallBackToContinuousMotionOrLeaveAReply(): Unit = runBlocking {
         Endpoint(acceptPulse = false).use { endpoint ->
             val controller = Lx200MountController { 100 }
@@ -102,7 +155,11 @@ class OnStepGuidePulseTest {
         }
     }
 
-    private class Endpoint(private val model: String = "On-Step", private val acceptPulse: Boolean = true) : Closeable {
+    private class Endpoint(
+        private val model: String = "On-Step",
+        private val acceptPulse: Boolean = true,
+        private val solarStatus: (Int) -> String = { rate -> "NpOET${rate}${rate}0#" }
+    ) : Closeable {
         private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = server.localPort
         val commands = CopyOnWriteArrayList<String>()
@@ -113,6 +170,7 @@ class OnStepGuidePulseTest {
                 val input = connection.getInputStream()
                 val output = connection.getOutputStream()
                 val packet = StringBuilder()
+                var selectedRate = 2
                 while (true) {
                     val next = input.read()
                     if (next < 0) break
@@ -125,6 +183,11 @@ class OnStepGuidePulseTest {
                         command == ":GR#" -> "05:00:00#"
                         command == ":GD#" -> "+40*00:00#"
                         command == ":GVP#" -> "$model#"
+                        command == ":GU#" -> solarStatus(selectedRate)
+                        command.length == 4 && command.startsWith(":R") && command[2].isDigit() -> {
+                            selectedRate = command[2].digitToInt()
+                            ""
+                        }
                         command.startsWith(":MG") -> if (acceptPulse) "1" else "0"
                         else -> ""
                     }

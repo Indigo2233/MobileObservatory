@@ -247,21 +247,14 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         pointingAccess.requireWritable()
         check(supportsSolarSweep) { "Connect a writable OnStep mount for a solar sweep." }
         val status = sendCommand(":GU#", 750)
-        check(('E' in status || 'K' in status) && 'A' !in status && 'p' in status && 'n' !in status &&
-            status.none { it in "IPF" }) {
-            "Unpark the OnStep mount and select its equatorial mode."
-        }
-        if (rate != null) {
-            val rates = status.takeLast(3)
-            check(rates.length == 3 && rates[1].digitToIntOrNull() == rate.index && rates[2] == '0' &&
-                if (isOnStepX) rates[0] in '0'..'2' else rates[0].digitToIntOrNull() == rate.index
-            ) {
-                "OnStep must confirm the selected RA rate and report no mount error. Use shared pulse and manual rates."
+        try {
+            solarMountStatus(status, rate, isOnStepX).also {
+                if (rate == null) FileLogger.i(TAG, "Solar mount=$mountModel GU=$status")
             }
+        } catch (failure: SolarSweepFailure) {
+            FileLogger.w(TAG, "Solar mount=$mountModel expectedRate=${rate?.index} GU=${status.take(64)}")
+            throw failure
         }
-        val pier = if ('K' in status) 'K' else status.singleOrNull { it in "TW" }
-        checkNotNull(pier) { "OnStep did not report the equatorial pier side." }
-        SolarMountStatus(pier, 'N' in status && status.none { it in "Gg" })
     }
 
     internal suspend fun readSolarCoordinates(): MountCoordinates = withContext(Dispatchers.IO) {

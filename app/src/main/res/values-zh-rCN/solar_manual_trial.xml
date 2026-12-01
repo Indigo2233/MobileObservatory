@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="solar_manual_trial_saved">手动试扫已保存 · %1$s</string>
+    <string name="solar_manual_trial_unreadable">录制的 SER 无法读取，请检查 %1$s。</string>
+</resources>

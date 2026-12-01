@@ -20,6 +20,28 @@ import org.junit.Test
 class CaptureMountPadInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<WorkflowTestActivity>()
 
+    @Test fun solarPadOnlyOffersHeldRaMovementAndReleasesOnRemoval() {
+        val visible = mutableStateOf(true)
+        val starts = mutableListOf<MountDirection>()
+        val stops = mutableListOf<MountDirection>()
+        compose.setContent {
+            if (visible.value) CaptureMountPad(MountSlewRate.RATE_16X, true, starts::add, stops::add,
+                { error("Unexpected rate change") }, raOnly = true)
+        }
+        compose.onNodeWithTag("capture-mount-north").assertDoesNotExist()
+        compose.onNodeWithTag("capture-mount-south").assertDoesNotExist()
+        compose.onNodeWithTag("capture-mount-speed").assertDoesNotExist()
+        compose.onNodeWithText("R6").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(starts.isEmpty()) }
+        compose.onNodeWithTag("capture-mount-west").performTouchInput { down(center); up() }
+        compose.onNodeWithTag("capture-mount-east").performTouchInput { down(center) }
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle {
+            assertEquals(listOf(MountDirection.WEST, MountDirection.EAST), starts)
+            assertEquals(starts, stops)
+        }
+    }
+
     @Test fun holdingThenReleasingOrCancellingSendsOneStartAndOneStop() {
         val starts = mutableListOf<MountDirection>()
         val stops = mutableListOf<MountDirection>()
