@@ -90,6 +90,23 @@ class Rgb48LiveAdmissionTest {
         } finally { session.close(); runCurrent() }
     }
 
+    @Test fun largeRawPacketCanReachTheDecoderWithSoftwareBin() = runTest {
+        val input = key(4100, 4096, PixelFormat.MONO8).copy(softwareBin = 4)
+        val bytes = ByteArray(input.width * input.height)
+        var decodes = 0
+        val session = LiveStackSession(this, { acceptingEngine() }, { packet, _ ->
+            decodes++
+            assertNotSame(bytes, packet.data)
+            LinearImage(1, 1, 1, floatArrayOf(.1f))
+        }, {})
+        try {
+            session.start(input)
+            session.offer(FrameData(bytes, input.width, input.height, input.format, 1, 0), input)
+            runCurrent()
+            assertEquals(1, decodes)
+        } finally { session.close(); runCurrent() }
+    }
+
     private fun acceptingEngine() = object : LiveStackEngine {
         override fun add(image: LinearImage, exposureSeconds: Double, cancelled: () -> Boolean) =
             LiveFrameOutcome(true, 6, 0.0, 0.0)

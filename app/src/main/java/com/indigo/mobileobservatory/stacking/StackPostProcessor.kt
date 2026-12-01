@@ -70,7 +70,8 @@ class PreparedStack internal constructor(
     private val contrastBlur: FloatArray?,
     private val noise: Double,
     private val started: Long,
-    private val multiscale: StackMultiscaleModel? = null
+    private val multiscale: StackMultiscaleModel? = null,
+    private val strip: StackFilterStrip? = null
 ): StackProcessingResult {
     val width: Int get() = source.image.width
     val height: Int get() = source.image.height
@@ -92,6 +93,7 @@ class PreparedStack internal constructor(
     /** Write one native-coordinate row, optionally sampling every [xStep] pixels. */
     fun writeRow(y: Int,output: FloatArray,xStep: Int = 1) {
         require(y in 0 until height && xStep > 0)
+        strip?.prepareRow(y)
         val count = ((width.toLong()+xStep-1)/xStep).toInt()
         require(output.size.toLong() >= count.toLong()*channels)
         for (x in 0 until count) writePixel(y*width+x*xStep,output,x*channels)
@@ -102,6 +104,7 @@ class PreparedStack internal constructor(
      */
     fun writePreviewRow(y: Int,output: FloatArray,xStep: Int = 1) {
         require(y in 0 until height && xStep > 0)
+        strip?.prepareRow(y)
         val count = ((width.toLong()+xStep-1)/xStep).toInt()
         require(output.size.toLong() >= count.toLong()*channels)
         val toneLut = previewToneLut()
@@ -124,22 +127,26 @@ class PreparedStack internal constructor(
             return
         }
         // Retain the old Float luminance rounding even on the allocation-free path.
-        val original = luma?.get(p)?.toDouble() ?: (if (channels == 1) r.toDouble()
+        val original = (strip?.luminance(p) ?: luma?.get(p))?.toDouble() ?: (if (channels == 1) r.toDouble()
             else r*gains[0]*.2126+g*gains[1]*.7152+b*gains[2]*.0722).toFloat().toDouble()
         var value = original
-        if (detailBlur != null) {
-            val detail = value-detailBlur[p]
+        val filterPixel = if (strip == null) p else p - strip.start * width
+        val sharp = detailBlur ?: strip?.detail
+        if (sharp != null) {
+            val detail = value - sharp[filterPixel]
             val gated = sign(detail)*max(0.0,abs(detail)-noise*1.5)
             var lo = original; var hi = original
             val x = p%width; val y = p/width
             for (oy in -1..1) for (ox in -1..1) {
-                val neighbor = luma!![(y+oy).coerceIn(0,height-1)*width+(x+ox).coerceIn(0,width-1)].toDouble()
+                val i = (y+oy).coerceIn(0,height-1)*width+(x+ox).coerceIn(0,width-1)
+                val neighbor = (strip?.luminance(i) ?: luma!![i]).toDouble()
                 lo = min(lo,neighbor); hi = max(hi,neighbor)
             }
             value = (value+parameters.sharpening*gated).coerceIn(lo,hi)
         }
-        if (contrastBlur != null) {
-            val detail = value-contrastBlur[p]
+        val contrast = contrastBlur ?: strip?.contrastBlur
+        if (contrast != null) {
+            val detail = value - contrast[filterPixel]
             value += sign(detail)*max(0.0,abs(detail)-noise*1.5)*parameters.localContrast/(1+8*max(value,0.0))
         }
         val displayValue = if (multiscale != null && parameters.displayVersion >= 3) {
@@ -271,8 +278,16 @@ object StackPostProcessor {
 
     /** Prepare reusable tone mapping without an output image. Only enabled spatial filters
      * allocate full-resolution luminance/blur planes; the common no-filter path allocates none. */
-    fun prepare(linear: LinearImage, parameters: StackProcessingParameters,
-                backgroundCache: BackgroundModelCache? = null, cancelled: () -> Boolean = { false }): PreparedStack {
+    fun prepare(linear: LinearSamples, parameters: StackProcessingParameters,
+                backgroundCache: BackgroundModelCache? = null, cancelled: () -> Boolean = { false }): PreparedStack =
+        prepareInternal(linear, parameters, backgroundCache, false, cancelled)
+
+    internal fun prepareExport(linear: LinearSamples, parameters: StackProcessingParameters,
+                               backgroundCache: BackgroundModelCache?, cancelled: () -> Boolean): PreparedStack =
+        prepareInternal(linear, parameters, backgroundCache, true, cancelled)
+
+    private fun prepareInternal(linear: LinearSamples, parameters: StackProcessingParameters,
+                                backgroundCache: BackgroundModelCache?, striped: Boolean, cancelled: () -> Boolean): PreparedStack {
         val start = System.nanoTime()
         require(parameters.whitePoint > parameters.blackPoint && parameters.whitePoint.isFinite() && parameters.blackPoint.isFinite())
         require(parameters.midtone in .01.. .99 && parameters.curve in 0.0..200.0 && parameters.brightness in .05..8.0)
@@ -287,25 +302,27 @@ object StackPostProcessor {
         val count = linear.pixelCount
         val gains = whiteBalance(source,parameters,cancelled)
         val filters = parameters.sharpening > 0 || parameters.localContrast > 0
-        val luma = if (filters) FloatArray(count) else null
+        val strip = if (filters && striped) StackFilterStrip(source, gains, parameters.sharpening > 0, parameters.localContrast > 0, cancelled) else null
+        val luma = if (filters && !striped) FloatArray(count) else null
         if (luma != null) for (p in 0 until count) {
             if (p % 32768 == 0 && cancelled()) throw CancellationException("Stretch cancelled")
             luma[p] = balancedLuminance(source,gains,p).toFloat()
         }
         // Separable bounded-radius blur is only allocated when requested. Detail threshold tracks
         // high frequency noise, and range clamping prevents overshoot at planetary/stellar edges.
-        val detailBlur = if (parameters.sharpening > 0) blur(luma!!,linear.width,linear.height,1,cancelled) else null
-        val contrastBlur = if (parameters.localContrast > 0) blur(luma!!,linear.width,linear.height,max(2,min(linear.width,linear.height)/80).coerceAtMost(16),cancelled) else null
+        val detailBlur = if (luma != null && parameters.sharpening > 0) blur(luma,linear.width,linear.height,1,cancelled) else null
+        val contrastBlur = if (luma != null && parameters.localContrast > 0) blur(luma,linear.width,linear.height,max(2,min(linear.width,linear.height)/80).coerceAtMost(16),cancelled) else null
         var noise = 0.0
-        if (luma != null) {
+        if (filters) {
+            fun level(p: Int) = luma?.get(p) ?: balancedLuminance(source,gains,p).toFloat()
             val noiseSamples = ArrayList<Double>()
             val stride = max(1,count/12000)
-            for (p in 0 until count - 1 step stride) if (p % linear.width != linear.width-1) noiseSamples += abs(luma[p+1]-luma[p]).toDouble()
+            for (p in 0 until count - 1 step stride) if (p % linear.width != linear.width-1) noiseSamples += abs(level(p+1)-level(p)).toDouble()
             noise = StarRegistration.median(noiseSamples)/.9538726
         }
         val multiscale = if (parameters.displayVersion >= 3 && parameters.stretchEnabled)
             buildMultiscale(source,gains,cancelled) else null
-        return PreparedStack(source,parameters,bg,gains,luma,detailBlur,contrastBlur,noise,start,multiscale)
+        return PreparedStack(source,parameters,bg,gains,luma,detailBlur,contrastBlur,noise,start,multiscale,strip)
     }
 
     /** Bounded low-resolution background plus midscale structure. The full-resolution image is
@@ -338,26 +355,34 @@ object StackPostProcessor {
         if (valid.count { it } < max(16, count / 2)) return null
         val background = FloatArray(count)
         val radius = 3
+        // Both median passes use the same small primitive workspace across the whole grid.
+        val values = FloatArray((radius * 2 + 1) * (radius * 2 + 1))
+        fun median(n: Int): Float {
+            if (n == 0) return 0f
+            java.util.Arrays.sort(values, 0, n)
+            return if (n % 2 == 1) values[n / 2]
+                else ((values[n / 2 - 1].toDouble() + values[n / 2]) * .5).toFloat()
+        }
         for (gy in 0 until height) for (gx in 0 until width) {
-            val values = ArrayList<Double>((radius * 2 + 1) * (radius * 2 + 1))
+            if (gx == 0 && cancelled()) throw CancellationException("Multiscale stretch cancelled")
+            var n = 0
             for (oy in -radius..radius) for (ox in -radius..radius) {
                 val x = (gx + ox).coerceIn(0, width - 1)
                 val y = (gy + oy).coerceIn(0, height - 1)
-                if (valid[y * width + x]) values += luminance[y * width + x].toDouble()
+                if (valid[y * width + x]) values[n++] = luminance[y * width + x]
             }
-            background[gy * width + gx] = if (values.isEmpty()) 0f else
-                StarRegistration.median(values).toFloat()
+            background[gy * width + gx] = median(n)
         }
         // A second median pass separates broad background from the midscale structure.
         val structure = FloatArray(count)
         for (gy in 0 until height) for (gx in 0 until width) {
-            val values = ArrayList<Double>(9)
+            var n = 0
             for (oy in -1..1) for (ox in -1..1) {
                 val x = (gx + ox).coerceIn(0, width - 1)
                 val y = (gy + oy).coerceIn(0, height - 1)
-                values += background[y * width + x].toDouble()
+                values[n++] = background[y * width + x]
             }
-            structure[gy * width + gx] = (background[gy * width + gx] - StarRegistration.median(values).toFloat()).toFloat()
+            structure[gy * width + gx] = background[gy * width + gx] - median(n)
         }
         val samples = ArrayList<Double>(count / 4)
         for (gy in 1 until height - 1 step 2) for (gx in 1 until width - 1 step 2) {
@@ -376,7 +401,7 @@ object StackPostProcessor {
         if (source.image.channels == 1) source.sample(p,0).toDouble()
         else source.sample(p,0)*gains[0]*.2126+source.sample(p,1)*gains[1]*.7152+source.sample(p,2)*gains[2]*.0722
 
-    internal fun displaySource(linear: LinearImage,parameters: StackProcessingParameters,
+    internal fun displaySource(linear: LinearSamples,parameters: StackProcessingParameters,
                                backgroundCache: BackgroundModelCache? = null,cancelled: () -> Boolean = { false }): BackgroundPixels {
         val bg = if (parameters.background.enabled) backgroundCache?.model(linear,parameters.background,cancelled)
             ?: BackgroundGradient.estimate(linear,parameters.background,cancelled) else null

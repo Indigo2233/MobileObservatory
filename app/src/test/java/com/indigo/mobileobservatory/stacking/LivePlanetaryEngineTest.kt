@@ -261,4 +261,29 @@ class LivePlanetaryEngineTest {
             fail("Overflowed an unsafe geometry")
         } catch (_: ArithmeticException) { }
     }
+
+    @Test fun nativeExportStripsMatchDenseSnapshotsForEveryRgbSampleAndCoverage() {
+        LivePlanetaryEngine(budget, global, 100.0, referenceWarmupFrames = 1).use { engine ->
+            assertTrue(engine.add(frame(channels = 3), .02) { false }.accepted)
+            assertTrue(engine.add(frame(2.0, -1.0, channels = 3), .02) { false }.accepted)
+            val dense = engine.snapshot(state(2))!!
+            val export = engine.exportSource(state(2))!!
+            assertEquals("rust_f64_u16", export.details["accumulatorBackend"])
+            assertTrue(export.image.storageBytes < dense.image.storageBytes)
+            for (y in height - 1 downTo 0) for (x in 0 until width) {
+                val p = y * width + x
+                assertEquals(dense.weights.countAt(p), export.weights.countAt(p))
+                for (c in 0 until 3) assertEquals(dense.image.pixels[p*3+c], export.image.sample(p*3+c), 0f)
+            }
+            assertEquals(dense.weights.minimum, export.weights.minimum)
+            assertEquals(dense.weights.maximum, export.weights.maximum)
+            val small = engine.previewSnapshot(state(2), 34)!!
+            val grid = StackPreviewGrid(width, height, 34)
+            for (p in 0 until small.image.pixelCount) {
+                val source = grid.sourcePixel(p)
+                assertEquals(dense.weights.countAt(source), small.weights.countAt(p))
+                for (c in 0 until 3) assertEquals(dense.image.pixels[source*3+c], small.image.sample(p*3+c), 0f)
+            }
+        }
+    }
 }

@@ -184,11 +184,17 @@ class CapturePortraitInstrumentedTest {
         compose.waitUntil(8_000) { vm.isRecording.value && vm.recordingFrameCount.value > 2 }
         evidence("planet-tracking")
         openMenu()
-        follow.assertIsNotEnabled()
+        follow.assertIsEnabled()
         mount.assertIsNotEnabled()
         advanced.performScrollTo().performClick()
         interval.performScrollTo().assertIsNotEnabled().assertIsSelected()
         assertEquals(com.indigo.mobileobservatory.planet.PlanetTrackingMode.SOFTWARE, vm.planetTracking.ui.value.mode)
+        follow.performScrollTo().performClick().assertIsOff().assertIsNotEnabled()
+        val fixed = vm.planetTracking.ui.value
+        assertNotNull(fixed.crop)
+        val count = vm.recordingFrameCount.value
+        compose.waitUntil(5_000) { vm.recordingFrameCount.value > count }
+        assertEquals(fixed, vm.planetTracking.ui.value)
         compose.onNodeWithText(app.getString(R.string.planet_track_done)).performClick()
         compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).performClick()
         compose.waitUntil(5_000) { !vm.isRecording.value }

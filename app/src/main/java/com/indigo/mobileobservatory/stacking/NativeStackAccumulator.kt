@@ -67,17 +67,19 @@ internal class NativeStackAccumulator private constructor(
     }
 
     companion object {
-        private val loaded: Boolean = try {
+        val available: Boolean = try {
             System.loadLibrary("stack_accumulator_jni")
             true
         } catch (_: UnsatisfiedLinkError) {
             false
         }
 
-        fun create(width: Int, height: Int, channels: Int): NativeStackAccumulator? =
-            if (!loaded) null else StackAccumulatorNative.create(width, height, channels).takeIf { it != 0L }?.let {
-                NativeStackAccumulator(it, width, height, channels)
-            }
+        fun create(width: Int, height: Int, channels: Int): NativeStackAccumulator? {
+            if (!available) return null
+            val handle = StackAccumulatorNative.create(width, height, channels)
+            check(handle != 0L) { "memory_budget" }
+            return NativeStackAccumulator(handle, width, height, channels)
+        }
     }
 }
 

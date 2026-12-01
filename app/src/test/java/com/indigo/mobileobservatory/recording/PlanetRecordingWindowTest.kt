@@ -83,6 +83,7 @@ class PlanetRecordingWindowTest {
         val initial = Roi(7, 3, 30, 26)
         val window = PlanetRecordingWindow(64, 48, initial, 2)
         assertEquals(Roi(2, 0, 14, 12), window.position(initial, 32, 24))
+        assertSame(window.position(initial, 32, 24), window.position(initial.copy(), 32, 24))
         assertNull(window.position(initial.copy(width = 28), 32, 24))
         assertNull(window.position(initial.copy(x = 35), 32, 24))
         assertNull(window.position(initial, 64, 48))
@@ -99,6 +100,9 @@ class PlanetRecordingWindowTest {
             for (y in 0 until 4) for (x in 0 until 4 * bpp) {
                 assertEquals(frame.data[((y + 2) * 9 + 2) * bpp + x], dst[y * 4 * bpp + x])
             }
+            val rows = ByteArray(9 * 3 * bpp)
+            PlanetRecordingWindow.copyRows(frame, Roi(0, 2, 9, 3), rows)
+            assertArrayEquals(frame.data.copyOfRange(2 * 9 * bpp, 5 * 9 * bpp), rows)
         }
     }
 }

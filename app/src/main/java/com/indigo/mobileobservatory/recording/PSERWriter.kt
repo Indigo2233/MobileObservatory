@@ -7,7 +7,6 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Instant
-import java.time.ZoneOffset
 
 /**
  * Writes packed SER (PSER) files. 10-bit pixels are packed as 5 bytes per 4 pixels,
@@ -20,7 +19,6 @@ class PSERWriter(private val file: File) {
     companion object {
         private const val HEADER_SIZE = 178
         private const val FILE_ID = "PSER-RECORDER\u0000"
-        private const val TIMESTAMP_SIZE = 8
 
         private const val COLOR_MONO = 0
         private const val COLOR_BAYER_RGGB = 8
@@ -45,7 +43,7 @@ class PSERWriter(private val file: File) {
     private var nativeBits = 8
     private var colorId = COLOR_MONO
     private var packedFrameSize = 0
-    private val timestamps = mutableListOf<Long>()
+    private val frameIndex = SerFrameIndex()
     private var packBuffer: ByteArray? = null
 
     var totalBytesWritten: Long = 0
@@ -66,7 +64,7 @@ class PSERWriter(private val file: File) {
         packedFrameSize = packedBytesPerFrame(w, h, nativeBits)
         frameCount = 0
         totalBytesWritten = 0
-        timestamps.clear()
+        frameIndex.clear()
         packBuffer = ByteArray(packedFrameSize)
 
         raf = RandomAccessFile(file, "rw")
@@ -114,10 +112,10 @@ class PSERWriter(private val file: File) {
             r.write(buf, 0, packedFrameSize)
         }
 
-        timestamps.add(instantToFileTime(readoutUtc ?: Instant.now()))
+        frameIndex.add(readoutUtc)
         frameCount++
         totalBytesWritten += packedFrameSize
-        updateFrameCount(r)
+        frameIndex.writeCount(r, frameCount)
     }
 
     fun close() {
@@ -125,8 +123,8 @@ class PSERWriter(private val file: File) {
         raf = null
         packBuffer = null
         r.use {
-            writeTimestampTrailer(it)
-            updateFrameCount(it)
+            frameIndex.writeTrailer(it, HEADER_SIZE.toLong() + packedFrameSize.toLong() * frameCount)
+            frameIndex.writeCount(it, frameCount)
         }
     }
 
@@ -260,7 +258,7 @@ class PSERWriter(private val file: File) {
         buf.put(telBytes, 0, telBytes.size.coerceAtMost(40))
 
         buf.position(162)
-        val now = instantToFileTime(Instant.now())
+        val now = SerFrameIndex.fileTime(null)
         buf.putLong(now)
         buf.putLong(now)
 
@@ -268,29 +266,4 @@ class PSERWriter(private val file: File) {
         r.write(buf.array())
     }
 
-    private fun writeTimestampTrailer(r: RandomAccessFile) {
-        val pos = HEADER_SIZE.toLong() + packedFrameSize.toLong() * frameCount
-        r.seek(pos)
-        val buf = ByteBuffer.allocate(TIMESTAMP_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        for (ts in timestamps) {
-            buf.clear()
-            buf.putLong(ts)
-            r.write(buf.array())
-        }
-    }
-
-    private fun updateFrameCount(r: RandomAccessFile) {
-        val position = r.filePointer
-        r.seek(38)
-        val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(frameCount)
-        r.write(buf.array())
-        r.seek(position)
-    }
-
-    private fun instantToFileTime(instant: Instant): Long {
-        val epochTicks = 621355968000000000L
-        val utc = instant.atOffset(ZoneOffset.UTC)
-        return utc.toInstant().toEpochMilli() * 10000L + epochTicks
-    }
 }

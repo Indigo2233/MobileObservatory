@@ -16,8 +16,11 @@ class ScienceFrameProvenance {
 
     @Synchronized fun frame(frame: FrameData, activeRun: Long?): StackSessionKey? {
         if (frame.previewOnly || activeRun == null || generation != activeRun || frame.captureGeneration != activeRun) return null
-        return settings?.copy(width = frame.width, height = frame.height, format = frame.pixelFormat)
-            ?.also { latest = it }
+        val previous = latest ?: settings ?: return null
+        val key = if (previous.width == frame.width && previous.height == frame.height && previous.format == frame.pixelFormat)
+            previous else previous.copy(width = frame.width, height = frame.height, format = frame.pixelFormat)
+        latest = key
+        return key
     }
 
     @Synchronized fun latest(activeRun: Long?): StackSessionKey? =

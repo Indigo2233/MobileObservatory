@@ -1,6 +1,25 @@
 cmake_minimum_required(VERSION 3.18)
 project(camera_jni)
 
+# Build the compute shader with the host tool shipped in the pinned Android NDK.
+if(CMAKE_HOST_WIN32)
+    set(GLSLC_HOST "windows-x86_64/glslc.exe")
+elseif(CMAKE_HOST_APPLE)
+    set(GLSLC_HOST "darwin-x86_64/glslc")
+else()
+    set(GLSLC_HOST "linux-x86_64/glslc")
+endif()
+set(BAYER_SHADER "${CMAKE_CURRENT_SOURCE_DIR}/vulkan_bayer/bayer.comp")
+set(BAYER_SPIRV "${CMAKE_CURRENT_BINARY_DIR}/bayer.spv.inc")
+add_custom_command(OUTPUT "${BAYER_SPIRV}"
+    COMMAND "${CMAKE_ANDROID_NDK}/shader-tools/${GLSLC_HOST}" --target-env=vulkan1.0 -O -mfmt=num
+        "${BAYER_SHADER}" -o "${BAYER_SPIRV}"
+    DEPENDS "${BAYER_SHADER}" VERBATIM)
+add_library(vulkan_bayer SHARED vulkan_bayer/vulkan_bayer.cpp "${BAYER_SPIRV}")
+target_compile_features(vulkan_bayer PRIVATE cxx_std_17)
+target_include_directories(vulkan_bayer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(vulkan_bayer vulkan)
+
 # PHD2's original GaussianProcessGuider, isolated from all camera SDK libraries.
 add_library(phd2_guiding SHARED phd2_guiding_jni.cpp
     phd2/src/gaussian_process_guider.cpp phd2/src/gaussian_process.cpp

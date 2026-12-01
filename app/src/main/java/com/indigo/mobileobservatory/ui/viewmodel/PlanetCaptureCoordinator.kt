@@ -16,7 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlin.math.hypot
 
-internal data class PlanetCaptureFrame(val crop: Roi? = null, val pause: Boolean = false)
+internal data class PlanetCaptureFrame(val crop: Roi? = null, val pause: Boolean = false) {
+    companion object {
+        val UNTRACKED = PlanetCaptureFrame()
+        val HOLD = PlanetCaptureFrame(pause = true)
+    }
+}
 
 internal enum class PlanetPhase { OFF, SEARCH, TOO_LARGE, SOFTWARE, ARM, CALIBRATING, READY, FAILED }
 
@@ -77,7 +82,7 @@ internal class PlanetCaptureCoordinator(
         scope, { mount.canPlanetTrack && canMove() }, mount::runPlanetTracking,
         SystemClock::elapsedRealtime, Dispatchers.Default
     )
-    private val detector = PlanetTracker()
+    private var detector: PlanetTracker? = null
     private val mutableUi = MutableStateFlow(PlanetCaptureUi())
     val ui = mutableUi.asStateFlow()
     private val samples = MutableStateFlow(PlanetSample())
@@ -90,8 +95,9 @@ internal class PlanetCaptureCoordinator(
     private var diagnostics = PlanetDiagnostics()
     private var epoch = 0L
     private var job: Job? = null
-    private var admission = PlanetCaptureFrame()
-    private var heldFrame = PlanetCaptureFrame(pause = true)
+    private var admission = PlanetCaptureFrame.UNTRACKED
+    private var heldFrame = PlanetCaptureFrame.HOLD
+    private var fixedForRecording = false
     private var recordingLayoutChanged = false
     private var intervalMs = 200
     private var lastSeen = 0L
@@ -139,18 +145,32 @@ internal class PlanetCaptureCoordinator(
         format = null
         generation = null
         lastOutputBin = 1
-        heldFrame = PlanetCaptureFrame(pause = true)
+        heldFrame = PlanetCaptureFrame.HOLD
+        fixedForRecording = false
         recordingLayoutChanged = false
         lastSeen = 0
-        detector.reset()
+        if (enabled) detector?.reset() else detector = null
         samples.value = PlanetSample(number = samples.value.number + 1)
         admission = PlanetCaptureFrame(pause = enabled)
         mutableUi.value = PlanetCaptureUi(mode, fraction, if (enabled) PlanetPhase.SEARCH else PlanetPhase.OFF,
             detectionIntervalMs = intervalMs)
     }
 
-    /** Finishing a clip releases its mount lease and leaves software tracking available. */
+    /** The open writer keeps its dimensions and last valid sensor position until this clip ends. */
+    @Synchronized fun stopFollowingForRecording() {
+        if (!enabled) return
+        disarmMount()
+        mode = PlanetTrackingMode.OFF
+        detector = null
+        admission = PlanetCaptureFrame.UNTRACKED
+        fixedForRecording = true
+        mutableUi.value = mutableUi.value.copy(mode = mode, phase = PlanetPhase.OFF,
+            target = null, crop = heldFrame.crop, hasFreshMountTarget = false, detail = "", diagnostics = diagnostics)
+    }
+
+    /** Finishing a clip releases its mount lease and leaves software tracking available if selected. */
     @Synchronized fun recordingStopped() {
+        if (fixedForRecording) { reset(); return }
         recordingLayoutChanged = false
         leaveCapture()
     }
@@ -181,15 +201,19 @@ internal class PlanetCaptureCoordinator(
 
     @Synchronized fun onFrame(frame: FrameData, traits: PixelTraits?, recording: Boolean, exposureUs: Long,
         readoutAgeMs: Long = 0, outputBin: Int = 1): PlanetCaptureFrame {
-        if (!enabled) return admission
-        val now = clock()
+        if (!enabled && !(recording && fixedForRecording)) return PlanetCaptureFrame.UNTRACKED
         val previous = samples.value
-        if (recording && recordingLayoutChanged) return heldFrame
+        if (recording && recordingLayoutChanged) return PlanetCaptureFrame.HOLD
         val changed = previous.width != frame.width || previous.height != frame.height ||
             layout != traits || format != frame.pixelFormat || generation != frame.captureGeneration || lastOutputBin != outputBin
+        if (fixedForRecording) {
+            if (changed) recordingLayoutChanged = true
+            return if (changed) PlanetCaptureFrame.HOLD else heldFrame
+        }
+        val now = clock()
         if (changed) {
-            detector.reset()
-            heldFrame = PlanetCaptureFrame(pause = true)
+            detector?.reset()
+            heldFrame = PlanetCaptureFrame.HOLD
             admission = heldFrame
             // A new generation can retain its dimensions but use a different physical ROI or CFA.
             // Never append it to the existing writer even after a new target is acquired.
@@ -206,7 +230,8 @@ internal class PlanetCaptureCoordinator(
         lastOutputBin = outputBin
         format = frame.pixelFormat
         generation = frame.captureGeneration
-        val target = detector.measure(frame, traits, now - previous.receivedMs)
+        val tracker = detector ?: PlanetTracker().also { detector = it }
+        val target = tracker.measure(frame, traits, now - previous.receivedMs)
         val output = PlanetFraming.size(frame.width, frame.height, fraction, outputBin)
         val crop = target?.takeIf { output.width > 0 && output.height > 0 }?.let {
             PlanetFraming.crop(frame.width, frame.height, output.width, output.height, it, outputBin)

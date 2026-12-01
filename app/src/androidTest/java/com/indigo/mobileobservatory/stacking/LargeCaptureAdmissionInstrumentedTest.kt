@@ -21,11 +21,12 @@ class LargeCaptureAdmissionInstrumentedTest {
     @Test fun liveFullFrameHasActionableSizeIssueAndSupportedBinnedInputStartsWithoutMasters() = runBlocking {
         val directory = File(app.cacheDir, "stack-admission-${System.nanoTime()}").apply { mkdirs() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val c = StackingCoordinator(app, scope, calibrationDirectory = directory)
+        val c = StackingCoordinator(app, scope, calibrationDirectory = directory, heapUsageBytes = ::limitedHeapUsage)
         try {
             await { c.calibration.state.value.initialized && !c.calibration.state.value.busy }
             val key = StackSessionKey("large-camera", 3536, 3536, PixelFormat.BAYER_RG16,
                 Roi(0, 0, 3536, 3536), 1, 1, 100_000.0, 100f, "none", "normal")
+            assertEquals("memory_budget", c.liveInputIssue(key))
             main { c.startLive(key) }
             assertEquals("memory_budget", c.task.value.message)
             assertEquals(LiveStackPhase.EMPTY, c.live.state.value.phase)
@@ -41,7 +42,8 @@ class LargeCaptureAdmissionInstrumentedTest {
     @Test fun largeSerCanPreviewBeforeScienceAdmissionAndReportsTheOfflineBudget() = runBlocking {
         val directory = File(app.cacheDir, "stack-ser-admission-${System.nanoTime()}").apply { mkdirs() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val c = StackingCoordinator(app, scope, calibrationDirectory = File(directory, "masters"))
+        val c = StackingCoordinator(app, scope, calibrationDirectory = File(directory, "masters"),
+            heapUsageBytes = ::limitedHeapUsage)
         try {
             val file = File(directory, "full-frame.ser")
             val writer = SERWriter(file)
@@ -52,7 +54,7 @@ class LargeCaptureAdmissionInstrumentedTest {
             main { c.loadFile(file) }
             await { c.task.value.phase == StackTaskPhase.READY }
             assertNotNull(c.sourcePreview.value)
-            assertEquals("offline_memory_budget", c.offlinePlan()!!.issue(c.memoryBudgetBytes))
+            assertEquals("offline_memory_budget", c.offlinePlan()!!.issue(c.liveMemoryBudgetBytes, c.planningSystemBudget))
             main { c.analyze(null, false) }
             await { c.task.value.phase == StackTaskPhase.FAILED }
             assertEquals("offline_memory_budget", c.task.value.message)
@@ -86,6 +88,12 @@ class LargeCaptureAdmissionInstrumentedTest {
             await { c.live.latestSnapshot != null }
             assertEquals(514, c.live.latestSnapshot?.image?.width)
         } finally { main { c.close() }; scope.cancel(); directory.deleteRecursively() }
+    }
+
+    /** Exercise a 64 MiB remaining heap on both small and large test devices. */
+    private fun limitedHeapUsage(): Long {
+        val limit = Runtime.getRuntime().maxMemory()
+        return (limit - maxOf(16L shl 20, limit / 8) - (64L shl 20)).coerceAtLeast(0)
     }
 
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync(action)

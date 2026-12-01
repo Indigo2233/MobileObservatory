@@ -53,28 +53,41 @@ data class OfflineRegionPlan(
     private val sensorChannels get() = if (format.isRgb) 3 else 1
     val demosaicScratchBytes get() = 2 * LinearPixelDecoder.demosaicExtraBytes(minOf(sourceWidth, tileSide), minOf(sourceHeight, tileSide), format, algorithm)
     val calibrationOverheadBytes get() = calibrationBytes + if (calibrated) 2 * tilePixels * sensorChannels * 4 else 0L
-    val overheadBytes: Long get() {
+    val tileOverheadBytes: Long get() {
         val decode = tilePixels * (format.bytesPerPixel + 4L * sensorChannels + 4L * channels)
+        return calibrationOverheadBytes + 2 * decode + demosaicScratchBytes + 256 * 1024
+    }
+    val overheadBytes: Long get() {
         val band = bandRegion(0)
-        val bandBytes = band.width.toLong() * band.height * format.bytesPerPixel
-        // Reserve old/new tile scratch and the reused band across dimension changes, not prompt
-        // garbage collection. The band holds one row of tiles at native width.
-        return calibrationOverheadBytes + 2 * decode + bandBytes + demosaicScratchBytes + 256 * 1024
+        // Only file decoders assemble a row band. Live tiles read the owned raw packet.
+        return tileOverheadBytes + band.width.toLong() * band.height * format.bytesPerPixel
     }
     internal fun deepSkyMemory() = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true,
         decoderWorkingBytes = overheadBytes - calibrationBytes, retainedCalibrationBytes = calibrationBytes)
-    val workingBytes: Long get() = if (target == StackTarget.PLANETARY)
-        overheadBytes + PlanetaryStacker.estimatedPeakBytes(width, height, channels, boundedDecode = true, reusableInput = true)
-        else deepSkyMemory().peakBytes
-    fun issue(budget: Long): String? = when {
+    internal fun workingSet(planetNative: Boolean = NativePlanetaryAccumulator.available,
+                            deepSkyNative: Boolean = NativeStackAccumulator.available): StackWorkingSet {
+        if (width < 12 || height < 12 || width.toLong() * height > LinearImage.MAX_PIXELS)
+            return StackWorkingSet(Long.MAX_VALUE)
+        val phases = OfflineDeepSkyMemory.estimate(width, height, channels, true,
+            overheadBytes - calibrationBytes, calibrationBytes, deepSkyNative)
+        // Both products have one linear Float result and exact per-pixel coverage.
+        val rendering = StackWorkingSet(maxOf(phases.previewBytes, phases.exportBytes), phases.renderingTotalBytes)
+        val stack = if (target == StackTarget.PLANETARY)
+            PlanetaryStacker.stackMemory(width, height, channels, true, true, planetNative).plus(overheadBytes)
+        else StackWorkingSet(phases.stackingBytes, phases.stackingTotalBytes)
+        return stack.peak(rendering)
+    }
+
+    val workingBytes: Long get() = workingSet().heapBytes
+    fun issue(budget: Long, systemBudget: Long = Long.MAX_VALUE): String? = when {
         width < 12 || height < 12 -> "invalid_roi"
         width.toLong() * height > LinearImage.MAX_PIXELS -> "processing_size"
-        workingBytes > budget -> "offline_memory_budget"
+        !workingSet().fits(budget, systemBudget) -> "offline_memory_budget"
         else -> null
     }
     /** Keep the user's aspect and centre; reserve a worst-case interior halo so moving the
      * suggested box cannot unexpectedly exceed its budget at an image edge. */
-    fun suggested(budget: Long): PixelRoi? {
+    fun suggested(budget: Long, systemBudget: Long = Long.MAX_VALUE): PixelRoi? {
         val ratio = region.width.toDouble() / region.height
         val cx = region.left + region.width / 2.0; val cy = region.top + region.height / 2.0
         var lo = maxOf(12 * softwareBin, kotlin.math.ceil(12 * softwareBin * ratio).toInt())
@@ -87,7 +100,7 @@ data class OfflineRegionPlan(
             val top = (cy - height / 2).toInt().coerceIn(0, sourceHeight - height)
             val candidate = PixelRoi(left, top, width, height)
             val interior = candidate.copy(left = (sourceWidth - width) / 2, top = (sourceHeight - height) / 2)
-            if (copy(region = interior).issue(budget) == null) { best = candidate; lo = width + 1 } else hi = width - 1
+            if (copy(region = interior).issue(budget, systemBudget) == null) { best = candidate; lo = width + 1 } else hi = width - 1
         }
         return best
     }

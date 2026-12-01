@@ -446,7 +446,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
             )
             diagnostic?.takeIf { !it.startable && (readiness == "memory_budget" || readiness == "input_budget") }?.let {
                 Text(stringResource(R.string.stack_live_budget_detail, it.workingBytes / 1048576,
-                    it.budgetBytes / 1048576), style = MaterialTheme.typography.bodySmall,
+                    it.budgetBytes / 1048576, it.totalBytes / 1048576, it.systemBudgetBytes / 1048576), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (state.phase == LiveStackPhase.RESET_REQUIRED && state.reason != "REFERENCE_RESTART_REQUIRED")
@@ -514,7 +514,8 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
     val plan = region?.let { c.offlinePlan(it, softwareBin) }
     val fits = source?.fitsFiles?.isNotEmpty() == true
     val fitsCalibration = fits && c.calibration.enabled
-    val issue = plan?.issue(c.memoryBudgetBytes)
+    val systemBudget = c.planningSystemBudget
+    val issue = plan?.issue(c.memoryBudgetBytes, systemBudget)
     LaunchedEffect(region, source?.identity) { onRegionChange(region) }
     LaunchedEffect(drawn) { drawn?.let { roiX = it.left.toString(); roiY = it.top.toString(); roiW = it.width.toString(); roiH = it.height.toString() } }
     // The finished product belongs to analyzedConfig. Any later edit of the region, Bin or
@@ -591,18 +592,20 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
         if (plan != null) {
             if (issue == null) {
                 Text(stringResource(R.string.stack_offline_estimate, plan.width, plan.height,
-                    plan.workingBytes / 1048576.0, c.memoryBudgetBytes / 1048576.0),
+                    plan.workingBytes / 1048576.0, c.memoryBudgetBytes / 1048576.0,
+                        plan.workingSet().totalBytes / 1048576.0, systemBudget / 1048576.0),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("offline-budget"), style = MaterialTheme.typography.bodySmall)
             } else {
                 val suggestedBin = (1..4).firstOrNull {
-                    it > softwareBin && plan.copy(softwareBin = it).issue(c.memoryBudgetBytes) == null
+                    it > softwareBin && plan.copy(softwareBin = it).issue(c.memoryBudgetBytes, systemBudget) == null
                 }
-                val suggested = plan.suggested(c.memoryBudgetBytes)
+                val suggested = plan.suggested(c.memoryBudgetBytes, systemBudget)
                 ObservatoryNotice(
                     title = stringResource(R.string.stack_offline_memory_title),
                     body = stringResource(R.string.stack_offline_estimate, plan.width, plan.height,
-                        plan.workingBytes / 1048576.0, c.memoryBudgetBytes / 1048576.0),
+                        plan.workingBytes / 1048576.0, c.memoryBudgetBytes / 1048576.0,
+                        plan.workingSet().totalBytes / 1048576.0, systemBudget / 1048576.0),
                     tone = NoticeTone.ERROR,
                     modifier = Modifier.testTag("offline-budget"),
                     primaryAction = if (suggestedBin != null) {

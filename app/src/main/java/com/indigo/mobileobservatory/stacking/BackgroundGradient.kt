@@ -51,7 +51,7 @@ object BackgroundGradient {
     }
 
     /** Fits/validates only the small model. No corrected image is materialized or retained. */
-    fun estimate(image: LinearImage, parameters: BackgroundParameters, cancelled: () -> Boolean = { false }): BackgroundModel {
+    fun estimate(image: LinearSamples, parameters: BackgroundParameters, cancelled: () -> Boolean = { false }): BackgroundModel {
         require(parameters.strength.isFinite() && parameters.strength in 0.0..1.0)
         val grid = parameters.gridSize.coerceIn(6, 24)
         val manual = parameters.mode == BackgroundMode.MANUAL
@@ -77,8 +77,8 @@ object BackgroundGradient {
                     if (parameters.targetMasks.any { it.contains(nx,ny) }) continue
                     if (stars.any { (x-it.x).pow(2)+(y-it.y).pow(2)<max(4.0,it.radius*3).pow(2) }) continue
                     val p = y*image.width+x
-                    if ((0 until image.channels).any { !image.pixels[p*image.channels+it].isFinite() }) continue
-                    for (c in 0 until image.channels) values[c] += image.pixels[p*image.channels+c].toDouble()
+                    if ((0 until image.channels).any { !image.sample(p*image.channels+it).isFinite() }) continue
+                    for (c in 0 until image.channels) values[c] += image.sample(p*image.channels+c).toDouble()
                     sumX += 2*nx-1; sumY += 2*ny-1
                     if (x+1<image.width) {
                         val difference=abs(StarRegistration.luminance(image,p)-StarRegistration.luminance(image,p+1))
@@ -91,24 +91,41 @@ object BackgroundGradient {
                     DoubleArray(image.channels) { c -> StarRegistration.median(values[c]) })
             }
         }
-        if (!manual) for (gy in 0 until grid) for (gx in 0 until grid) {
+        if (!manual) for (gy in 0 until grid) {
             if (cancelled()) throw CancellationException("Background model cancelled")
-            val x0 = gx * image.width / grid; val x1 = (gx + 1) * image.width / grid
             val y0 = gy * image.height / grid; val y1 = (gy + 1) * image.height / grid
-            val channelSamples = Array(image.channels) { ArrayList<Double>() }
-            val stride = max(1, sqrt(((x1-x0).toDouble() * (y1-y0)) / 256).toInt())
-            var total = 0
-            for (y in y0 until y1 step stride) for (x in x0 until x1 step stride) {
-                total++
-                if (parameters.targetMasks.any { it.contains(x.toDouble() / image.width, y.toDouble() / image.height) }) continue
-                if (stars.any { (x - it.x).pow(2) + (y - it.y).pow(2) < max(4.0, it.radius * 3).pow(2) }) continue
-                val p = y * image.width + x
-                for (c in 0 until image.channels) channelSamples[c] += image.pixels[p * image.channels + c].toDouble()
-                if (x + 1 < image.width) differences += abs(StarRegistration.luminance(image,p) - StarRegistration.luminance(image,p+1))
+            val bounds = IntArray(grid + 1) { it * image.width / grid }
+            val strides = IntArray(grid) { gx -> max(1, sqrt((bounds[gx+1] - bounds[gx]).toDouble() * (y1-y0) / 256).toInt()) }
+            val values = Array(grid) { Array(image.channels) { StarRegistration.DoubleSamples() } }
+            val totals = IntArray(grid)
+            // At most 24 columns. Each cell keeps its original stride and positions.
+            // Reading across a row lets every column share the same normalized strip.
+            val nextRows = IntArray(grid) { y0 }
+            var y = y0
+            while (y < y1) {
+                var next = y1
+                for (gx in 0 until grid) {
+                    if (nextRows[gx] == y) {
+                        val stride = strides[gx]
+                        nextRows[gx] += stride
+                        for (x in bounds[gx] until bounds[gx+1] step stride) {
+                            totals[gx]++
+                            if (parameters.targetMasks.any { it.contains(x.toDouble() / image.width, y.toDouble() / image.height) }) continue
+                            if (stars.any { (x - it.x).pow(2) + (y - it.y).pow(2) < max(4.0, it.radius * 3).pow(2) }) continue
+                            val p = y * image.width + x
+                            for (c in 0 until image.channels) values[gx][c].add(image.sample(p * image.channels + c).toDouble())
+                            if (x + 1 < image.width) differences += abs(StarRegistration.luminance(image,p) - StarRegistration.luminance(image,p+1))
+                        }
+                    }
+                    next = minOf(next, nextRows[gx])
+                }
+                y = next
             }
-            if (channelSamples[0].size >= max(8, total / 3)) {
-                samples += Sample((x0 + x1).toDouble() / image.width - 1, (y0 + y1).toDouble() / image.height - 1,
-                    DoubleArray(image.channels) { c -> channelSamples[c].sort(); channelSamples[c][(channelSamples[c].size * .20).toInt()] })
+            for (gx in 0 until grid) {
+                if (values[gx][0].size >= max(8, totals[gx] / 3)) {
+                    samples += Sample((bounds[gx] + bounds[gx+1]).toDouble() / image.width - 1, (y0 + y1).toDouble() / image.height - 1,
+                        DoubleArray(image.channels) { c -> values[gx][c].percentile20() })
+                }
             }
         }
         fun summary(s: List<Sample>): BackgroundStatistics {
@@ -158,19 +175,19 @@ object BackgroundGradient {
                 val nx = 2.0 * (x + .5) / image.width - 1
                 for (c in 0 until image.channels) {
                     val i = (y * image.width + x) * image.channels + c
-                    val v = image.pixels[i] - parameters.strength * (evaluate(coefficients[c],nx,ny) - anchors[c])
+                    val v = image.sample(i) - parameters.strength * (evaluate(coefficients[c],nx,ny) - anchors[c])
                     if (v < -3*before.noise) belowZero++
                 }
             }
         }
-        if (belowZero > image.pixels.size / 50) return unchanged("CORRECTION_WOULD_CRUSH_SHADOWS",coeffList,anchors)
+        if (belowZero > (image.pixelCount * image.channels) / 50) return unchanged("CORRECTION_WOULD_CRUSH_SHADOWS",coeffList,anchors)
         val correctedSamples = samples.map { sample -> sample.copy(values = DoubleArray(image.channels) { c -> sample.values[c] - parameters.strength * (evaluate(coefficients[c],sample.x,sample.y)-anchors[c]) }) }
         differences.clear()
         // Preserve the previous Float rounding before computing luminance statistics.
         fun correctedLuminance(p: Int): Double {
             val nx = 2.0*(p%image.width+.5)/image.width-1
             val ny = 2.0*(p/image.width+.5)/image.height-1
-            fun value(c: Int) = (image.pixels[p*image.channels+c]-parameters.strength*
+            fun value(c: Int) = (image.sample(p*image.channels+c)-parameters.strength*
                 (evaluate(coefficients[c],nx,ny)-anchors[c])).toFloat()
             return if (image.channels == 1) value(0).toDouble()
                 else value(0)*.2126+value(1)*.7152+value(2)*.0722
@@ -188,7 +205,7 @@ object BackgroundGradient {
             method,parameters.mode,parameters.sampleRadius,parameters.samplePoints)
     }
 
-    private fun validatePoints(image: LinearImage, parameters: BackgroundParameters): String? {
+    private fun validatePoints(image: LinearSamples, parameters: BackgroundParameters): String? {
         if (!parameters.sampleRadius.isFinite() || parameters.sampleRadius !in .005.. .10 ||
             parameters.samplePoints.size>128 || parameters.samplePoints.any {
                 !it.x.isFinite() || !it.y.isFinite() || it.x !in 0.0..1.0 || it.y !in 0.0..1.0
@@ -238,20 +255,20 @@ object BackgroundGradient {
 }
 
 /** An immutable-image view applying a validated model on demand, with identical Float rounding. */
-internal class BackgroundPixels(val image: LinearImage, val model: BackgroundModel?) {
+internal class BackgroundPixels(val image: LinearSamples, val model: BackgroundModel?) {
     private val coefficients = model?.takeIf { it.applied }?.coefficients?.map { it.toDoubleArray() }
     private val anchors = model?.channelAnchors
     private val strength = model?.strength ?: 0.0
     val hasCorrection: Boolean get() = coefficients != null
     fun sample(p: Int,c: Int): Float {
-        if (coefficients == null) return image.pixels[p*image.channels+c]
+        if (coefficients == null) return image.sample(p*image.channels+c)
         val x = 2.0*(p%image.width+.5)/image.width-1
         val y = 2.0*(p/image.width+.5)/image.height-1
         return sample(p,c,x,y)
     }
     /** Reuse one pixel's coordinates across RGB without changing arithmetic or Float rounding. */
     fun sample(p: Int,c: Int,x: Double,y: Double): Float {
-        val value = image.pixels[p*image.channels+c]
+        val value = image.sample(p*image.channels+c)
         val coef = coefficients?.get(c) ?: return value
         val background = coef[0]+coef[1]*x+coef[2]*y+coef[3]*x*x+coef[4]*x*y+coef[5]*y*y
         return (value-strength*(background-anchors!![c])).toFloat()
@@ -263,7 +280,7 @@ internal class BackgroundPixels(val image: LinearImage, val model: BackgroundMod
 /** One small model per immutable image identity and recipe; no full-image output cache.
  * The weak key does not extend the lifetime of discarded live snapshots. */
 class BackgroundModelCache {
-    private var imageRef = java.lang.ref.WeakReference<LinearImage>(null)
+    private var imageRef = java.lang.ref.WeakReference<LinearSamples>(null)
     private var parameters: BackgroundParameters? = null
     private var cached: BackgroundModel? = null
     private var generation = 0L
@@ -272,7 +289,7 @@ class BackgroundModelCache {
 
     fun clear() = synchronized(this) { generation++; imageRef.clear(); parameters = null; cached = null }
 
-    fun model(image: LinearImage, requested: BackgroundParameters, cancelled: () -> Boolean = { false }): BackgroundModel {
+    fun model(image: LinearSamples, requested: BackgroundParameters, cancelled: () -> Boolean = { false }): BackgroundModel {
         if (cancelled()) throw CancellationException("Background model cancelled")
         // Freeze list contents so later edits cannot mutate the stored cache key.
         val key = requested.copy(targetMasks=requested.targetMasks.toList(),samplePoints=requested.samplePoints.toList())

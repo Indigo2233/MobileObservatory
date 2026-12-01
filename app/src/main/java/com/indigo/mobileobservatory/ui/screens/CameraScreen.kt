@@ -230,7 +230,10 @@ internal fun CaptureWorkspaceScreen(
             com.indigo.mobileobservatory.stacking.LiveStackPhase.CLOSED), applying = cameraCfaApplying,
         issue = { value -> if (cfaCalibrationState.busy) cfaCalibrationMessage
             else viewModel.cameraCfaChangeMessage(value) },
-        onApply = { value, reset -> viewModel.applyCameraCfa(value, reset) }, onDismiss = viewModel::dismissCameraCfaSettings)
+        onApply = { value, reset, gpu -> if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu) },
+        onDismiss = viewModel::dismissCameraCfaSettings, supportsVulkan = viewModel.supportsVulkanPreview,
+        vulkanEnabled = viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle().value,
+        vulkanStatus = viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle().value)
     val sensorHeight = imagingHeight
     val activeCamera = viewModel.cameraManager.activeCamera
     val roiMinW = activeCamera?.roiMinWidth ?: 8

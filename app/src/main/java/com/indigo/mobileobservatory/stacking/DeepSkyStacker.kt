@@ -64,7 +64,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         // Admission precedes accumulation. Offline rendering starts after the engine releases
         // its workspace; live decoding/accumulation and immutable previews can overlap.
         val workingBytes = if (livePreviewOverlap) estimateWorkingBytes(image.width, image.height, image.channels,
-            livePreviewMaxSide, image.storageBytes)
+            livePreviewMaxSide, image.storageBytes, nativeAccumulator = image is LinearImage && NativeStackAccumulator.available)
             else estimateOfflineWorkingBytes(image.width, image.height, image.channels, reusableOfflineInput)
         if (workingBytes > config.memoryBudgetBytes) return reject(DeepSkyRejection.MEMORY_BUDGET)
         val field = StarRegistration.detect(image, workspace = starDetectionWorkspace, cancelled = cancelled)
@@ -224,7 +224,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
                     finished.coverage, stats)
             } else {
                 DeepSkySnapshot(LinearImage(width, height, channels, mean),
-                    DensePixelWeights(FloatArray(width * height) { weights!![it].toFloat() }), stats)
+                    weights!!.take(), stats)
             }
         }
         reset()
@@ -246,14 +246,14 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
             val floatingInput = pixels * channels * 4
             val javaAccumulator = if (nativeAccumulator) 0L else pixels * (channels * 8L + 2L)
             val base = if (previewMaxSide == null) width.toLong() * height * (channels * 24L + 30L) + 8L * 1024 * 1024
-                else width.toLong() * height * (channels * 8L + 2L) +
+                else floatingInput +
                     StackPreviewGrid.workingBytes(width, height, channels, previewMaxSide) + 8L * 1024 * 1024
             return Math.addExact(base - floatingInput + inputStorageBytes, javaAccumulator)
         }
         // Decoder/master storage is supplied separately by the offline coordinator. Generic
         // sources keep old/new read headroom; only the explicit buffered contract saves it.
         fun estimateOfflineWorkingBytes(width: Int, height: Int, channels: Int, reusableInput: Boolean = false): Long =
-            OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput).peakBytes
+            OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput).stackingBytes
         const val REJECTION_LIMITATION = "Temporal sigma rejection starts after 5 valid samples per pixel. Early outliers and persistent hot pixels are not guaranteed to be removed; use dark calibration/dithering for persistent defects. Uncalibrated by default."
     }
 }

@@ -23,7 +23,8 @@
     <string name="planet_track_readout">Adjust camera ROI</string>
     <string name="planet_track_detection">Position update interval (ms)</string>
     <string name="planet_track_interval_hint">Longer intervals reduce processing. Frames between updates are still recorded.</string>
-    <string name="planet_track_record_locked">Settings unlock when recording finishes.</string>
+    <string name="planet_track_record_locked">Adjust framing settings before starting the next clip.</string>
+    <string name="planet_track_fixed">Tracking off · recording a fixed window</string>
     <string name="planet_track_done">Back to camera</string>
     <string name="planet_track_axis">Calibration · %1$s · step %2$d</string>
     <string name="planet_track_residual">Pulses %1$d · error %2$.1f → %3$.1f px</string>

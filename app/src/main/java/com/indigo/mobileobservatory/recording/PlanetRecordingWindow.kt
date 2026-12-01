@@ -21,13 +21,22 @@ internal class PlanetRecordingWindow(
 
     init { require(width >= 2 && height >= 2) }
 
+    // Owned by one recording, accessed under its enqueue lock. Between measurements
+    // hundreds of input frames can share the same immutable crop.
+    private var lastCrop: Roi? = null
+    private var lastPosition: Roi? = null
+
     /** Null means skip this frame. The writer must never fall back to the full readout. */
     fun position(crop: Roi?, inputWidth: Int, inputHeight: Int): Roi? {
-        if (crop == null || inputWidth != sourceWidth / bin || inputHeight != sourceHeight / bin ||
-            crop.width != initial.width || crop.height != initial.height ||
+        if (crop == null || inputWidth != sourceWidth / bin || inputHeight != sourceHeight / bin) return null
+        if (crop == lastCrop) return lastPosition
+        if (crop.width != initial.width || crop.height != initial.height ||
             crop.x !in 0..sourceWidth - crop.width || crop.y !in 0..sourceHeight - crop.height) return null
         // Even offsets in the actual writer input preserve the CFA phase, including after software binning.
-        return Roi((crop.x / bin) and -2, (crop.y / bin) and -2, width, height)
+        val aligned = Roi((crop.x / bin) and -2, (crop.y / bin) and -2, width, height)
+        lastCrop = crop
+        lastPosition = aligned
+        return aligned
     }
 
     companion object {
@@ -36,6 +45,10 @@ internal class PlanetRecordingWindow(
             val rowBytes = crop.width * frame.bytesPerPixel
             val stride = frame.width * frame.bytesPerPixel
             var src = crop.y * stride + crop.x * frame.bytesPerPixel
+            if (rowBytes == stride) {
+                System.arraycopy(frame.data, src, destination, 0, rowBytes * crop.height)
+                return
+            }
             var dst = 0
             repeat(crop.height) {
                 System.arraycopy(frame.data, src, destination, dst, rowBytes)

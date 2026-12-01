@@ -800,6 +800,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val showDevicePicker: StateFlow<Boolean> = _showDevicePicker.asStateFlow()
 
     private val prefs = application.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+    val supportsVulkanPreview = application.packageManager.hasSystemFeature(
+        android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00400000)
+    private val _vulkanPreviewEnabled = MutableStateFlow(supportsVulkanPreview && prefs.getBoolean("vulkan_bayer_preview", false))
+    val vulkanPreviewEnabled = _vulkanPreviewEnabled.asStateFlow()
+    val vulkanPreviewStatus = frameProcessor.vulkanBayerStatus
+
+    init { frameProcessor.vulkanBayerPreview = _vulkanPreviewEnabled.value }
+
+    fun setVulkanPreview(enabled: Boolean) {
+        val useGpu = enabled && supportsVulkanPreview
+        if (useGpu == _vulkanPreviewEnabled.value) return
+        frameProcessor.vulkanBayerPreview = useGpu
+        _vulkanPreviewEnabled.value = useGpu
+        prefs.edit().putBoolean("vulkan_bayer_preview", useGpu).apply()
+    }
 
     // PHD2 toggles the star view between raw pixels and an interpolated display
     // (src/star_profile.cpp, ProfileWindow::OnLClick). The choice is a display
@@ -1436,6 +1451,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         _virtualObservation.value?.close()
         resourceCleaner.close()
+        frameProcessor.vulkanBayerPreview = false
         super.onCleared()
     }
 
@@ -2771,8 +2787,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal fun configurePlanetTracking(mode: PlanetTrackingMode, fraction: Double, detectionIntervalMs: Int) =
         synchronized(recordingLifecycleLock) {
-            if (!_isRecording.value && !_recordingFinalizing.value)
-                planetTracking.configure(mode, fraction, detectionIntervalMs)
+            if (!_recordingFinalizing.value) {
+                if (!_isRecording.value) planetTracking.configure(mode, fraction, detectionIntervalMs)
+                else if (mode == PlanetTrackingMode.OFF && recordingAdmission?.window != null)
+                    planetTracking.stopFollowingForRecording()
+            }
         }
 
     internal fun armPlanetTracking() = synchronized(recordingLifecycleLock) {
@@ -2877,7 +2896,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val admission = recordingAdmission
                 val cadence = solarRecordingCadence
                 val arrivalMs = if (admission != null) android.os.SystemClock.elapsedRealtime() else 0L
-                val trackingFrame = planetTracking.enabled || admission?.window != null
+                val trackingEnabled = planetTracking.enabled
+                val trackingFrame = trackingEnabled || admission?.window != null
                 val arrivalUtcMs = if (trackingFrame) System.currentTimeMillis() else 0L
                 // SDKs use different clocks. Player One may queue a completed read before calling onFrame.
                 val readoutAgeMs = when {
@@ -2910,18 +2930,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
 
-                if (cam is SimulatedCamera) cam.showTrackingPlanet = planetTracking.enabled
-                if (cam is com.indigo.mobileobservatory.simulation.VirtualCamera) cam.showTrackingPlanet = planetTracking.enabled
-                val planetFrame = synchronized(planetFrameLock) {
+                if (cam is SimulatedCamera) cam.showTrackingPlanet = trackingFrame
+                if (cam is com.indigo.mobileobservatory.simulation.VirtualCamera) cam.showTrackingPlanet = trackingFrame
+                val planetFrame = if (!trackingFrame) {
+                    if (!previewEpoch.isCurrent(runEpoch)) { cam.recycleBuffer(input.data); return }
+                    PlanetCaptureFrame.UNTRACKED
+                } else synchronized(planetFrameLock) {
                     if (!previewEpoch.isCurrent(runEpoch)) { cam.recycleBuffer(input.data); return }
                     planetTracking.onFrame(interpretedFrame, traits, admission?.window != null &&
-                        admission === recordingAdmission && _isRecording.value, cam.currentExposureUs.toLong(),
+                        admission === recordingAdmission && _isRecording.value, if (trackingEnabled) cam.currentExposureUs.toLong() else 0L,
                         readoutAgeMs, planetOutputBin())
                 }
 
                 // Science receives private raw bytes before display/capture binning and before
                 // PreviewPipeline takes ownership. Recording keeps its separate bounded copy.
-                stackFrameGeometry = Triple(interpretedFrame.width, interpretedFrame.height, interpretedFrame.pixelFormat)
+                val geometry = stackFrameGeometry
+                if (geometry == null || geometry.first != interpretedFrame.width || geometry.second != interpretedFrame.height ||
+                    geometry.third != interpretedFrame.pixelFormat) {
+                    stackFrameGeometry = Triple(interpretedFrame.width, interpretedFrame.height, interpretedFrame.pixelFormat)
+                }
                 if (_liveStackPixelFormat.value != interpretedFrame.pixelFormat) _liveStackPixelFormat.value = interpretedFrame.pixelFormat
                 val scienceKey = currentStackKey(interpretedFrame)
                 _scienceCaptureReady.value = scienceKey != null
@@ -3008,8 +3035,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (pendingCaptureChanges.get() != 0 || filterWheelMoving.value || autoExposureController.mode != AutoExposureMode.OFF) return null
         val key = if (frame == null) scienceProvenance.latest(cam.scienceCaptureGeneration)
             else scienceProvenance.frame(frame, cam.scienceCaptureGeneration)
-        return key?.takeIf { it.filter == scienceFilter() }
-            ?.copy(demosaicAlgorithm = stacking.demosaicAlgorithm.value, target = stacking.liveTarget.value)
+        if (key == null || key.filter != scienceFilter()) return null
+        val algorithm = stacking.demosaicAlgorithm.value
+        val target = stacking.liveTarget.value
+        return if (key.demosaicAlgorithm == algorithm && key.target == target) key
+        else key.copy(demosaicAlgorithm = algorithm, target = target)
     }
 
     private fun cameraCfaTraits(cam: Camera, selection: SerCfaInterpretation): PixelTraits? =
@@ -3177,7 +3207,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val info = cameraManager.activeCamera?.cameraInfo ?: return null
         val key = liveStackPlanningKey() ?: return null
         return LiveStackAdmission.recommendHardwareBin(key, info.sensorWidth, info.sensorHeight,
-            cam.supportedHardwareBins, stacking.liveMemoryBudgetBytes)
+            cam.supportedHardwareBins, stacking.liveMemoryBudgetBytes, stacking.planningSystemBudget)
     }
 
     fun recommendedLiveStackRoi(): Roi? {
@@ -3224,7 +3254,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         return StackRoiContext(key, _imagingWidth.value, _imagingHeight.value, stacking.liveMemoryBudgetBytes,
             stacking.calibration.memoryBytes, calibration.selectedIds.isNotEmpty(), cam.roiMinWidth, cam.roiMinHeight,
-            cam.roiWidthStep, cam.roiHeightStep, blocked)
+            cam.roiWidthStep, cam.roiHeightStep, blocked, stacking.planningSystemBudget)
     }
 
     /** Returns whether the request was accepted. Final SDK/restart outcome is published to
@@ -3568,6 +3598,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onFinished = { outcome -> synchronized(recordingLifecycleLock) {
                 if (recordingWriteSession === session) {
+                    FileLogger.i(TAG, "Recording summary written=${_recordingFrameCount.value} " +
+                        "durationMs=${_recordingDurationMs.value} dropped=${recordDroppedFrames.get()} " +
+                        "bytes=${_recordingBytes.value} debug=${com.indigo.mobileobservatory.BuildConfig.DEBUG}")
                     val stoppedByUser = recordingSaveToGallery && !limitReached
                     val layoutChanged = recordingAdmission?.layoutChanged == true
                     finishRecordingResources(outcome)

@@ -6,6 +6,7 @@ import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.pow
@@ -28,7 +29,7 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
     private var captureThread: Thread? = null
     private val bufferPool = ConcurrentLinkedQueue<ByteArray>()
     private var frameCallback: FrameCallback? = null
-    private val hasNewFrame = AtomicBoolean(false)
+    private val frameSignal = ToupcamFrameSignal()
 
     private val _isOpen = MutableStateFlow(false)
     override val isOpen: StateFlow<Boolean> = _isOpen.asStateFlow()
@@ -370,10 +371,11 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
             else { currentExposureUs = exposure; currentGain = gain; true }
         }.getOrDefault(false)
         val flushed = runCatching { ToupcamJni.putOption(ToupcamJni.OPTION_FLUSH, 3) }.getOrDefault(false)
-        hasNewFrame.set(false)
+        frameSignal.start()
         frameCallback = callback
 
         if (!ToupcamJni.startPull(this)) {
+            frameSignal.stop()
             Log.e(TAG, "startPull failed")
             return
         }
@@ -397,6 +399,7 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
             captureGeneration.stop()
             if (!_isCapturing.value && captureThread?.isAlive != true && !captureStopFailed) return
             running.set(false)
+            frameSignal.stop()
             _isCapturing.value = false
             frameCallback = null
             captureStopFailed = !runCatching { ToupcamJni.stop() }.getOrDefault(false)
@@ -405,7 +408,6 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
         if (thread !== Thread.currentThread()) thread?.join(2000)
         synchronized(this) {
             if (captureThread === thread && thread?.isAlive != true) captureThread = null
-            hasNewFrame.set(false)
         }
         Log.i(TAG, "Capture stopped")
     }
@@ -716,10 +718,11 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
 
     override fun onNativeEvent(event: Int) {
         when (event) {
-            ToupcamJni.EVENT_IMAGE -> hasNewFrame.set(true)
+            ToupcamJni.EVENT_IMAGE -> frameSignal.imageReady()
             ToupcamJni.EVENT_DISCONNECTED -> {
                 Log.w(TAG, "Camera disconnected event")
                 running.set(false)
+                frameSignal.stop()
             }
             ToupcamJni.EVENT_ERROR -> Log.e(TAG, "Camera error event")
         }
@@ -731,23 +734,18 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
         var lastLoggedH = 0
         val pulledDimensions = IntArray(4)
         val expectedFinalSize = ToupcamJni.getFinalSize()
-        var partialPullScratch: ByteArray? = null
-        var lastFrameTimeNs = System.nanoTime()
+        var partialPullScratch: ByteBuffer? = null
+        var baseSize = ToupcamJni.getSize()
         val stallTimeoutNs = 2_000_000_000L
+        var cadenceStartNs = System.nanoTime()
+        var cadenceStartFrame = 0L
 
         while (running.get() && captureGeneration.isActive(generation)) {
-            val hasFrame = hasNewFrame.getAndSet(false)
-            if (!hasFrame) {
-                val elapsed = System.nanoTime() - lastFrameTimeNs
-                if (elapsed > stallTimeoutNs) {
-                    Log.w(TAG, "No frame for ${elapsed / 1_000_000}ms, polling SDK")
-                    lastFrameTimeNs = System.nanoTime()
-                } else {
-                    Thread.yield()
-                    continue
-                }
-            }
             try {
+                if (!frameSignal.awaitImage(stallTimeoutNs)) {
+                    if (!running.get() || !captureGeneration.isActive(generation)) break
+                    Log.w(TAG, "No image event for 2s, polling SDK")
+                }
                 val fmt = currentPixelFormat
                 val bpp = fmt.bytesPerPixel
                 val bits = when (fmt) {
@@ -755,42 +753,55 @@ class ToupcamCamera : Camera, CameraOffsetCapable, NativeEventCallback, CoolingC
                     PixelFormat.RGB24 -> 24
                     else -> if (fmt.is8bit) 8 else 16
                 }
-                val size = ToupcamJni.getSize()
-                val sdkW = size[0]; val sdkH = size[1]
-                if (sdkW <= 0 || sdkH <= 0) continue
+                val sdkW = baseSize[0]; val sdkH = baseSize[1]
+                if (sdkW <= 0 || sdkH <= 0) { baseSize = ToupcamJni.getSize(); continue }
                 val basePixels = sdkW.toLong() * sdkH
                 if (basePixels > Int.MAX_VALUE / bpp) continue
                 // SDK original resolution bounds a safe pull buffer even for old queued frames.
                 val pullBytes = (basePixels * bpp).toInt()
                 val finalPixels = expectedFinalSize[0].toLong() * expectedFinalSize[1]
                 val usePrivateScratch = finalPixels in 1 until basePixels
-                val pull = if (usePrivateScratch) {
-                    partialPullScratch?.takeIf { it.size == pullBytes }
-                        ?: ByteArray(pullBytes).also { partialPullScratch = it }
-                } else getBuffer(pullBytes)
-                val hr = ToupcamJni.pullImageRawWithSize(pull, bits, pulledDimensions)
-                if (!captureGeneration.isActive(generation)) { if (!usePrivateScratch) recycleBuffer(pull); break }
-                if (hr != 0) { if (!usePrivateScratch) recycleBuffer(pull); continue }
+                val scratch = if (usePrivateScratch) {
+                    partialPullScratch?.takeIf { it.capacity() == pullBytes }
+                        ?: ByteBuffer.allocateDirect(pullBytes).also { partialPullScratch = it }
+                } else null
+                val pull = if (scratch == null) getBuffer(pullBytes) else null
+                val hr = ToupcamJni.pullImageRawWithSize(pull, scratch, bits, pulledDimensions)
+                if (!captureGeneration.isActive(generation)) { if (pull != null) recycleBuffer(pull); break }
+                if (hr != 0) { if (pull != null) recycleBuffer(pull); continue }
                 val layout = ToupcamFrameLayout.validate(sdkW, sdkH, pulledDimensions[0], pulledDimensions[1],
-                    pulledDimensions[2], pulledDimensions[3], bpp, pull.size.toLong())
-                if (layout == null) { if (!usePrivateScratch) recycleBuffer(pull); continue }
+                    pulledDimensions[2], pulledDimensions[3], bpp, pullBytes.toLong())
+                if (layout == null) { if (pull != null) recycleBuffer(pull); continue }
                 // The private SDK scratch is never handed to preview/recording. Cropped/binned
                 // consumers own a compact pooled copy, without stale tail pixels or mixed pools.
-                val delivered = if (usePrivateScratch || layout.payloadBytes != pull.size) {
-                    getBuffer(layout.payloadBytes).also {
-                        layout.copyPayloadInto(pull, it)
-                        if (!usePrivateScratch) recycleBuffer(pull)
-                    }
-                } else pull
+                val delivered = when {
+                    scratch != null -> getBuffer(layout.payloadBytes).also { layout.copyPayloadInto(scratch, it) }
+                    pull == null -> error("Missing SDK pull buffer")
+                    layout.payloadBytes == pull.size -> pull
+                    else -> getBuffer(layout.payloadBytes).also { layout.copyPayloadInto(pull, it); recycleBuffer(pull) }
+                }
                 if (layout.width != lastLoggedW || layout.height != lastLoggedH) {
                     Log.i(TAG, "Capture final frame: ${layout.width}x${layout.height} (base=${sdkW}x${sdkH}) bpp=$bpp fmt=${fmt.name}")
                     lastLoggedW = layout.width; lastLoggedH = layout.height
                 }
-                lastFrameTimeNs = System.nanoTime()
                 frameSeq++
                 val frame = FrameData(delivered, layout.width, layout.height, fmt, frameSeq,
                     System.currentTimeMillis(), generation)
                 if (captureGeneration.isActive(generation)) callback.onFrame(frame) else recycleBuffer(delivered)
+                // Sample the SDK only occasionally, outside delivery of individual frames.
+                if (frameSeq % 64 == 0L && running.get()) {
+                    val now = System.nanoTime()
+                    val elapsed = now - cadenceStartNs
+                    if (elapsed >= 10_000_000_000L) {
+                        val deliveredFps = (frameSeq - cadenceStartFrame) * 1e9 / elapsed
+                        val message = "Cadence sdkFps=${ToupcamJni.nRecentFrameRate()} deliveredFps=$deliveredFps " +
+                            "size=${layout.width}x${layout.height} format=$fmt exposureUs=$currentExposureUs " +
+                            "debug=${com.indigo.mobileobservatory.BuildConfig.DEBUG}"
+                        kotlinx.coroutines.Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) { FileLogger.i(TAG, message) }
+                        cadenceStartFrame = frameSeq
+                        cadenceStartNs = now
+                    }
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Capture error: ${e.message}")
                 if (!running.get()) break

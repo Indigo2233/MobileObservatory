@@ -71,6 +71,11 @@ class PixelCoverage private constructor(
                 minimum = minOf(minimum, value)
                 maximum = maxOf(maximum, value)
             }
+            if (runs * 6L >= values.size * 2L)
+                return PixelCoverage(values, null, null, values.size, minimum, maximum)
+            // A noisy border can have a different count at every pixel.
+            if (runs * 6L >= values.size * 2L)
+                return PixelCoverage(values, null, null, values.size, minimum, maximum)
             val starts = IntArray(runs)
             val counts = ShortArray(runs)
             var run = 0
@@ -79,11 +84,7 @@ class PixelCoverage private constructor(
                 if (i > 0 && values[i] != values[i - 1]) starts[++run] = i
                 counts[run] = values[i]
             }
-            // A dense UInt16 plane is smaller than runs when the counts change often. This
-            // bound keeps finalization at no more than 2 bytes per pixel.
-            return if (runs * 6L >= values.size * 2L)
-                PixelCoverage(values, null, null, values.size, minimum, maximum)
-            else PixelCoverage(null, starts, counts, values.size, minimum, maximum)
+            return PixelCoverage(null, starts, counts, values.size, minimum, maximum)
         }
 
         fun fromInts(values: IntArray): PixelCoverage {

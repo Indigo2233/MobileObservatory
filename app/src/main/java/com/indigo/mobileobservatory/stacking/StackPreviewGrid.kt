@@ -9,12 +9,18 @@ internal data class StackPreviewGrid(val sourceWidth: Int, val sourceHeight: Int
     fun sourcePixel(pixel: Int) = (pixel / width * step) * sourceWidth + pixel % width * step
 
     companion object {
+        // Bitmap pixel storage uses native memory on every supported Android version.
+        fun bitmapBytes(width: Int, height: Int, maxSide: Int): Long {
+            val grid = StackPreviewGrid(width, height, maxSide)
+            return grid.width.toLong() * grid.height * 8 // previous and next ARGB_8888
+        }
+
         fun workingBytes(width: Int, height: Int, channels: Int, maxSide: Int): Long {
             val grid = StackPreviewGrid(width, height, maxSide)
             val pixels = grid.width.toLong() * grid.height
             // Renderer input, latest snapshot and replacement; four filter planes,
-            // old/new ARGB previews and one conversion row.
-            return pixels * (3L * (channels * 4L + 4) + 16 + 8) +
+            // and one conversion row. The two Bitmap pixel stores are charged separately.
+            return pixels * (3L * (channels * 4L + 4) + 16) +
                 grid.width * (channels * 4L + 4)
         }
     }

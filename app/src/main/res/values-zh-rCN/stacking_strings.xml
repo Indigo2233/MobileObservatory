@@ -63,7 +63,7 @@
     <string name="stack_reset_recipe">重置当前处理状态</string>
     <string name="stack_bg_warning">背景模型不可靠，已保留原始背景：%1$s</string>
     <string name="stack_precision">当前使用未校准的线性数据。显示调节不改变原始结果。持续热像素需要暗场或抖动处理；在线异常剔除在每像素至少 5 个有效样本后开始。</string>
-    <string name="stack_limits">可用尺寸取决于通道、算法、Bin 和校准场；算法预算上限：%1$d MiB。在“叠加范围”中可查看当前可用预算和建议最大 ROI。</string>
+    <string name="stack_limits">应用堆上限为 %1$d MiB。在“叠加范围”中可查看当前预算和建议的最大范围。</string>
     <string name="stack_foreground">应用内切换页面会保留任务。进入后台会暂停实时叠加、取消离线计算；屏幕旋转保留会话。</string>
     <string name="stack_live_stats">接收 %1$d · 叠加 %2$d · 拒收 %3$d · 队列丢帧 %4$d\n有效曝光 %5$.2f 秒 · 星点 %6$d · RMS %7$.3f 像素 · 旋转 %8$.2f°</string>
     <string name="stack_perf">单帧 %1$.1f 毫秒 · Java 峰值 %2$d MiB · native 峰值 %3$d MiB</string>
@@ -99,11 +99,11 @@
     <string name="stack_phase_reset_required">需要重置会话</string>
     <string name="stack_phase_closed">会话已关闭</string>
     <string name="stack_reason_memory">叠加所需内存超限。请用相机像素合并或采集裁切降低分辨率后重试。</string>
-    <string name="stack_reason_processing_size">采集分辨率超出叠加上限。像素合并可保留视野，也可回拍摄设置裁切。</string>
+    <string name="stack_reason_processing_size">处理尺寸超出限制。调高软件或相机 Bin 可以保留视野，也可缩小拍摄范围。</string>
     <string name="stack_reason_invalid_dimensions">图像尺寸无效，请检查源文件或相机裁切设置。</string>
     <string name="stack_use_hardware_bin">使用全幅 %1$d× 像素合并</string>
     <string name="stack_use_roi">使用 %1$d×%2$d 可启动裁切</string>
-    <string name="stack_live_budget_detail">实时叠加预计需要 %1$d MiB，当前可分配 %2$d MiB。</string>
+    <string name="stack_live_budget_detail">应用堆 %1$d / %2$d MiB · 总内存 %3$d / %4$d MiB</string>
     <string name="stack_reason_settings">采集参数已变化；请保存结果并重置会话。</string>
     <string name="stack_reason_disconnect">相机已断开，结果已保留。重新连接后请开始新会话。</string>
     <string name="stack_reason_stars">星点不足，无法可靠配准</string>

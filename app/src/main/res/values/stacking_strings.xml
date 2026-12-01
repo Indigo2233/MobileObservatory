@@ -63,7 +63,7 @@
     <string name="stack_reset_recipe">Reset this processing state</string>
     <string name="stack_bg_warning">The background model was rejected. The original background is retained: %1$s</string>
     <string name="stack_precision">Uncalibrated linear data. Display controls do not change the original. Persistent hot pixels need dark calibration/dithering; temporal rejection warms up over 5 valid samples per pixel.</string>
-    <string name="stack_limits">Dimensions depend on channels, algorithm, Bin and calibration. Science budget ceiling: %1$d MiB. Open Stacking range to see the current available budget and suggested maximum ROI.</string>
+    <string name="stack_limits">App heap ceiling: %1$d MiB. Stacking range shows current limits and the largest suggested ROI.</string>
     <string name="stack_foreground">Processing stays active while navigating inside the app. Backgrounding pauses live stacking and cancels offline work. Rotation retains the session.</string>
     <string name="stack_live_stats">Received %1$d · stacked %2$d · rejected %3$d · queue drops %4$d\nExposure %5$.2f s · stars %6$d · RMS %7$.3f px · rotation %8$.2f°</string>
     <string name="stack_perf">Frame %1$.1f ms · Java peak %2$d MiB · native peak %3$d MiB</string>
@@ -99,11 +99,11 @@
     <string name="stack_phase_reset_required">Reset required</string>
     <string name="stack_phase_closed">Session closed</string>
     <string name="stack_reason_memory">Not enough processing memory. Reduce the capture resolution using camera binning or a capture ROI, then retry.</string>
-    <string name="stack_reason_processing_size">Capture resolution exceeds the stacking limit. Camera binning preserves the field of view; a capture ROI uses a smaller area.</string>
+    <string name="stack_reason_processing_size">The processing size exceeds the limit. Increase software or camera Bin to keep the field, or choose a smaller ROI.</string>
     <string name="stack_reason_invalid_dimensions">Invalid image dimensions. Check the source file or camera ROI.</string>
     <string name="stack_use_hardware_bin">Use full-frame %1$d× camera binning</string>
     <string name="stack_use_roi">Use %1$d×%2$d capture ROI</string>
-    <string name="stack_live_budget_detail">Live stacking needs about %1$d MiB; %2$d MiB is available.</string>
+    <string name="stack_live_budget_detail">App heap %1$d / %2$d MiB · total %3$d / %4$d MiB</string>
     <string name="stack_reason_settings">Capture settings changed; save the result and reset the session.</string>
     <string name="stack_reason_disconnect">Camera disconnected; result retained. Reconnect and start a new session.</string>
     <string name="stack_reason_stars">Too few stars for reliable alignment</string>

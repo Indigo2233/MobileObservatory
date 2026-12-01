@@ -139,6 +139,29 @@ class StackingCoordinator(
         private set
     val heapLimitBytes: Long = Runtime.getRuntime().maxMemory()
     val memoryBudgetBytes: Long = StackMemoryBudget.forHeap(heapLimitBytes)
+    private val activityManager = app.getSystemService(android.app.ActivityManager::class.java)
+    private var physicalSampleAt = -1L
+    private var physicalBudget = 0L
+    private var admittedLiveSystemBudget = 0L
+
+    // ROI sliders and readiness share one short-lived physical reading. Start/stack recheck.
+    @Synchronized private fun systemBudget(retainedHeap: Long, refresh: Boolean = false): Long {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (refresh || physicalSampleAt < 0 || now - physicalSampleAt >= 1500L) {
+            val info = android.app.ActivityManager.MemoryInfo()
+            activityManager?.getMemoryInfo(info)
+            physicalBudget = if (info.totalMem > 0L || info.availMem > 0L)
+                StackMemoryBudget.forSystem(info.availMem, info.threshold, info.lowMemory)
+            else memoryBudgetBytes
+            physicalSampleAt = now
+        }
+        // The OS already observes resident masters. Plans include their managed storage.
+        return if (physicalBudget > 0) physicalBudget + retainedHeap else 0L
+    }
+
+    val planningSystemBudget: Long get() = if (live.state.value.phase == LiveStackPhase.EMPTY)
+        systemBudget(calibration.memoryBytes) else admittedLiveSystemBudget
+
     private val heapAdmission = StackHeapAdmission(heapLimitBytes, heapUsageBytes) {
         val before = heapUsageBytes()
         System.gc()
@@ -171,7 +194,7 @@ class StackingCoordinator(
                 if (activeMode == StackMode.LIVE) _preview.value = null
             } else if (snapshot.state.generation == liveGeneration()) {
                 val imageChanged = liveProduct?.image !== snapshot.image
-                liveProduct = StackProduct(snapshot.image, snapshot.weights, liveMetadata(snapshot))
+                liveProduct = StackProduct(snapshot.image, snapshot.weights, liveMetadata(snapshot.state, snapshot.details))
                 if (imageChanged && activeMode == StackMode.LIVE) scheduleRender(StackMode.LIVE, replaceRunning = false)
             }
         } },
@@ -325,16 +348,19 @@ class StackingCoordinator(
         val calibrated = calibration.enabled
         LiveStackAdmission.issue(key, memoryBudgetBytes, calibrationBytes, calibrated)?.let { return it }
         val working = LiveStackAdmission.workingBytes(key, calibrationBytes, calibrated)
-        return LiveStackAdmission.issue(key, liveInputBudget(calibrationBytes, working), calibrationBytes, calibrated)
+        return LiveStackAdmission.issue(key, liveInputBudget(calibrationBytes, working), calibrationBytes, calibrated, planningSystemBudget)
     }
 
     fun liveInputBudgetSnapshot(key: StackSessionKey): LiveInputDiagnostic {
         val calibrationBytes = calibration.memoryBytes
         val calibrated = calibration.enabled
-        val working = LiveStackAdmission.workingBytes(key, calibrationBytes, calibrated)
+        val peak = LiveStackMemory.workingSet(key, calibrationBytes, calibrated)
+        val working = peak.heapBytes
         val budget = liveInputBudget(calibrationBytes, working)
+        val system = planningSystemBudget
         return LiveInputDiagnostic(
-            issue = LiveStackAdmission.issue(key, budget, calibrationBytes, calibrated).orEmpty(),
+            issue = LiveStackAdmission.issue(key, budget, calibrationBytes, calibrated, system).orEmpty(),
+            totalBytes = peak.totalBytes, systemBudgetBytes = system,
             input = key,
             budgetBytes = budget,
             workingBytes = working,
@@ -371,7 +397,8 @@ class StackingCoordinator(
             report(error.message ?: "calibration_failed"); return
         }
         val available = liveInputBudget(selectedCalibration.heapBytes)
-        LiveStackAdmission.issue(key, available, selectedCalibration.heapBytes, selectedCalibration.enabled)?.let {
+        val physical = systemBudget(selectedCalibration.heapBytes, refresh = true)
+        LiveStackAdmission.issue(key, available, selectedCalibration.heapBytes, selectedCalibration.enabled, physical)?.let {
             FileLogger.i("Stacking", "Live heap admission available=$available ceiling=$memoryBudgetBytes")
             report(it)
             return
@@ -387,6 +414,7 @@ class StackingCoordinator(
         activateModeLocked(StackMode.LIVE)
         liveCalibration = selectedCalibration
         liveCalibrationWarnings = selectedCalibration.unknownWarnings(geometry, capture)
+        admittedLiveSystemBudget = physical
         liveDecoderBytes = decoderBytes
         live.start(key)
         _task.value = _task.value.copy(message = "", exportedFiles = emptyList())
@@ -714,9 +742,10 @@ class StackingCoordinator(
             val result = engine.stack(source, quality, selection, control())
             ensureActive()
             check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) == source.info.identity) { "source_changed" }
-            val stats = result.stats.copy(estimatedPeakBytes = result.stats.estimatedPeakBytes + source.processingOverheadBytes)
+            val stats = result.stats.copy(estimatedPeakBytes = source.plan.workingBytes)
             val meta = linkedMapOf(
                 "kind" to "planetary", "workflow" to "offline", "target" to "planetary",
+                "estimatedTotalBytes" to source.plan.workingSet().totalBytes.toString(),
                 "source" to file.name, "sourceIdentity" to source.info.identity,
                 "decodingIdentity" to source.info.decodingIdentity,
                 "cfaInterpretation" to source.interpretation.name,
@@ -806,6 +835,7 @@ class StackingCoordinator(
                 "qualitySelection" to "all_frames_passing_star_field_and_registration_checks",
                 "memoryEstimate" to JSONObject().apply {
                     put("stackingBytes", memory.stackingBytes); put("accumulatorBytes", memory.accumulatorBytes)
+                    put("totalPeakBytes", source.plan.workingSet().totalBytes)
                     put("previewBytes", memory.previewBytes)
                     put("exportBytes", memory.exportBytes); put("peakBytes", memory.peakBytes)
                     put("inputOwnership", "reused_caller_buffer")
@@ -875,12 +905,12 @@ class StackingCoordinator(
             StackResultMetadata.parameters(if (preset == parameters.preset) parameters else
                 recipes[Triple(mode, target(mode), preset)] ?: StackProcessingParameters.preset(preset)) }
         runTask(StackTaskPhase.EXPORTING) {
-            fun save(snapshot: StackProduct) {
+            fun save(image: LinearSamples, weights: PixelWeights, productMetadata: Map<String, String>) {
                 // The live worker holds accumulation for the full export. The scientific image
                 // retains native dimensions even though the displayed product is a small preview.
                 // Reserve EXPORTING immediately, including automatic display adaptation. Navigation
                 // can no longer cancel a Save request by cancelling its former preview renderer.
-                val effective = if (adapt) StackAutoStretch.estimate(snapshot.image, parameters, snapshot.weights, backgroundModelCache) { !isActive }
+                val effective = if (adapt) StackAutoStretch.estimate(image, parameters, weights, backgroundModelCache) { !isActive }
                     ?: parameters else parameters
                 ensureActive()
                 synchronized(stateLock) {
@@ -898,29 +928,29 @@ class StackingCoordinator(
                         }
                     }
                 }
-                val processed = StackPostProcessor.prepare(snapshot.image, effective, backgroundModelCache) { !isActive }
+                val processed = StackPostProcessor.prepareExport(image, effective, backgroundModelCache) { !isActive }
                 val root = app.getExternalFilesDir("captures") ?: error("storage_unavailable")
                 val fitsDir = File(root, "FITS").also { check(it.isDirectory || it.mkdirs()) }
                 val pngDir = File(root, "JPG").also { check(it.isDirectory || it.mkdirs()) }
-                val expectedBytes = snapshot.image.pixels.size.toLong() * 6L + 16L * 1024 * 1024
+                val expectedBytes = image.pixelCount.toLong() * image.channels * 6L + 16L * 1024 * 1024
                 check(root.usableSpace >= expectedBytes) { "storage_full" }
-                val stem = "stack-${snapshot.metadata["workflow"] ?: mode.name.lowercase()}-${snapshot.metadata["target"] ?: "planetary"}-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}-${effective.preset.name.lowercase()}"
+                val stem = "stack-${productMetadata["workflow"] ?: mode.name.lowercase()}-${productMetadata["target"] ?: "planetary"}-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}-${effective.preset.name.lowercase()}"
                 val fits = File(fitsDir, "$stem-linear.fits")
                 val png = File(pngDir, "$stem.png")
                 val recipe = File(pngDir, "$stem.json")
-                val metadata = snapshot.metadata + mapOf(
+                val metadata = productMetadata + mapOf(
                     "schema" to "indigo-stack-1", "linearFits" to fits.name, "processedPng" to png.name, "processedPngBits" to "16",
                     "processing" to StackResultMetadata.processing(processed).toString(),
                     "comparisonRecipes" to JSONObject(allRecipes + (effective.preset.name to StackResultMetadata.parameters(effective))).toString(),
-                    "width" to snapshot.image.width.toString(), "height" to snapshot.image.height.toString(),
-                    "channels" to snapshot.image.channels.toString(), "pixelScale" to "normalized_linear_0_to_1",
-                    "weightMin" to snapshot.weights.minimum.toString(),
-                    "weightMax" to snapshot.weights.maximum.toString(),
-                    "weightEncoding" to snapshot.weights.encoding
+                    "width" to image.width.toString(), "height" to image.height.toString(),
+                    "channels" to image.channels.toString(), "pixelScale" to "normalized_linear_0_to_1",
+                    "weightMin" to weights.minimum.toString(),
+                    "weightMax" to weights.maximum.toString(),
+                    "weightEncoding" to weights.encoding
                 )
                 // Publish the linear source last, after the display image and recipe are complete.
                 StackExportTransaction(listOf(recipe, png, fits)).use { output ->
-                    StackFitsWriter.write(output.temporary(fits), snapshot.image, metadata) { ensureActive() }
+                    StackFitsWriter.write(output.temporary(fits), image, metadata) { ensureActive() }
                     _task.update { it.copy(completed = 1, total = 3) }
                     StackPngExport.write(output.temporary(png), processed) { ensureActive() }
                     _task.update { it.copy(completed = 2, total = 3) }
@@ -933,8 +963,8 @@ class StackingCoordinator(
                 }
             }
             if (mode == StackMode.LIVE) live.withExportSnapshot(capturedLiveGeneration) {
-                save(StackProduct(it.image, it.weights, liveMetadata(it)))
-            } else save(displayed)
+                save(it.image, it.weights, liveMetadata(it.state, it.details))
+            } else save(displayed.image, displayed.weights, displayed.metadata)
         }
     }
 
@@ -1122,8 +1152,9 @@ class StackingCoordinator(
             "bin=${source.plan.softwareBin} output=${source.width}x${source.height} estimate=${source.plan.workingBytes} " +
             "budget=$memoryBudgetBytes heapLimit=$heapLimitBytes target=${source.plan.target}")
         val available = availableBudget(source.calibration.heapBytes, source.plan.workingBytes)
-        FileLogger.i("Stacking", "Offline heap admission available=$available ceiling=$memoryBudgetBytes")
-        source.plan.issue(available)?.let { error(it) }
+        val system = systemBudget(source.calibration.heapBytes, refresh = true)
+        FileLogger.i("Stacking", "Offline admission heap=$available system=$system estimate=${source.plan.workingSet()}")
+        source.plan.issue(available, system)?.let { error(it) }
     }
 
     fun offlinePlan(region: PixelRoi? = null, softwareBin: Int = 1): OfflineRegionPlan? {
@@ -1241,9 +1272,8 @@ class StackingCoordinator(
         override fun close() { try { reader.close() } finally { decodeWorkspace.release() } }
     }
 
-    private fun liveMetadata(snapshot: LiveStackSnapshot): Map<String, String> {
-        val s = snapshot.state
-        return snapshot.details.mapValues { (_, value) -> when (value) {
+    private fun liveMetadata(s: LiveStackState, details: Map<String, Any>): Map<String, String> {
+        return details.mapValues { (_, value) -> when (value) {
             is Map<*, *> -> JSONObject(value).toString()
             is Collection<*> -> JSONArray(value).toString()
             else -> value.toString()
@@ -1255,6 +1285,7 @@ class StackingCoordinator(
             "demosaicScratchBytes" to (s.key?.let { LiveFrameDecoder.plan(it).demosaicScratchBytes } ?: 0).toString(),
             "decoderWorkingBytes" to liveDecoderBytes.toString(),
             "decodedInputBytes" to (s.key?.let(LiveFrameDecoder::outputStorageBytes) ?: 0).toString(),
+            "estimatedTotalBytes" to (s.key?.let { LiveStackMemory.workingSet(it, liveCalibration.heapBytes, liveCalibration.enabled).totalBytes } ?: 0).toString(),
             "estimatedWorkingBytes" to (s.key?.let {
                 LiveStackAdmission.workingBytes(it, liveCalibration.heapBytes, liveCalibration.enabled)
             } ?: 0).toString(),

@@ -97,12 +97,14 @@ object ToupcamJni {
     fun pullImageRaw(buf: ByteArray, bits: Int): Int = nPullImageRaw(buf, bits)
 
     fun getSize(): IntArray = nGetSize()
+    external fun nRecentFrameRate(): Double
     fun getFinalSize(): IntArray = nGetFinalSize()
     fun hardwareBinningValues(): Array<String> = nHardwareBinningValues()
     fun hardwareBinningMethods(): Array<String> = nHardwareBinningMethods()
     fun getHardwareBinning(): Array<String>? = nGetHardwareBinning()
     fun putHardwareBinning(value: String, method: String): Boolean = nPutHardwareBinning(value, method)
-    fun pullImageRawWithSize(buf: ByteArray, bits: Int, dimensions: IntArray): Int = nPullImageRawWithSize(buf, bits, dimensions)
+    fun pullImageRawWithSize(buf: ByteArray?, roiScratch: java.nio.ByteBuffer?, bits: Int, dimensions: IntArray): Int =
+        nPullImageRawWithSize(buf, roiScratch, bits, dimensions)
     fun putSize(w: Int, h: Int): Boolean = nPutSize(w, h)
 
     fun getExpoTime(): Int = nGetExpoTime()
@@ -159,7 +161,7 @@ object ToupcamJni {
     private external fun nHardwareBinningMethods(): Array<String>
     private external fun nGetHardwareBinning(): Array<String>?
     private external fun nPutHardwareBinning(value: String, method: String): Boolean
-    private external fun nPullImageRawWithSize(buf: ByteArray, bits: Int, dimensions: IntArray): Int
+    private external fun nPullImageRawWithSize(buf: ByteArray?, roiScratch: java.nio.ByteBuffer?, bits: Int, dimensions: IntArray): Int
     private external fun nPutSize(w: Int, h: Int): Boolean
     private external fun nGetExpoTime(): Int
     private external fun nPutExpoTime(us: Int): Boolean

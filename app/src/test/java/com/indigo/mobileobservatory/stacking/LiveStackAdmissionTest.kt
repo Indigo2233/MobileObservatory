@@ -21,8 +21,9 @@ class LiveStackAdmissionTest {
 
     @Test fun fullSensorAdmissionKeepsNativeByteLimitsWhileScientificBinningReducesWorkingMemory() {
         val input = key()
-        assertEquals("memory_budget", LiveStackAdmission.issue(input, 256L shl 20))
-        assertNull(LiveStackAdmission.issue(input.copy(softwareBin = 4), 256L shl 20))
+        val budget = LiveStackAdmission.workingBytes(input.copy(softwareBin = 4), 0, false)
+        assertEquals("memory_budget", LiveStackAdmission.issue(input, budget))
+        assertNull(LiveStackAdmission.issue(input.copy(softwareBin = 4), budget))
     }
 
     @Test fun adviceOnlyUsesAdvertisedHardwareBinsAndChecksTheirFullFrameBudget() {
@@ -45,7 +46,9 @@ class LiveStackAdmissionTest {
     @Test fun loggedUranusFrameCanUseColourSafeSoftwareBin2WithoutGuessingHardwareCfa() {
         val traits = requireNotNull(CameraScienceLayouts.fullContainer(PixelFormat.BAYER_RG16))
         val input = key(3856, 2180).copy(pixelTraits = traits)
-        assertEquals("memory_budget", LiveStackAdmission.issue(input, 256L shl 20))
+        // A native Float accumulator can now admit the full sensor under a 256 MiB budget.
+        val reducedBudget = LiveStackAdmission.workingBytes(input.copy(softwareBin = 2), 0, false)
+        assertEquals("memory_budget", LiveStackAdmission.issue(input, reducedBudget))
         val bin2 = key(1928, 1090).copy(hardwareBin = 2, pixelTraits = traits)
         assertEquals("bayer_hardware_bin", LiveStackAdmission.issue(bin2, 256L shl 20))
         assertTrue(LiveStackAdmission.workingBytes(bin2, 0, false) < 192L shl 20)

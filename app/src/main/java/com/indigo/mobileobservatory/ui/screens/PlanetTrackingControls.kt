@@ -40,12 +40,13 @@ private fun PlanetPhase.label(recording: Boolean) = when (this) {
 
 @Composable
 internal fun PlanetTrackingBadge(ui: PlanetCaptureUi, recording: Boolean, open: () -> Unit) {
-    if (ui.mode == PlanetTrackingMode.OFF) return
+    val fixed = recording && ui.mode == PlanetTrackingMode.OFF && ui.crop != null
+    if (ui.mode == PlanetTrackingMode.OFF && !fixed) return
     val attention = ui.phase == PlanetPhase.FAILED || ui.phase == PlanetPhase.TOO_LARGE ||
         (recording && ui.phase == PlanetPhase.SEARCH)
     Surface(onClick = open, shape = MaterialTheme.shapes.small, color = if (attention)
         MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant) {
-        Text(stringResource(ui.phase.label(recording)), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        Text(stringResource(if (fixed) R.string.planet_track_fixed else ui.phase.label(recording)), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelMedium)
     }
 }
@@ -81,11 +82,12 @@ internal fun PlanetTrackingDialog(
         PlanetTrackingSettings(ui, !settingsLocked && !driving, select, editReadout)
     }
     val mainControls: @Composable () -> Unit = {
-        TrackingSwitch(stringResource(R.string.planet_track_soft), enabled, !settingsLocked) { follow ->
+        TrackingSwitch(stringResource(R.string.planet_track_soft), enabled, !settingsLocked || (recording && enabled)) { follow ->
             select(if (follow) PlanetTrackingMode.SOFTWARE else PlanetTrackingMode.OFF, ui.fraction, ui.detectionIntervalMs)
         }
         if (!enabled) {
-            Text(stringResource(R.string.planet_track_soft_hint), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(if (recording && ui.crop != null) R.string.planet_track_fixed
+                else R.string.planet_track_soft_hint), style = MaterialTheme.typography.bodySmall)
         } else {
             Text(stringResource(ui.phase.label(recording)), style = MaterialTheme.typography.labelLarge,
                 color = if (ui.phase == PlanetPhase.FAILED || ui.phase == PlanetPhase.TOO_LARGE)

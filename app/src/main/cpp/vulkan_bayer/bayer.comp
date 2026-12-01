@@ -1,0 +1,44 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 0) readonly buffer Samples { uint raw[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Pixels { uint argb[]; };
+layout(push_constant) uniform Geometry {
+    int width, height, top, inputTop, rows, recipe;
+} g;
+
+int reflectEdge(int v, int n) {
+    if (n <= 1) return 0;
+    return v < 0 ? -v : (v >= n ? 2 * n - 2 - v : v);
+}
+int at(int x, int y) {
+    return int(raw[(reflectEdge(y, g.height) - g.inputTop) * g.width + reflectEdge(x, g.width)]);
+}
+int blend(int a, int b, int c, int d) {
+    if (g.recipe >= 4) {
+        int first = abs(a-b), second = abs(c-d);
+        if (first < second) return (a+b)/2;
+        if (second < first) return (c+d)/2;
+    }
+    return (a+b+c+d)/4;
+}
+void main() {
+    int x = int(gl_GlobalInvocationID.x), row = int(gl_GlobalInvocationID.y);
+    if (x >= g.width || row >= g.rows) return;
+    int y = g.top + row;
+    bool redX = (x & 1) == (g.recipe & 1);
+    bool redY = (y & 1) == ((g.recipe >> 1) & 1);
+    int center = at(x,y), left = at(x-1,y), right = at(x+1,y);
+    int up = at(x,y-1), down = at(x,y+1);
+    int r, b, green;
+    if (redX == redY) {
+        green = blend(left,right,up,down);
+        int diagonal = blend(at(x-1,y-1), at(x+1,y+1), at(x+1,y-1), at(x-1,y+1));
+        r = redY ? center : diagonal;
+        b = redY ? diagonal : center;
+    } else {
+        green = center;
+        r = redY ? (left+right)/2 : (up+down)/2;
+        b = redY ? (up+down)/2 : (left+right)/2;
+    }
+    argb[row*g.width+x] = 0xff000000u | (uint(r)<<16) | (uint(green)<<8) | uint(b);
+}

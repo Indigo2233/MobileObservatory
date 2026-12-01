@@ -126,6 +126,30 @@ class PlanetCaptureCoordinatorTest {
         r.coordinator.reset()
     }
 
+    @Test fun turningOffDuringRecordingFreezesTheLastWindowAndStopsAllPulses() = runTest {
+        val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
+        r.calibrate()
+        r.recording = true
+        val held = r.frame()
+        assertNotNull(held.crop)
+        r.coordinator.stopFollowingForRecording()
+        assertFalse(r.coordinator.enabled)
+        val fixedUi = r.coordinator.ui.value
+        val pulses = r.gatesAtPulse.size
+        r.x += 24
+        repeat(30) { assertSame(held, r.frame()) }
+        assertSame(fixedUi, r.coordinator.ui.value)
+        assertEquals(pulses, r.gatesAtPulse.size)
+        r.generation++
+        assertSame(PlanetCaptureFrame.HOLD, r.frame())
+        r.generation--
+        assertSame(PlanetCaptureFrame.HOLD, r.frame())
+        r.coordinator.recordingStopped()
+        assertNull(r.coordinator.ui.value.crop)
+        assertSame(PlanetCaptureFrame.UNTRACKED, r.frame())
+        assertFalse(r.coordinator.recordingFrame().pause)
+    }
+
     @Test fun aLongExposureIsMeasuredOnEveryArrivalAndLayoutCannotChangeMidClip() = runTest {
         val r = Rig(this, PlanetTrackingMode.SOFTWARE)
         r.coordinator.configure(PlanetTrackingMode.SOFTWARE, .5, 500)

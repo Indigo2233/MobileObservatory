@@ -33,8 +33,8 @@ internal class LiveFrameDecoder {
             "bayer_hardware_bin"
         }
         val plan = plan(key, calibration.heapBytes, calibration.enabled)
-        require(plan.width > 0 && plan.height > 0 &&
-            frame.width.toLong() * frame.height <= LinearImage.MAX_PIXELS) { "processing_size" }
+        require(LiveStackAdmission.outputFitsPixelLimit(frame.width, frame.height, key.softwareBin)) { "processing_size" }
+        require(frame.width.toLong() * frame.height <= LiveStackSession.MAX_INPUT_BYTES / frame.bytesPerPixel) { "input_budget" }
         require(frame.data.size.toLong() >= frame.width.toLong() * frame.height * frame.bytesPerPixel) {
             "Truncated raw image"
         }
@@ -134,7 +134,7 @@ internal class LiveFrameDecoder {
             OfflineRegionPlan.TILE.toLong() * OfflineRegionPlan.TILE * 3 * 4 else 0
 
         fun overheadBytes(key: StackSessionKey, calibrationBytes: Long = 0, calibrated: Boolean = false): Long =
-            plan(key, calibrationBytes, calibrated).overheadBytes + compactScratchBytes(key)
+            plan(key, calibrationBytes, calibrated).tileOverheadBytes + compactScratchBytes(key)
 
         fun plan(key: StackSessionKey, calibrationBytes: Long = 0, calibrated: Boolean = false) =
             OfflineRegionPlan(key.width, key.height, key.format, PixelRoi(0, 0, key.width, key.height),

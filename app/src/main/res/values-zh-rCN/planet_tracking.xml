@@ -23,7 +23,8 @@
     <string name="planet_track_readout">调整相机采集范围（ROI）</string>
     <string name="planet_track_detection">行星定位间隔（毫秒）</string>
     <string name="planet_track_interval_hint">间隔越长，定位计算越少。间隔内仍逐帧录像。</string>
-    <string name="planet_track_record_locked">结束录像后可更改设置。</string>
+    <string name="planet_track_record_locked">下段录像开始前可调整取景设置。</string>
+    <string name="planet_track_fixed">跟拍已关，本段固定录像框</string>
     <string name="planet_track_done">返回拍摄</string>
     <string name="planet_track_axis">校准 · %1$s · 第 %2$d 步</string>
     <string name="planet_track_residual">脉冲 %1$d 次 · 偏差 %2$.1f → %3$.1f 像素</string>

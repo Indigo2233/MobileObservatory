@@ -1,7 +1,7 @@
 <resources>
     <string name="stack_offline_region">叠加范围</string>
     <string name="stack_offline_bin">处理 Bin</string>
-    <string name="stack_offline_estimate">输出 %1$d×%2$d · 预计 %3$.1f MiB / 预算 %4$.1f MiB</string>
+    <string name="stack_offline_estimate">输出 %1$d×%2$d · 应用堆 %3$.1f / %4$.1f MiB · 总内存 %5$.1f / %6$.1f MiB</string>
     <string name="stack_offline_use_bin">使用 Bin %1$d×，保留视野</string>
     <string name="stack_offline_use_roi">或裁切至 %1$d×%2$d</string>
     <string name="stack_offline_memory">当前范围超出处理预算，可增大处理 Bin 或缩小选区。</string>

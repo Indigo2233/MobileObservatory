@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToupcamFrameLayoutTest {
+    @Test fun directRoiScratchDeliversOnlyTheCurrentPackedPixelsEachTime() {
+        val layout = requireNotNull(ToupcamFrameLayout.validate(128, 128, 5, 4, 5, 4, 2, 32768))
+        val scratch = java.nio.ByteBuffer.allocateDirect(32768)
+        val output = ByteArray(40)
+        repeat(3) { pass ->
+            val expected = ByteArray(output.size) { (it + pass).toByte() }
+            scratch.clear()
+            scratch.put(expected)
+            scratch.put(123.toByte())
+            layout.copyPayloadInto(scratch, output)
+            assertArrayEquals(expected, output)
+        }
+    }
     @Test fun digitalBinUsesActualFinalDimensionsWithTheFullSafePullAllocation() {
         val capacity = 3536L * 3536 * 2
         val layout = requireNotNull(ToupcamFrameLayout.validate(3536, 3536, 1768, 1768, 1768, 1768, 2, capacity))

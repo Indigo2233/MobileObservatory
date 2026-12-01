@@ -38,10 +38,13 @@ data class StackSessionKey(
     val sensorRoiY: Int get() = sensorOriginY + roi.y
 
     /** Raw SER capture is independent of the subsequent CFA interpolation choice. */
-    fun rawRecordingKey(): StackSessionKey = copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR, target = StackTarget.DEEP_SKY)
+    fun rawRecordingKey(): StackSessionKey =
+        if (demosaicAlgorithm == DemosaicAlgorithm.BILINEAR && target == StackTarget.DEEP_SKY) this
+        else copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR, target = StackTarget.DEEP_SKY)
 
     /** Software binning is applied after the raw frame is written and cannot alter its bytes. */
-    fun rawCaptureKey(): StackSessionKey = rawRecordingKey().copy(softwareBin = 1)
+    fun rawCaptureKey(): StackSessionKey = if (softwareBin == 1) rawRecordingKey()
+        else copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR, target = StackTarget.DEEP_SKY, softwareBin = 1)
 }
 
 enum class LiveStackPhase { EMPTY, RUNNING, PAUSING, PAUSED, RESET_REQUIRED, FAILED, CLOSED }
@@ -75,6 +78,11 @@ data class LiveStackSnapshot(
     val details: Map<String, Any> = emptyMap()
 )
 
+data class LiveExportSource(
+    val image: LinearSamples, val weights: PixelWeights, val state: LiveStackState,
+    val details: Map<String, Any>
+)
+
 data class LiveFrameOutcome(
     val accepted: Boolean,
     val stars: Int,
@@ -95,7 +103,8 @@ data class LiveCaptureLimit(
 }
 
 /** Testable engine boundary. Called only by the single session worker. */
-interface LiveStackEngine {
+interface LiveStackEngine : AutoCloseable {
+    override fun close() = Unit
     fun add(image: LinearImage, exposureSeconds: Double, cancelled: () -> Boolean): LiveFrameOutcome
     fun add(image: LinearSamples, exposureSeconds: Double, cancelled: () -> Boolean): LiveFrameOutcome {
         require(image is LinearImage) { "compact_input_unsupported" }
@@ -105,6 +114,9 @@ interface LiveStackEngine {
     fun previewSnapshot(state: LiveStackState, maxSide: Int): LiveStackSnapshot? = snapshot(state)
     /** Read only on the science worker, with ingestion/accumulation held until export returns. */
     fun exportSnapshot(state: LiveStackState): LiveStackSnapshot? = snapshot(state)
+    fun exportSource(state: LiveStackState): LiveExportSource? = exportSnapshot(state)?.let {
+        LiveExportSource(it.image, it.weights, state, it.details)
+    }
     /** Small current statistics only; rejection updates must not copy accumulated image arrays. */
     fun snapshotDetails(): Map<String, Any>? = null
 }
@@ -165,8 +177,7 @@ class LiveStackSession(
                     applyCaptureLimitRevisionOnWorker()
                     val packet = synchronized(lock) {
                         if (workerEpoch != epoch) {
-                            engine = null
-                            onWorkerReset()
+                            releaseEngine()
                             workerEpoch = epoch
                         }
                         queue.pollFirst()?.also { processingPacket = true }
@@ -180,13 +191,19 @@ class LiveStackSession(
                     // Free the invalidated engine before yielding to an offline job on the
                     // same dispatcher. Otherwise that job could retain both accumulators.
                     synchronized(lock) {
-                        if (workerEpoch != epoch) { engine = null; onWorkerReset(); workerEpoch = epoch }
+                        if (workerEpoch != epoch) { releaseEngine(); workerEpoch = epoch }
                     }
                     // Give snapshot exports and lifecycle work a turn even at a saturated input FPS.
                     yield()
                 }
-            } } finally { engine = null; onWorkerReset() }
+            } } finally { releaseEngine() }
         }
+    }
+
+    private fun releaseEngine() {
+        engine?.close()
+        engine = null
+        onWorkerReset()
     }
 
     fun start(key: StackSessionKey) = synchronized(lock) {
@@ -233,7 +250,8 @@ class LiveStackSession(
             lastFrameId = frame.frameId
             val pixels = frame.width.toLong() * frame.height
             val length = pixels * frame.bytesPerPixel
-            if (pixels > LinearImage.MAX_PIXELS || length !in 1..maxInputBytes || length > frame.data.size) {
+            if (!LiveStackAdmission.outputFitsPixelLimit(frame.width, frame.height, key.softwareBin) ||
+                pixels > maxInputBytes / frame.bytesPerPixel || length > frame.data.size) {
                 _state.value = next.copy(phase = LiveStackPhase.FAILED, reason = "input_budget")
                 queue.clear()
                 return
@@ -476,7 +494,7 @@ class LiveStackSession(
     /** The caller must be running on the same serialized science dispatcher as [process].
      * No native-size snapshot survives this callback. Reset invalidates the generation while
      * an already borrowed result remains readable until this worker finishes the export. */
-    internal fun <T> withExportSnapshot(generation: Long, action: (LiveStackSnapshot) -> T): T {
+    internal fun <T> withExportSnapshot(generation: Long, action: (LiveExportSource) -> T): T {
         val exportState = synchronized(lock) {
             check(!closed && generation == epoch && !exporting) { "settings_changed" }
             exporting = true
@@ -489,7 +507,7 @@ class LiveStackSession(
             // Both preview rendering and this worker's last add have completed before export.
             // Its decoder RGB/sensor buffers are no longer needed.
             onWorkerReset()
-            val snapshot = engine?.exportSnapshot(exportState) ?: error("no_result")
+            val snapshot = engine?.exportSource(exportState) ?: error("no_result")
             return action(snapshot)
         } finally {
             synchronized(lock) { exporting = false }

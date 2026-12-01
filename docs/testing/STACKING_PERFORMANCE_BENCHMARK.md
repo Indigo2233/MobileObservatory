@@ -1,5 +1,19 @@
 # Windows JVM allocation and latency comparison
 
+## 2026-12-01 capture and phone checks
+
+The local JDK 17 comparison used a pooled 640×480 MONO8 frame, 300 warmups and 1,500 measured normalizations. The original and optimized writers produced the same byte hash. The median dropped from 132.4 to 1.2 µs and P95 from 197.7 to 2.5 µs for this step. CFA origins, sub-container bit depths, byte swaps and BGR inputs remain covered by the normalization tests.
+
+In 1.5 seconds without a camera event the previous Toupcam yield loop consumed 1,484 ms of desktop thread CPU. The condition wait registered 0 ms at the host counter’s resolution. The capture thread still wakes on an image, stop, disconnect or the two-second SDK fallback. Neither experiment measures phone temperature or total camera FPS.
+
+For a hardware ROI, the SDK can write to a reusable direct scratch buffer with room for the selected uncropped resolution. Once the returned dimensions pass validation, only the ROI payload is copied into the delivery pool. This avoids relying on ART to pin a full-size managed byte array on each pull. [Android JNI guidance](https://developer.android.com/ndk/guides/jni-tips#region_calls)
+
+For an ARM64 phone A/B run, build a non-debuggable installer with `./Build.ps1 -NonCommercial -PerformanceTest`. It installs beside the production app as `com.indigo.mobileobservatory.perftest`, uses a local test signing key and keeps the sequencer hidden. Use identical resolution, sensor ROI, exposure, gain, USB speed, recording format, screen brightness and starting temperature on each run. Test with tracking off, then tracking on; change one setting at a time. To isolate a Debug build effect, compare Debug and performance builds of the same source revision. To compare revisions, use the same build type for both.
+
+Toupcam writes `Cadence` to the app log every ten seconds or longer, with recent SDK FPS and the number of frames delivered per second. The writer’s `Recording summary` records saved and dropped frames. For Bayer preview the `BayerPreview` log identifies the selected renderer. On Snapdragon 8 Gen 2 and Dimensity 9300+, compare at least five minutes after warm-up with the same live scene, collecting temperature, capture and written FPS, queue drops and preview latency together. The graphics trial affects display-resolution pixels.
+
+## Earlier stacking comparison
+
 Baseline: b081540d484fdcec4edb5e2dda548489b665e497. Current: this PR follow-up, pinned by the source SHA-256 manifest in stacking-performance.json. Baseline files were extracted with git show, not rewritten approximations.
 
 Environment: Windows 11, Intel Core Ultra 9 285H, 16 logical processors, 31.43 GiB installed memory; OpenJDK 17.0.20.1 HotSpot, G1, fixed 512 MiB heap, ActiveProcessorCount=2. These are synthetic desktop measurements, not Android phone, camera USB, or thermal measurements. Other root-agent Gradle/emulator/native build work could overlap and affect elapsed time.
