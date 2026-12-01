@@ -2,305 +2,240 @@ package com.indigo.mobileobservatory.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.camera.FocusIssue
+import com.indigo.mobileobservatory.camera.FocusReading
+import com.indigo.mobileobservatory.camera.FocusTarget
+import com.indigo.mobileobservatory.camera.FocusTrace
+import com.indigo.mobileobservatory.camera.Roi
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 
 @Composable
-fun FocusAssistOverlay(
+internal fun FocusAssistOverlay(
     bitmap: Bitmap?,
-    focusScore: Float?,
-    focusHistory: List<Float>,
-    zoomCenter: Pair<Float, Float>,
-    zoomFactor: Float,
-    onZoomFactorChange: (Float) -> Unit,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    region: Roi?,
+    target: FocusTarget,
+    measuring: Boolean,
+    samples: List<FocusReading>,
+    onTargetChange: (FocusTarget) -> Unit,
+    onApply: () -> Unit,
+    onReselect: () -> Unit,
+    onResetScale: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    onChangeSize: () -> Unit,
+    modifier: Modifier = Modifier,
+    autoExposure: Boolean = false
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-
-    if (!expanded) {
-        CompactFocusBar(
-            focusScore = focusScore,
-            onExpand = { expanded = true },
-            onDismiss = onDismiss,
-            modifier = modifier
-        )
-        return
-    }
-
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        horizontalAlignment = Alignment.End
-    ) {
-        FocusZoomWindow(
-            bitmap = bitmap,
-            zoomCenter = zoomCenter,
-            zoomFactor = zoomFactor,
-            focusScore = focusScore,
-            onZoomFactorChange = onZoomFactorChange,
-            onCollapse = { expanded = false },
-            onDismiss = onDismiss
-        )
-        FocusCurve(
-            history = focusHistory,
-            currentScore = focusScore
-        )
-    }
-}
-
-@Composable
-private fun CompactFocusBar(
-    focusScore: Float?,
-    onExpand: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(Color(0xCC000000))
-            .border(1.dp, Color(0x88666666), shape)
-            .height(36.dp)
-            .clickable(onClick = onExpand)
-            .padding(start = 10.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = if (focusScore != null) {
-                stringResource(R.string.focus_score, "%.1f".format(focusScore))
+    var collapsed by rememberSaveable(measuring) { mutableStateOf(false) }
+    var showDialog by rememberSaveable(measuring) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    val validFrame = bitmap != null && sourceWidth > 0 && sourceHeight > 0 && region != null
+    BoxWithConstraints(modifier.widthIn(max = 300.dp)) {
+        val panelWidth = maxWidth
+        val compact = panelWidth < 220.dp || maxHeight < 200.dp
+        Surface(shape = shape, color = colors.surface.copy(alpha = .94f)) {
+            if (!measuring) {
+                FocusSelectionBar(target, region, validFrame, panelWidth < 245.dp, panelWidth < 155.dp,
+                    onTargetChange, onChangeSize, onApply, onDismiss)
+            } else if (compact || collapsed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { if (compact) showDialog = true else collapsed = false },
+                        modifier = Modifier.testTag("focus-show-curves"),
+                        contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(stringResource(R.string.focus_curves))
+                    }
+                    if (panelWidth >= 140.dp) CloseFocus(onDismiss)
+                }
             } else {
-                stringResource(R.string.focus_no_data)
-            },
-            color = focusScoreColor(focusScore),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Icon(
-            Icons.Default.ExpandLess,
-            contentDescription = null,
-            tint = Color(0xCCFFFFFF),
-            modifier = Modifier.size(18.dp)
-        )
-        Icon(
-            Icons.Default.Close,
-            contentDescription = stringResource(R.string.close),
-            tint = Color(0xCCFFFFFF),
-            modifier = Modifier
-                .size(28.dp)
-                .clickable(onClick = onDismiss)
-                .padding(5.dp)
-        )
+                FocusReadout(target, samples, autoExposure, onReselect, onResetScale, onDismiss,
+                    onCollapse = { collapsed = true })
+            }
+        }
     }
-}
-
-@Composable
-private fun FocusZoomWindow(
-    bitmap: Bitmap?,
-    zoomCenter: Pair<Float, Float>,
-    zoomFactor: Float,
-    focusScore: Float?,
-    onZoomFactorChange: (Float) -> Unit,
-    onCollapse: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val shape = RoundedCornerShape(6.dp)
-    Column(
-        modifier = Modifier
-            .width(220.dp)
-            .clip(shape)
-            .background(Color(0xCC000000))
-            .border(1.5.dp, Color(0xAAFFFFFF), shape)
-            .padding(4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (focusScore != null) {
-                    stringResource(R.string.focus_score, "%.1f".format(focusScore))
-                } else {
-                    stringResource(R.string.focus_no_data)
-                },
-                color = focusScoreColor(focusScore),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${zoomFactor.toInt()}x",
-                color = Color(0xAAFFFFFF),
-                fontSize = 10.sp,
-                modifier = Modifier.pointerInput(Unit) {
-                    detectTapGestures {
-                        val next = if (zoomFactor >= 5f) 2f else zoomFactor + 1f
-                        onZoomFactorChange(next)
+    if (measuring && showDialog) {
+        Dialog(onDismissRequest = { showDialog = false }) {
+            Surface(shape = shape) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    FocusReadout(target, samples, autoExposure,
+                        onReselect = { showDialog = false; onReselect() }, onReset = onResetScale,
+                        onDismiss = { showDialog = false }, onCollapse = null)
+                    TextButton(onClick = { showDialog = false; onDismiss() },
+                        modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.focus_finish))
                     }
                 }
-            )
-            Icon(
-                Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = Color(0xCCFFFFFF),
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable(onClick = onCollapse)
-                    .padding(2.dp)
-            )
-            Icon(
-                Icons.Default.Close,
-                contentDescription = stringResource(R.string.close),
-                tint = Color(0xCCFFFFFF),
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable(onClick = onDismiss)
-                    .padding(2.dp)
-            )
+            }
         }
+    }
+}
 
-        if (bitmap != null) {
-            val bmpW = bitmap.width
-            val bmpH = bitmap.height
-            val cx = (zoomCenter.first * bmpW).toInt()
-            val cy = (zoomCenter.second * bmpH).toInt()
-            val cropW = (bmpW / zoomFactor).toInt().coerceAtLeast(4)
-            val cropH = (bmpH / zoomFactor).toInt().coerceAtLeast(4)
-            val srcX = (cx - cropW / 2).coerceIn(0, (bmpW - cropW).coerceAtLeast(0))
-            val srcY = (cy - cropH / 2).coerceIn(0, (bmpH - cropH).coerceAtLeast(0))
-            val actualW = cropW.coerceAtMost(bmpW - srcX)
-            val actualH = cropH.coerceAtMost(bmpH - srcY)
+@Composable
+private fun CloseFocus(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+        Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(18.dp))
+    }
+}
 
-            val imageBitmap = bitmap.asImageBitmap()
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp)
-            ) {
-                drawImage(
-                    image = imageBitmap,
-                    srcOffset = IntOffset(srcX, srcY),
-                    srcSize = IntSize(actualW, actualH),
-                    dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-                    filterQuality = FilterQuality.None
-                )
+@Composable
+private fun FocusSelectionBar(
+    target: FocusTarget, region: Roi?, canApply: Boolean, compact: Boolean, narrow: Boolean,
+    onTarget: (FocusTarget) -> Unit, onSize: () -> Unit, onApply: () -> Unit, onDismiss: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    val targetLabel = stringResource(if (target == FocusTarget.STAR) R.string.focus_select_star else R.string.focus_select_planet)
+    val sizeLabel = region?.let { stringResource(R.string.focus_region_size, it.width, it.height) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 2.dp)) {
+        Box {
+            if (narrow) {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp).testTag("focus-target")) {
+                    Icon(Icons.Default.Tune, targetLabel, Modifier.size(18.dp))
+                }
+            } else {
+                TextButton(onClick = { menu = true }, modifier = Modifier.testTag("focus-target"),
+                    contentPadding = PaddingValues(horizontal = 5.dp)) {
+                    Text(targetLabel, style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
+                }
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                for (choice in FocusTarget.entries) {
+                    val label = stringResource(if (choice == FocusTarget.STAR) R.string.focus_star else R.string.focus_planet)
+                    DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; onTarget(choice) },
+                        trailingIcon = { if (choice == target) Icon(Icons.Default.Check, null) })
+                }
+                if (compact && sizeLabel != null) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.focus_resize, sizeLabel)) },
+                        onClick = { menu = false; onSize() }, modifier = Modifier.testTag("focus-size"))
+                }
+                if (narrow) DropdownMenuItem(text = { Text(stringResource(R.string.focus_finish)) },
+                    onClick = { menu = false; onDismiss() })
+            }
+        }
+        if (!compact && sizeLabel != null) {
+            TextButton(onClick = onSize, modifier = Modifier.testTag("focus-size"),
+                contentPadding = PaddingValues(horizontal = 3.dp)) {
+                Text(sizeLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (narrow) {
+            FilledTonalIconButton(onClick = onApply, enabled = canApply,
+                modifier = Modifier.size(36.dp).testTag("focus-apply")) {
+                Icon(Icons.Default.Check, stringResource(R.string.focus_apply), Modifier.size(18.dp))
             }
         } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(stringResource(R.string.no_preview), color = Color(0x88FFFFFF), fontSize = 10.sp)
+            FilledTonalButton(onClick = onApply, enabled = canApply, modifier = Modifier.testTag("focus-apply"),
+                contentPadding = PaddingValues(horizontal = 8.dp)) { Text(stringResource(R.string.focus_apply)) }
+            CloseFocus(onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun FocusReadout(
+    target: FocusTarget, samples: List<FocusReading>, autoExposure: Boolean, onReselect: () -> Unit, onReset: () -> Unit,
+    onDismiss: () -> Unit, onCollapse: (() -> Unit)?
+) {
+    Column(Modifier.widthIn(max = 340.dp).padding(start = 8.dp, end = 4.dp, bottom = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onReselect, modifier = Modifier.testTag("focus-reselect"),
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text(stringResource(R.string.focus_reselect)) }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onReset, enabled = samples.isNotEmpty(), modifier = Modifier.testTag("focus-reset"),
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text(stringResource(R.string.focus_reset_curves)) }
+            if (onCollapse != null) {
+                IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.ExpandMore, stringResource(R.string.focus_hide_curves), Modifier.size(18.dp))
+                }
+            }
+            CloseFocus(onDismiss)
+        }
+        val star = target == FocusTarget.STAR
+        val detail = remember(samples) { samples.map { it.detail } }
+        val brightness = remember(samples) { samples.map { it.brightnessPercent } }
+        FocusCurve(detail, stringResource(if (star) R.string.focus_hfd else R.string.focus_sharpness),
+            if (star) " px" else "", false, ObservatoryTheme.colors.status.ready,
+            onReset, Modifier.testTag("focus-detail-curve"))
+        FocusCurve(brightness, stringResource(R.string.focus_peak), "%", true,
+            MaterialTheme.colorScheme.primary, onReset, Modifier.testTag("focus-brightness-curve"))
+        val issue = samples.lastOrNull()?.issue
+        val hint = when (issue) {
+            FocusIssue.NO_SIGNAL -> if (target == FocusTarget.STAR) R.string.focus_missing_star else R.string.focus_missing_detail
+            FocusIssue.SATURATED -> R.string.focus_saturated
+            FocusIssue.INVALID_FRAME -> R.string.focus_bad_frame
+            null -> when {
+                samples.isEmpty() -> R.string.focus_wait
+                autoExposure && samples.last().brightnessPercent != null -> R.string.focus_auto_exposure
+                else -> null
             }
         }
+        Text(hint?.let { stringResource(it) } ?: stringResource(R.string.focus_chart_window, FocusTrace.MAX_SAMPLES),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (issue == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
     }
 }
 
 @Composable
 private fun FocusCurve(
-    history: List<Float>,
-    currentScore: Float?
+    values: List<Float?>, label: String, unit: String, percent: Boolean, color: Color,
+    onReset: () -> Unit, modifier: Modifier
 ) {
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        modifier = Modifier
-            .width(220.dp)
-            .height(56.dp)
-            .clip(shape)
-            .background(Color(0xCC000000))
-            .border(1.5.dp, Color(0xAA666666), shape)
-            .padding(4.dp)
-    ) {
-        if (history.size < 2) {
-            Text(
-                stringResource(R.string.adjusting),
-                color = Color(0x88FFFFFF),
-                fontSize = 9.sp,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        } else {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawFocusCurve(history, currentScore)
+    val range = remember(values, percent) { focusPlotRange(values, percent) }
+    val value = values.lastOrNull()?.takeIf(Float::isFinite)
+    val reset = stringResource(R.string.focus_reset_curves)
+    Column(modifier.fillMaxWidth().clickable(enabled = values.isNotEmpty(), onClickLabel = reset, onClick = onReset)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = color)
+            Text(value?.let { "%.2f".format(it) + unit } ?: "—", style = MaterialTheme.typography.labelSmall)
+        }
+        Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+            val guide = MaterialTheme.colorScheme.outlineVariant
+            Canvas(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 3.dp, vertical = 3.dp)) {
+                drawLine(guide, Offset.Zero, Offset(size.width, 0f))
+                drawLine(guide, Offset(0f, size.height), Offset(size.width, size.height))
+                if (range == null) return@Canvas
+                val stride = size.width / (FocusTrace.MAX_SAMPLES - 1)
+                var previous: Offset? = null
+                values.forEachIndexed { index, sample ->
+                    if (sample == null || !sample.isFinite()) {
+                        previous = null
+                    } else {
+                        val x = size.width - (values.lastIndex - index) * stride
+                        val y = size.height * (range.endInclusive - sample) / (range.endInclusive - range.start)
+                        val point = Offset(x, y)
+                        previous?.let { drawLine(color, it, point, 1.5.dp.toPx()) }
+                        if (previous == null || index == values.lastIndex) drawCircle(color, 1.7.dp.toPx(), point)
+                        previous = point
+                    }
+                }
+            }
+            if (range != null) {
+                Column(Modifier.padding(horizontal = 3.dp), verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End) {
+                    Text("%.2f".format(range.endInclusive), style = MaterialTheme.typography.labelSmall)
+                    Text("%.2f".format(range.start), style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
-    }
-}
-
-private fun focusScoreColor(focusScore: Float?): Color = when {
-    focusScore != null && focusScore > 80f -> Color(0xFF66FF66)
-    focusScore != null && focusScore > 50f -> Color(0xFFFFFF66)
-    else -> Color.White
-}
-
-private fun DrawScope.drawFocusCurve(history: List<Float>, currentScore: Float?) {
-    val w = size.width
-    val h = size.height
-    val n = history.size
-    val peak = history.max()
-    val yMax = (peak * 1.1f).coerceAtLeast(1f)
-
-    // Peak dashed line
-    val peakY = h - (peak / yMax * h)
-    drawLine(
-        color = Color(0x88FF6666),
-        start = Offset(0f, peakY),
-        end = Offset(w, peakY),
-        strokeWidth = 1f,
-        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
-    )
-
-    // Curve
-    val path = Path()
-    for (i in history.indices) {
-        val x = i.toFloat() / (n - 1).coerceAtLeast(1) * w
-        val y = h - (history[i] / yMax * h)
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-    }
-    drawPath(path, Color(0xFF44AAFF), style = Stroke(width = 1.5f))
-
-    // Current score dot
-    if (currentScore != null && n > 0) {
-        val lastX = w
-        val lastY = h - (currentScore / yMax * h)
-        drawCircle(Color(0xFF66FF66), radius = 3f, center = Offset(lastX, lastY))
     }
 }

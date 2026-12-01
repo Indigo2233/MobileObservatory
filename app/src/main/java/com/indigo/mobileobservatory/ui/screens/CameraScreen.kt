@@ -15,14 +15,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
@@ -33,6 +32,7 @@ import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.DeviceEntry
 import com.indigo.mobileobservatory.camera.FrameProcessor
+import com.indigo.mobileobservatory.camera.FocusTarget
 import com.indigo.mobileobservatory.camera.GainCapability
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.ui.components.*
@@ -103,8 +103,14 @@ internal fun CaptureWorkspaceScreen(
     val isRecording by viewModel.isRecording.collectAsStateWithPageLifecycle()
     var planetDialog by rememberSaveable { mutableStateOf(false) }
     val captureForeground = rememberPageForeground()
+    val hostActivity = LocalContext.current as? android.app.Activity
     DisposableEffect(captureForeground, viewModel) {
-        onDispose { if (captureForeground) viewModel.planetTracking.leaveCapture() }
+        onDispose {
+            if (captureForeground) {
+                viewModel.planetTracking.leaveCapture()
+                if (hostActivity?.isChangingConfigurations != true) viewModel.closeFocusAssist()
+            }
+        }
     }
     val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsStateWithPageLifecycle()
@@ -119,10 +125,6 @@ internal fun CaptureWorkspaceScreen(
     val recordingFinalizing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
     val focusAssistEnabled by viewModel.focusAssistEnabled.collectAsStateWithPageLifecycle()
     val lp750Enabled by viewModel.lp750PreviewEnabled.collectAsStateWithPageLifecycle()
-    val focusScore by viewModel.focusScore.collectAsStateWithPageLifecycle()
-    val focusHistory by viewModel.focusHistory.collectAsStateWithPageLifecycle()
-    val focusZoomCenter by viewModel.focusZoomCenter.collectAsStateWithPageLifecycle()
-    val focusZoomFactor by viewModel.focusZoomFactor.collectAsStateWithPageLifecycle()
     val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
     val showCameraCfa by viewModel.showCameraCfaDialog.collectAsStateWithPageLifecycle()
     val cameraCfaApplying by viewModel.cameraCfaApplying.collectAsStateWithPageLifecycle()
@@ -170,6 +172,8 @@ internal fun CaptureWorkspaceScreen(
 
     var showPanel by rememberSaveable { mutableStateOf(true) }
     var showOverlayPanel by rememberSaveable { mutableStateOf(true) }
+    var showFocusHistogram by rememberSaveable(focusAssistEnabled) { mutableStateOf(false) }
+    val overlayVisible = if (focusAssistEnabled) showFocusHistogram else showOverlayPanel
     com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion(!showPanel)
     androidx.activity.compose.BackHandler(enabled = !showPanel) { showPanel = true }
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
@@ -372,13 +376,20 @@ internal fun CaptureWorkspaceScreen(
                             resetTrigger = viewResetTrigger,
                             nativeTrigger = nativePreviewTrigger,
                             focusAssistEnabled = focusAssistEnabled,
+                            autoExposure = autoExposureMode != AutoExposureMode.OFF,
                             showCenterMarker = showCenterMarker,
                             preferFullWidth = portrait,
                             proposedRoi = if (supportsHostRoi) draftRoi else null,
-                            sourceRoi = roi
+                            sourceRoi = roi,
+                            focusPanelModifier = Modifier.align(Alignment.BottomEnd)
+                                .then(if (mountPadVisible) Modifier.widthIn(
+                                    max = (previewWidth - mountPadWidth - 24.dp).coerceAtLeast(80.dp)
+                                ) else Modifier)
+                                .padding(8.dp)
+                                .testTag("capture-focus-assist")
                         )
 
-                        if (showOverlayPanel) {
+                        if (overlayVisible) {
                             OverlayPanel(
                                 histogram = histogram,
                                 roi = draftRoi,
@@ -387,23 +398,6 @@ internal fun CaptureWorkspaceScreen(
                                 modifier = Modifier
                                     .align(if (shortMountPreview && !focusAssistEnabled) Alignment.BottomEnd else Alignment.BottomStart)
                                     .padding(8.dp)
-                            )
-                        }
-
-                        if (focusAssistEnabled) {
-                            FocusAssistPreview(
-                                viewModel = viewModel,
-                                focusScore = focusScore,
-                                focusHistory = focusHistory,
-                                zoomCenter = focusZoomCenter,
-                                zoomFactor = focusZoomFactor,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .then(if (mountPadVisible) Modifier.widthIn(
-                                        max = (previewWidth - mountPadWidth - 24.dp).coerceAtLeast(80.dp)
-                                    ) else Modifier)
-                                    .padding(8.dp)
-                                    .testTag("capture-focus-assist")
                             )
                         }
 
@@ -577,7 +571,7 @@ internal fun CaptureWorkspaceScreen(
                 CameraPreviewTools(
                     connected = connectionState is ConnectionState.Connected,
                     showPanel = showPanel,
-                    showOverlayPanel = showOverlayPanel,
+                    showOverlayPanel = overlayVisible,
                     focusAssistEnabled = focusAssistEnabled,
                     showCenterMarker = showCenterMarker,
                     lp750Enabled = lp750Enabled,
@@ -586,9 +580,12 @@ internal fun CaptureWorkspaceScreen(
                     currentFrameSolveBusy = currentFrameSolveBusy,
                     onFitToView = { viewResetTrigger++ },
                     onActualPixels = { nativePreviewTrigger++ },
-                    actualPixelsAvailable = hasPreview && !previewPaused,
+                    actualPixelsAvailable = hasPreview && !previewPaused && !focusAssistEnabled,
                     onTogglePanel = { showPanel = !showPanel },
-                    onToggleOverlay = { showOverlayPanel = !showOverlayPanel },
+                    onToggleOverlay = {
+                        if (focusAssistEnabled) showFocusHistogram = !showFocusHistogram
+                        else showOverlayPanel = !showOverlayPanel
+                    },
                     onToggleFocusAssist = { viewModel.toggleFocusAssist() },
                     onToggleCenterMarker = { showCenterMarker = !showCenterMarker },
                     onToggleLp750 = viewModel::setLp750PreviewEnabled,
@@ -1072,14 +1069,27 @@ private fun MainPreviewImage(
     resetTrigger: Int,
     nativeTrigger: Int,
     focusAssistEnabled: Boolean,
+    autoExposure: Boolean,
     showCenterMarker: Boolean,
     preferFullWidth: Boolean,
     proposedRoi: Roi?,
-    sourceRoi: Roi
+    sourceRoi: Roi,
+    focusPanelModifier: Modifier
 ) {
     val frame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
     val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
     val geometryMatches = frame?.sourceWidth == tracking.width && frame?.sourceHeight == tracking.height
+    val width = frame?.sourceWidth ?: 0
+    val height = frame?.sourceHeight ?: 0
+    val trace by viewModel.focusTrace.collectAsStateWithPageLifecycle()
+    val selected = trace.selection?.takeIf { it.sourceWidth == width && it.sourceHeight == height }
+    var centerX by rememberSaveable(focusAssistEnabled, width, height) { mutableFloatStateOf(.5f) }
+    var centerY by rememberSaveable(focusAssistEnabled, width, height) { mutableFloatStateOf(.5f) }
+    var boxSize by rememberSaveable(focusAssistEnabled, width, height) { mutableIntStateOf(1) }
+    var target by rememberSaveable(focusAssistEnabled) { mutableStateOf(FocusTarget.STAR) }
+    var focusPanelSize by remember { mutableStateOf(IntSize.Zero) }
+    val focusBox = if (focusAssistEnabled) selected?.region ?: focusSelectionBox(width, height, centerX, centerY, boxSize)
+        else null
     LivePreview(
         bitmap = frame?.bitmap,
         flipH = flipH,
@@ -1091,46 +1101,31 @@ private fun MainPreviewImage(
         nativeTile = frame?.nativeTile,
         onNativeRegionChanged = viewModel::setNativePreviewRegion,
         showCenterMarker = showCenterMarker,
-        trackingWindow = tracking.crop.takeIf { geometryMatches },
+        trackingWindow = tracking.crop.takeIf { geometryMatches && !focusAssistEnabled },
         trackingCenter = tracking.target?.takeIf { geometryMatches }?.let {
             androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat())
         },
-        proposedRoi = proposedRoi,
+        proposedRoi = proposedRoi.takeUnless { focusAssistEnabled },
         sourceRoi = sourceRoi,
-        preferFullWidth = preferFullWidth,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(
-                if (focusAssistEnabled) Modifier.pointerInput(focusAssistEnabled) {
-                    detectTapGestures { offset ->
-                        viewModel.setFocusZoomCenter(
-                            (offset.x / size.width).coerceIn(0f, 1f),
-                            (offset.y / size.height).coerceIn(0f, 1f)
-                        )
-                    }
-                } else Modifier
-            )
+        preferFullWidth = preferFullWidth && !focusAssistEnabled,
+        focusWindow = focusBox,
+        focusPanelSize = focusPanelSize,
+        onFocusPosition = if (focusAssistEnabled && selected == null) { x, y -> centerX = x; centerY = y } else null,
+        modifier = Modifier.fillMaxSize()
     )
-}
-
-@Composable
-private fun FocusAssistPreview(
-    viewModel: CameraViewModel,
-    focusScore: Float?,
-    focusHistory: List<Float>,
-    zoomCenter: Pair<Float, Float>,
-    zoomFactor: Float,
-    modifier: Modifier = Modifier
-) {
-    val bitmap by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
-    FocusAssistOverlay(
-        bitmap = bitmap,
-        focusScore = focusScore,
-        focusHistory = focusHistory,
-        zoomCenter = zoomCenter,
-        zoomFactor = zoomFactor,
-        onZoomFactorChange = viewModel::setFocusZoomFactor,
-        onDismiss = viewModel::toggleFocusAssist,
-        modifier = modifier
-    )
+    if (focusAssistEnabled) {
+        androidx.activity.compose.BackHandler(enabled = rememberPageForeground()) {
+            if (selected == null) viewModel.closeFocusAssist() else viewModel.reselectFocusTarget()
+        }
+        FocusAssistOverlay(bitmap = frame?.bitmap, sourceWidth = width, sourceHeight = height,
+            region = focusBox, target = selected?.target ?: target, measuring = selected != null,
+            samples = trace.samples, onTargetChange = { target = it },
+            onApply = { if (focusBox != null) viewModel.applyFocusTarget(width, height, focusBox, target) },
+            onReselect = viewModel::reselectFocusTarget, onResetScale = viewModel::resetFocusScale,
+            onChangeSize = { boxSize = (boxSize + 1) % 3 },
+            autoExposure = autoExposure,
+            onDismiss = viewModel::closeFocusAssist, modifier = focusPanelModifier.onSizeChanged {
+                focusPanelSize = it
+            })
+    }
 }

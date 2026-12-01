@@ -58,6 +58,8 @@ class PreviewPipeline internal constructor(
     )
 
     @Volatile internal var nativeRequest: NativePreviewRequest? = null
+    internal val focusAssist = FocusAssistSampler()
+    internal val needsNativeSource: Boolean get() = nativeRequest != null || focusAssist.needsNativeSource
 
     private val frameIntervalMs = (1_000L / targetFps.coerceIn(1, 60)).coerceAtLeast(1L)
     private val lifecycleLock = Any()
@@ -129,16 +131,26 @@ class PreviewPipeline internal constructor(
                 while (isActive) {
                     val iterationStarted = System.nanoTime()
                     if (!paused()) {
+                        var focus: FocusSelection? = null
                         val source = synchronized(lifecycleLock) {
-                            if (isActive && generation == sessionGeneration) latestFrame.takeLatest() else null
+                            if (isActive && generation == sessionGeneration) {
+                                focus = focusAssist.selection
+                                latestFrame.takeLatest()
+                            } else null
                         }
                         if (source != null) {
                             try {
                                 val processingStarted = System.nanoTime()
                                 val bitmap = renderWithTraits?.invoke(source.frame, source.traits) ?: renderFrame(source.frame)
-                                val request = nativeRequest
                                 val native = source.nativeSource ?: source.frame
-                                val detail = renderNative(request, bitmap) { renderer, region ->
+                                val selected = focus
+                                val measured = selected != null && focusAssist.observe(selected, native, source.traits,
+                                    source.sourceWidth, source.sourceHeight, processingStarted)
+                                val focusRequest = selected?.takeIf { it === focusAssist.selection }?.previewRequest
+                                val request = focusRequest ?: nativeRequest
+                                val detail = if (focusRequest != null && !measured && request == lastNativeRequest) {
+                                    _frame.value?.nativeTile
+                                } else renderNative(request, bitmap) { renderer, region ->
                                     renderer.copyRegion(native, source.traits, region)
                                         ?: readRetainedRegion?.invoke(region, renderer, native.frameId, native.timestamp)
                                 }
@@ -163,7 +175,7 @@ class PreviewPipeline internal constructor(
                             }
                         } else if (rendered > 0L && nativeRenderer != null) {
                             // During a long exposure, move the viewport over the frame already retained for stills.
-                            val request = nativeRequest
+                            val request = focus?.previewRequest ?: nativeRequest
                             if (request != lastNativeRequest) {
                                 lastNativeRequest = request
                                 val previous = _frame.value
@@ -219,6 +231,7 @@ class PreviewPipeline internal constructor(
     private fun stopLocked(clearFrame: Boolean) {
         generation++
         acceptingFrames = false
+        focusAssist.clear()
         renderJob?.cancel()
         setRenderActive?.invoke(false)
         // Keep the predecessor until its synchronous conversion has returned. stop()

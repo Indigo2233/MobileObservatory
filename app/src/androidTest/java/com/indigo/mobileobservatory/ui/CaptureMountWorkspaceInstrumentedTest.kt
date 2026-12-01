@@ -189,6 +189,32 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.waitUntil(5000) { vm.mountSlewRate.value == MountSlewRate.RATE_MAX }
     }
 
+    @Test fun chooseFocusTargetApplyResetAndReselectFromCapture() {
+        connect()
+        togglePad()
+        compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
+        compose.onNodeWithText(app.getString(R.string.focus_assist)).performClick()
+        compose.onNodeWithTag("focus-apply").assertIsDisplayed()
+        assertNull(vm.focusTrace.value.selection)
+        compose.onNodeWithTag("focus-apply").performClick()
+        compose.waitUntil(15_000) { vm.focusTrace.value.samples.size >= 3 }
+        if (compose.onAllNodesWithTag("focus-show-curves").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithTag("focus-show-curves").performClick()
+        }
+        compose.onNodeWithTag("focus-detail-curve").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { vm.focusTrace.value.samples.size <= 2 }
+        compose.onNodeWithTag("focus-reselect").performClick()
+        assertNull(vm.focusTrace.value.selection)
+        compose.onNodeWithTag("focus-target").performClick()
+        compose.onNodeWithText(app.getString(R.string.focus_planet)).performClick()
+        compose.onNodeWithTag("focus-apply").performClick()
+        compose.waitUntil(10_000) { vm.focusTrace.value.selection?.target == com.indigo.mobileobservatory.camera.FocusTarget.PLANET }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag("focus-apply").assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        assertFalse(vm.focusAssistEnabled.value)
+    }
+
     @Test fun automaticGotoDisablesDirectionsAndFocusAssistLeavesRoomForThePad() {
         connect()
         compose.runOnIdle {

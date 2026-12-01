@@ -42,7 +42,7 @@ internal class NativePreviewViewport(
         return if (right > left && bottom > top) Roi(left, top, right - left, bottom - top) else null
     }
 
-    private fun toImage(point: Offset): Offset {
+    fun toImage(point: Offset): Offset {
         val delta = (point - center) / scale
         val x = if (flipH) -delta.x else delta.x
         val y = if (flipV) -delta.y else delta.y
