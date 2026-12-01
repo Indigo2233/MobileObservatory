@@ -167,6 +167,7 @@ class PlanetCaptureCoordinatorTest {
 
     @Test fun settingsRestartKeepsAnUnarmedMountChoiceWithoutStartingMotion() = runTest {
         val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
+        r.coordinator.configure(PlanetTrackingMode.CONTINUOUS, .5, 100)
         r.coordinator.reset(keepSoftwareTracking = true)
         r.generation++
         repeat(10) { r.frame() }
