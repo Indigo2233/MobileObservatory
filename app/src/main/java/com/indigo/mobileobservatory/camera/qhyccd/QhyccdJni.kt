@@ -25,6 +25,7 @@ object QhyccdJni {
     const val CAM_BIN3X3MODE = 23
     const val CAM_BIN4X4MODE = 24
     const val CAM_16BITS = 35
+    const val CAM_LIVEVIDEOMODE = 58
 
     const val QHYCCD_SUCCESS = 0
     const val QHYCCD_ERROR = 0xFFFFFFFF.toInt()

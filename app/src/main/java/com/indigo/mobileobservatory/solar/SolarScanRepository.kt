@@ -938,6 +938,8 @@ class SolarScanRepository(
             put("wavelengthAngstrom", settings.wavelengthAngstrom)
             put("dispersionAngstromPerPixel", settings.dispersionAngstromPerPixel)
             put("wingOffsetPixels", settings.wingOffsetPixels)
+            put("claheStrength", settings.claheStrength)
+            put("displayTone", settings.displayTone.name)
             settings.cropFactor?.let { put("cropFactor", it) }
             put("products", JSONArray(settings.products.map { it.name }))
             put("scanCorrection", JSONObject().apply {
@@ -970,6 +972,10 @@ class SolarScanRepository(
             wavelengthAngstrom = json.optDouble("wavelengthAngstrom", 0.0),
             dispersionAngstromPerPixel = json.optDouble("dispersionAngstromPerPixel", 0.0),
             wingOffsetPixels = json.optDouble("wingOffsetPixels", 2.0),
+            // Older manifests describe images rendered with the full upstream CLAHE blend.
+            claheStrength = json.optInt("claheStrength", 100).coerceIn(0, 100),
+            displayTone = SolarDisplayTone.entries.find { it.name == json.optString("displayTone") }
+                ?: SolarDisplayTone.STANDARD,
             cropFactor = json.optNullableDouble("cropFactor"),
             scanCorrection = scan?.let {
                 SolarScanCorrectionSettings(

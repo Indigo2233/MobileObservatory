@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
+import com.indigo.mobileobservatory.media.SolarPngGallery
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
@@ -18,6 +19,7 @@ import com.indigo.mobileobservatory.solar.SolarOutputProduct
 import com.indigo.mobileobservatory.solar.SolarLineSeed
 import com.indigo.mobileobservatory.solar.SolarBandingAxis
 import com.indigo.mobileobservatory.solar.SolarCorrectionReport
+import com.indigo.mobileobservatory.solar.SolarDisplayTone
 import com.indigo.mobileobservatory.solar.SolarMemorySampleSummary
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
 import com.indigo.mobileobservatory.solar.SolarScanConfiguration
@@ -293,6 +295,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             val app = getApplication<Application>()
             val batchId = repository.newTaskId()
             reconstructionSettingsSession.markUsed(settings)
+            var galleryFailures = 0
             captures.forEachIndexed { index, (sweep, slitTracking, slitReports) ->
                 currentCoroutineContext().ensureActive()
                 val number = index + 1
@@ -341,18 +344,49 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                         diskCrossingMs = sweep.timing.diskCrossingMs,
                         frameRate = sweep.timing.framesPerSecond
                     )
-                    repository.commit(staging, taskId, SolarScanTaskRecord(
+                    val committed = repository.commit(staging, taskId, SolarScanTaskRecord(
                         taskId, sweep.startedAt.toString(), Instant.now().toString(),
                         app.getString(R.string.solar_hardware_leg_result, number, count), legConfig, sweep.analysis, settings,
                         listOf(leg), SolarSourcePolicy.KEEP, leg.reconstruction?.warnings.orEmpty(),
                         staging, batchId = batchId
                     ))
+                    galleryFailures += exportCommittedPngs(committed.record)
                 } finally {
                     staging.deleteRecursively()
                 }
             }
-            getApplication<Application>().getString(R.string.solar_scan_message_saved)
+            reconstructionSavedMessage(galleryFailures)
         }
+    }
+
+    private suspend fun exportCommittedPngs(record: SolarScanTaskRecord): Int {
+        val app = getApplication<Application>()
+        val job = currentCoroutineContext()
+        var failures = 0
+        for (leg in record.legs) {
+            val result = leg.reconstruction ?: continue
+            for (product in SolarOutputProduct.entries) {
+                if (product == SolarOutputProduct.LINEAR_FITS) continue
+                val file = result.pathFor(product)?.let(::File) ?: continue
+                job.ensureActive()
+                try {
+                    SolarPngGallery.save(app, file) { job.ensureActive() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failures++
+                    FileLogger.e("SolarScan", "Failed to export ${file.name} to the system gallery", error)
+                }
+            }
+        }
+        return failures
+    }
+
+    private fun reconstructionSavedMessage(galleryFailures: Int): String {
+        val app = getApplication<Application>()
+        val saved = app.getString(R.string.solar_scan_message_saved)
+        return if (galleryFailures == 0) saved
+        else "$saved\n${app.getString(R.string.solar_gallery_failed_count, galleryFailures)}"
     }
 
     private fun inspectSweepSpectrum(file: File, observer: SolarNativeObserver): SolarSpectrumAnalysis =
@@ -663,18 +697,19 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     resultDirectory = staging
                 )
                 ensureActive(operationJob, "Solar reconstruction cancelled.")
+                _state.update { it.copy(phase = SolarScanPhase.COMMITTING) }
                 val committed = repository.commit(staging, taskId, record)
                 staging = null
                 refreshInternal()
+                _state.update { it.copy(lastReconstruction = committed.record) }
+                val galleryFailures = exportCommittedPngs(committed.record)
                 _state.update {
                     it.copy(
                         busy = false,
                         analysis = analysis,
                         progress = 1f,
                         phase = SolarScanPhase.COMPLETED,
-                        message = getApplication<Application>().getString(
-                            R.string.solar_scan_message_saved
-                        ),
+                        message = reconstructionSavedMessage(galleryFailures),
                         lastReconstruction = committed.record
                     )
                 }
@@ -818,6 +853,8 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             .putBoolean("correct_disk", settings.correctDisk)
             .putBoolean("invert_prominences", settings.invertProminences)
             .putInt("prominence_strength", settings.prominenceStrength)
+            .putInt("clahe_strength", settings.claheStrength)
+            .putString("display_tone", settings.displayTone.name)
             .putString("wavelength_angstrom", settings.wavelengthAngstrom.toString())
             .putString("dispersion_angstrom_per_pixel", settings.dispersionAngstromPerPixel.toString())
             .putString("wing_offset_pixels", settings.wingOffsetPixels.toString())
@@ -886,6 +923,11 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             correctDisk = preferences.getBoolean("correct_disk", true),
             invertProminences = preferences.getBoolean("invert_prominences", false),
             prominenceStrength = preferences.getInt("prominence_strength", 100),
+            claheStrength = preferences.getInt(
+                "clahe_strength", SolarReconstructionSettings.DEFAULT_CLAHE_STRENGTH
+            ).coerceIn(0, 100),
+            displayTone = SolarDisplayTone.entries.find { it.name == preferences.getString("display_tone", null) }
+                ?: SolarDisplayTone.STANDARD,
             wavelengthAngstrom = preferences.getString("wavelength_angstrom", null)?.toDoubleOrNull() ?: 0.0,
             dispersionAngstromPerPixel = preferences.getString("dispersion_angstrom_per_pixel", null)?.toDoubleOrNull() ?: 0.0,
             wingOffsetPixels = preferences.getString("wing_offset_pixels", null)?.toDoubleOrNull() ?: 2.0,

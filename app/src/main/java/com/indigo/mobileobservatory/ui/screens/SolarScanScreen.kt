@@ -78,6 +78,7 @@ import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
+import com.indigo.mobileobservatory.solar.SolarDisplayTone
 import com.indigo.mobileobservatory.solar.SolarLineSeed
 import com.indigo.mobileobservatory.solar.SolarBandingAxis
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
@@ -739,6 +740,9 @@ private fun ReconstructionSettingsCard(
     var calibration by rememberSaveable { mutableStateOf(false) }
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SolarWavelengthSelector(settings.wavelengthAngstrom, enabled) { wavelength ->
+                viewModel.updateReconstruction { it.copy(wavelengthAngstrom = wavelength) }
+            }
             Text(stringResource(R.string.solar_scan_products), style = MaterialTheme.typography.titleMedium)
             SolarOutputProduct.entries.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -753,16 +757,45 @@ private fun ReconstructionSettingsCard(
                     }
                 }
             }
+            if (settings.products.any { it.usesClahe }) {
+                SolarNumberField(
+                    stringResource(R.string.solar_reconstruct_clahe_strength),
+                    settings.claheStrength.toDouble(), Modifier.fillMaxWidth(), enabled
+                ) { value ->
+                    if (value in 0.0..100.0) viewModel.updateReconstruction {
+                        it.copy(claheStrength = value.roundToInt())
+                    }
+                }
+                Text(
+                    stringResource(R.string.solar_reconstruct_clahe_hint),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (settings.products.any { it != SolarOutputProduct.LINEAR_FITS && it != SolarOutputProduct.LINEAR_PNG }) {
+                var toneMenu by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.solar_reconstruct_tone))
+                    Box {
+                        TextButton(enabled = enabled, onClick = { toneMenu = true }) {
+                            Text(stringResource(solarToneLabel(settings.displayTone)))
+                        }
+                        DropdownMenu(expanded = toneMenu, onDismissRequest = { toneMenu = false }) {
+                            SolarDisplayTone.entries.forEach { tone ->
+                                DropdownMenuItem(text = { Text(stringResource(solarToneLabel(tone))) }, onClick = {
+                                    toneMenu = false
+                                    viewModel.updateReconstruction { it.copy(displayTone = tone) }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
             val doppler = SolarOutputProduct.DOPPLER_PNG in settings.products
             TextButton(onClick = { calibration = !calibration }, enabled = !doppler) {
                 Text(stringResource(R.string.solar_reconstruct_calibration))
                 Text(if (calibration || doppler) " −" else " +")
             }
             if (calibration || doppler) {
-                SolarNumberField(stringResource(R.string.solar_reconstruct_wavelength),
-                    settings.wavelengthAngstrom, Modifier.fillMaxWidth(), enabled) { value ->
-                    if (value >= 0) viewModel.updateReconstruction { it.copy(wavelengthAngstrom = value) }
-                }
                 SolarNumberField(stringResource(R.string.solar_reconstruct_dispersion),
                     settings.dispersionAngstromPerPixel, Modifier.fillMaxWidth(), enabled) { value ->
                     viewModel.updateReconstruction { it.copy(dispersionAngstromPerPixel = value) }
@@ -1074,6 +1107,65 @@ private fun PhysicalFlatPicker(
     }
 }
 
+// Reference wavelengths in Å, as listed in MJSol'Ex wavelength calibration.
+private val solarWavelengthPresets = listOf(
+    "Hα" to 6562.81,
+    "Ca II K" to 3933.66,
+    "Ca II H" to 3968.47,
+    "Hβ" to 4861.34,
+    "He I D3" to 5875.62
+)
+
+@Composable
+private fun SolarWavelengthSelector(wavelength: Double, enabled: Boolean, onWavelengthChange: (Double) -> Unit) {
+    val preset = solarWavelengthPresets.find { it.second == wavelength }
+    var editingCustom by remember { mutableStateOf(false) }
+    val custom = editingCustom || (wavelength > 0.0 && preset == null)
+    var expanded by remember { mutableStateOf(false) }
+    val selection = when {
+        custom -> stringResource(R.string.solar_wavelength_custom)
+        preset != null -> stringResource(R.string.solar_wavelength_preset, preset.first, preset.second)
+        else -> stringResource(R.string.solar_wavelength_unknown)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.solar_wavelength_reference), Modifier.weight(1f))
+        Box {
+            TextButton(enabled = enabled, onClick = { expanded = true }) {
+                Text(selection)
+            }
+            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                solarWavelengthPresets.forEach { (line, value) ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.solar_wavelength_preset, line, value)) },
+                        onClick = {
+                            expanded = false
+                            editingCustom = false
+                            onWavelengthChange(value)
+                        }
+                    )
+                }
+                DropdownMenuItem(text = { Text(stringResource(R.string.solar_wavelength_custom)) }, onClick = {
+                    expanded = false
+                    editingCustom = true
+                })
+                DropdownMenuItem(text = { Text(stringResource(R.string.solar_wavelength_unknown)) }, onClick = {
+                    expanded = false
+                    editingCustom = false
+                    onWavelengthChange(0.0)
+                })
+            }
+        }
+    }
+    if (custom) {
+        SolarNumberField(
+            stringResource(R.string.solar_reconstruct_wavelength), wavelength, Modifier.fillMaxWidth(), enabled
+        ) { value ->
+            if (value >= 0.0) onWavelengthChange(value)
+        }
+    }
+    Text(stringResource(R.string.solar_wavelength_hint), style = MaterialTheme.typography.bodySmall)
+}
+
 private fun solarProductLabel(product: SolarOutputProduct): Int = when (product) {
     SolarOutputProduct.DISPLAY_PNG -> R.string.solar_scan_display_png
     SolarOutputProduct.LINEAR_PNG -> R.string.solar_scan_linear_png
@@ -1085,6 +1177,15 @@ private fun solarProductLabel(product: SolarOutputProduct): Int = when (product)
     SolarOutputProduct.CALCIUM_PNG -> R.string.solar_product_calcium
     SolarOutputProduct.HELIUM_PNG -> R.string.solar_product_helium
     SolarOutputProduct.DOPPLER_PNG -> R.string.solar_product_doppler
+    SolarOutputProduct.HYDROGEN_CLAHE_PNG -> R.string.solar_product_hydrogen_clahe
+    SolarOutputProduct.CALCIUM_CLAHE_PNG -> R.string.solar_product_calcium_clahe
+    SolarOutputProduct.HELIUM_CLAHE_PNG -> R.string.solar_product_helium_clahe
+}
+
+private fun solarToneLabel(tone: SolarDisplayTone): Int = when (tone) {
+    SolarDisplayTone.STANDARD -> R.string.solar_tone_standard
+    SolarDisplayTone.DARKER -> R.string.solar_tone_darker
+    SolarDisplayTone.BRIGHTER -> R.string.solar_tone_brighter
 }
 
 @Composable

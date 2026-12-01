@@ -4,10 +4,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import org.junit.After
 import org.junit.Assert.*
@@ -88,5 +91,52 @@ class MediaSharingInstrumentedTest {
             }
             assertFalse(directory.listFiles().orEmpty().any { it.name.startsWith(prefix) })
         } finally { display.recycle() }
+    }
+
+    @Test fun originalPngCanBeSharedAsAnUnchangedZipEntry() {
+        val file = File(root, "solar-clahe.png").apply { writeBytes(byteArrayOf(4, 2, 8, 1)) }
+        val archive = writeOriginalMediaZip(context, file)
+        try {
+            val intent = mediaShareIntent(context, listOf(archive))
+            assertEquals("application/zip", intent.type)
+            assertReadable(intent, listOf(archive))
+            ZipFile(archive).use { zip ->
+                assertArrayEquals(file.readBytes(), zip.getInputStream(zip.getEntry(file.name)).use { it.readBytes() })
+            }
+        } finally {
+            archive.delete()
+        }
+    }
+
+    @Test fun committedPngIsPublishedOnceWithOriginalBytes() {
+        org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val task = File(context.getExternalFilesDir("captures"), "SOLAR/test-${UUID.randomUUID()}")
+        val file = File(task, "products/solar.png").apply {
+            check(parentFile!!.mkdirs())
+            val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+            try {
+                outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val resolver = context.contentResolver
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val selection = "${MediaStore.Images.Media.DISPLAY_NAME} = ?"
+        val args = arrayOf("solar-${task.name}.png")
+        try {
+            SolarPngGallery.save(context, file)
+            SolarPngGallery.save(context, file)
+            val uri = resolver.query(collection, arrayOf(MediaStore.Images.Media._ID),
+                selection, args, null)!!.use {
+                assertEquals(1, it.count)
+                assertTrue(it.moveToFirst())
+                android.content.ContentUris.withAppendedId(collection, it.getLong(0))
+            }
+            assertArrayEquals(file.readBytes(), resolver.openInputStream(uri)!!.use { it.readBytes() })
+        } finally {
+            resolver.delete(collection, selection, args)
+            task.deleteRecursively()
+        }
     }
 }

@@ -36,12 +36,27 @@ enum class SolarOutputProduct(val nativeMask: Int) {
     HYDROGEN_PNG(64),
     CALCIUM_PNG(128),
     HELIUM_PNG(256),
-    DOPPLER_PNG(512);
+    DOPPLER_PNG(512),
+    HYDROGEN_CLAHE_PNG(1024),
+    CALCIUM_CLAHE_PNG(2048),
+    HELIUM_CLAHE_PNG(4096);
+
+    val usesClahe: Boolean get() = when (this) {
+        ENHANCED_PNG, HYDROGEN_CLAHE_PNG, CALCIUM_CLAHE_PNG, HELIUM_CLAHE_PNG -> true
+        else -> false
+    }
 
     val bytesPerPixelEstimate: Int get() = when (this) {
-        HYDROGEN_PNG, CALCIUM_PNG, HELIUM_PNG, DOPPLER_PNG -> 3
+        HYDROGEN_PNG, CALCIUM_PNG, HELIUM_PNG, DOPPLER_PNG,
+        HYDROGEN_CLAHE_PNG, CALCIUM_CLAHE_PNG, HELIUM_CLAHE_PNG -> 3
         else -> 2
     }
+}
+
+enum class SolarDisplayTone(val nativeId: Int) {
+    STANDARD(0),
+    DARKER(1),
+    BRIGHTER(2)
 }
 
 data class SolarLineSeed(val column: Int, val row: Int)
@@ -461,8 +476,14 @@ data class SolarReconstructionSettings(
     val wavelengthAngstrom: Double = 0.0,
     val dispersionAngstromPerPixel: Double = 0.0,
     val wingOffsetPixels: Double = 2.0,
-    val cropFactor: Double? = null
+    val cropFactor: Double? = null,
+    val claheStrength: Int = DEFAULT_CLAHE_STRENGTH,
+    val displayTone: SolarDisplayTone = SolarDisplayTone.STANDARD
 ) {
+    companion object {
+        const val DEFAULT_CLAHE_STRENGTH = 50
+    }
+
     val hasRequiredDispersion: Boolean
         get() = SolarOutputProduct.DOPPLER_PNG !in products || dispersionAngstromPerPixel != 0.0
 
@@ -475,6 +496,7 @@ data class SolarReconstructionSettings(
         require(dispersionAngstromPerPixel.isFinite())
         require(wingOffsetPixels.isFinite() && wingOffsetPixels >= 0.5)
         require(cropFactor == null || cropFactor in 1.0..2.0)
+        require(claheStrength in 0..100)
         require(products.isNotEmpty())
     }
 }

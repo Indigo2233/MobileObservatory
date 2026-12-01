@@ -1,0 +1,59 @@
+diff --git a/src/contrast.rs b/src/contrast.rs
+--- a/src/contrast.rs
++++ b/src/contrast.rs
+@@ -8,6 +8,7 @@
+     tile: usize,
+     tiles: [usize; 2],
+     maps: Vec<[u8; 256]>,
++    strength: f32,
+ }
+ 
+ impl LocalContrast {
+@@ -54,7 +55,12 @@
+             tile,
+             tiles: [cols, rows],
+             maps,
++            strength: 1.,
+         })
++    }
++
++    pub(crate) fn set_strength_percent(&mut self, percent: u8) {
++        self.strength = f32::from(percent.min(100)) / 100.;
+     }
+ 
+     pub(crate) fn map(&self, index: usize, value: u16) -> u8 {
+@@ -62,7 +68,7 @@
+     }
+ 
+     pub(crate) fn map_level(&self, index: usize, gray: u8) -> u8 {
+-        if gray <= 3 {
++        if gray <= 3 || self.strength == 0. {
+             return gray;
+         }
+         let x = index % self.size[0];
+@@ -84,7 +90,7 @@
+             dy,
+         );
+         // A gradual transition leaves the sky black and reduces halos at the limb.
+-        let strength = 0.58 * (f32::from(gray - 3) / 32.).min(1.);
++        let strength = 0.58 * self.strength * (f32::from(gray - 3) / 32.).min(1.);
+         let enhanced = lerp(f32::from(gray), local, strength).round() as u8;
+         enhanced.min(if gray == 255 { 255 } else { 254 })
+     }
+diff --git a/src/pipeline/products.rs b/src/pipeline/products.rs
+--- a/src/pipeline/products.rs
++++ b/src/pipeline/products.rs
+@@ -45,6 +45,13 @@
+ 
+     pub fn metadata(&self) -> &FitsMetadata {
+         &self.metadata
++    }
++
++    /// Scale the prepared CLAHE blend. At 100%, retain the original MJSol'Ex rendering.
++    pub fn set_clahe_strength_percent(&mut self, percent: u8) {
++        if let Some(enhancement) = &mut self.enhancement {
++            enhancement.set_strength_percent(percent);
++        }
+     }
+ 
+     pub fn views(&self) -> impl Iterator<Item = View> + '_ {
