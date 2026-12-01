@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="planet_record_wait_lock">请等待行星锁定。若使用赤道仪追踪，请先完成标定。</string>
+    <string name="planet_record_wait_lock">请将行星移入录像框。如果赤道仪正在校准，请等校准结束后开拍。</string>
+    <string name="planet_record_layout_changed">相机输出已变，本段录像已结束。</string>
+    <string name="planet_record_finish_before_layout">请先结束录像，再调整相机取景。</string>
 </resources>

@@ -106,11 +106,6 @@ internal fun CaptureWorkspaceScreen(
     DisposableEffect(captureForeground, viewModel) {
         onDispose { if (captureForeground) viewModel.planetTracking.leaveCapture() }
     }
-    if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
-        val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
-        PlanetTrackingDialog(tracking, isRecording, viewModel.planetTracking.mountAvailable,
-            viewModel.planetTracking::configure, viewModel.planetTracking::arm) { planetDialog = false }
-    }
     val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsStateWithPageLifecycle()
     val recordingBytes by viewModel.recordingBytes.collectAsStateWithPageLifecycle()
@@ -286,6 +281,28 @@ internal fun CaptureWorkspaceScreen(
         activeCamera?.recordsLiveViewAsScience == true && !simulated &&
         activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
     val roiBusy = isRecording || recordingFinalizing || roiApplying
+    if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
+        val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+        PlanetTrackingDialog(
+            ui = tracking,
+            recording = isRecording,
+            settingsLocked = isRecording || recordingFinalizing,
+            mountAvailable = viewModel.planetTracking.mountAvailable,
+            select = viewModel::configurePlanetTracking,
+            arm = viewModel::armPlanetTracking,
+            editReadout = if (supportsHostRoi && !roiApplying) ({
+                planetDialog = false
+                controlSection = ControlPanelSection.ROI
+                manualRoi = true
+                showPanel = true
+                portraitDetails = portrait
+            }) else null,
+            motionStopButton = {
+                if (mountMotionState.showsGlobalStop) MountStopButton(mountMotionState, viewModel::stopMountMotion)
+            },
+            close = { planetDialog = false }
+        )
+    }
     fun findSolarRoi() {
         if (!hasSpectralRoi || findingSolarRoi) return
         portraitDetails = false
@@ -668,7 +685,7 @@ internal fun CaptureWorkspaceScreen(
                         onRoiChange = ::updateDraftRoi,
                         onResetRoi = { updateDraftRoi(RoiEditing.fullFrame(roiLimits)) },
                         onApplyRoi = ::applyDraftRoi,
-                        roiApplying = roiApplying || (hasSolarDraft && roiBusy),
+                        roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTracking.enabled)),
                         onAutoStretchToggle = { viewModel.setAutoStretch(it) },
                         onAutoExposureModeChange = { viewModel.setAutoExposureMode(it) },
                         awbMode = awbMode.ordinal,

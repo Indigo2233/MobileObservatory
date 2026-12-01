@@ -4,7 +4,7 @@ import com.indigo.mobileobservatory.camera.Roi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PlanetTrackingMode { OFF, SOFTWARE, CONTINUOUS, EDGE }
+enum class PlanetTrackingMode { OFF, SOFTWARE, CONTINUOUS }
 
 /** Image coordinates in the current hardware ROI and binning, before any display transform. */
 data class PlanetObservation(
@@ -45,28 +45,11 @@ object PlanetFraming {
         return Roi(offset(target.x, cropWidth, width), offset(target.y, cropHeight, height), cropWidth, cropHeight)
     }
 
-    /** The caller retains an edge target until motion and optical settling both finish. */
-    fun correction(mode: PlanetTrackingMode, width: Int, height: Int, target: PlanetObservation, crop: Roi? = null): PlanetAim? {
-        if (mode != PlanetTrackingMode.CONTINUOUS && mode != PlanetTrackingMode.EDGE) return null
-        if (crop != null && !fits(crop, target)) return null
+    /** Coordinates refer to the fixed hardware readout, independent of the moving file crop. */
+    fun correction(width: Int, height: Int, target: PlanetObservation): PlanetAim? {
         val cx = (width - 1) / 2.0
         val cy = (height - 1) / 2.0
-        if (mode == PlanetTrackingMode.CONTINUOUS) {
-            return if (abs(target.x - cx) > maxOf(3.0, width * .05) ||
-                abs(target.y - cy) > maxOf(3.0, height * .05)) PlanetAim(cx, cy) else null
-        }
-        // At the destination both the measured disk and the cutout fit with spare travel.
-        fun opposite(position: Double, center: Double, disk: Double, window: Int): Double {
-            val diskTravel = center - disk - 3
-            val windowTravel = center - (window - 1) / 2.0
-            // Full-readout recording keeps the output fixed; use the space between the planet
-            // and the readout edge on that axis, even when the software crop cannot move.
-            val travel = if (windowTravel < 4) diskTravel else minOf(diskTravel, windowTravel)
-            if (travel < 4 || abs(position - center) < .85 * travel) return position
-            return center + (if (position < center) 1 else -1) * .70 * travel
-        }
-        val x = opposite(target.x, cx, target.halfWidth, crop?.width ?: 0)
-        val y = opposite(target.y, cy, target.halfHeight, crop?.height ?: 0)
-        return if (x != target.x || y != target.y) PlanetAim(x, y) else null
+        return if (abs(target.x - cx) > maxOf(3.0, width * .05) ||
+            abs(target.y - cy) > maxOf(3.0, height * .05)) PlanetAim(cx, cy) else null
     }
 }

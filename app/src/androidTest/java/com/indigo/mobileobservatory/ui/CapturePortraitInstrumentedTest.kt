@@ -153,14 +153,41 @@ class CapturePortraitInstrumentedTest {
             compose.onNodeWithText(app.getString(R.string.planet_track_title)).performScrollTo().performClick()
         }
         openMenu()
-        compose.onNodeWithText(app.getString(R.string.planet_track_soft)).performClick()
+        val follow = compose.onNodeWithText(app.getString(R.string.planet_track_soft))
+        val advanced = compose.onNodeWithText(app.getString(R.string.wfc_advanced))
+        val mount = compose.onNodeWithText(app.getString(R.string.planet_track_continuous))
+        val interval = compose.onNodeWithText(app.getString(R.string.planet_track_interval, 500))
+        follow.assertIsOff().performClick().assertIsOn()
         compose.waitUntil(12_000) { vm.planetTracking.ui.value.crop != null }
-        compose.onNodeWithText(app.getString(R.string.planet_track_done)).performClick()
+        val framing = vm.planetTracking.ui.value
+        val crop = requireNotNull(framing.crop)
+        compose.onNodeWithText(app.getString(R.string.planet_track_sizes, framing.width, framing.height,
+            crop.width / framing.outputBin, crop.height / framing.outputBin)).assertIsDisplayed()
+        mount.assertIsOff()
+        interval.assertDoesNotExist()
+        evidence("planet-default")
+        advanced.performScrollTo().performClick()
+        interval.performScrollTo().performClick().assertIsSelected()
+        assertEquals(500, vm.planetTracking.ui.value.detectionIntervalMs)
+        compose.waitUntil(12_000) { vm.planetTracking.ui.value.crop != null }
+        evidence("planet-advanced")
+        compose.onNodeWithText(app.getString(R.string.planet_track_readout)).performScrollTo().performClick()
+        compose.onNodeWithText("480x480").performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.roi_apply_current)).performScrollTo().performClick()
+        compose.waitUntil(12_000) {
+            val current = vm.planetTracking.ui.value
+            vm.roi.value.width == 480 && current.width == 480 && current.crop != null &&
+                current.detectionIntervalMs == 500
+        }
+        compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
         compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
         compose.waitUntil(8_000) { vm.isRecording.value && vm.recordingFrameCount.value > 2 }
         evidence("planet-tracking")
         openMenu()
-        compose.onNodeWithText(app.getString(R.string.planet_track_edge)).performClick()
+        follow.assertIsNotEnabled()
+        mount.assertIsNotEnabled()
+        advanced.performScrollTo().performClick()
+        interval.performScrollTo().assertIsNotEnabled().assertIsSelected()
         assertEquals(com.indigo.mobileobservatory.planet.PlanetTrackingMode.SOFTWARE, vm.planetTracking.ui.value.mode)
         compose.onNodeWithText(app.getString(R.string.planet_track_done)).performClick()
         compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).performClick()

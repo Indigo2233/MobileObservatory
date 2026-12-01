@@ -38,7 +38,7 @@ class PlanetTracker {
         lastTimestamp = null
     }
 
-    fun measure(frame: FrameData, traits: PixelTraits? = null): PlanetObservation? {
+    fun measure(frame: FrameData, traits: PixelTraits? = null, sinceMeasurementMs: Long = 0): PlanetObservation? {
         if (frameWidth != frame.width || frameHeight != frame.height || format != frame.pixelFormat ||
             generation != frame.captureGeneration || layout != traits) {
             reset()
@@ -77,8 +77,11 @@ class PlanetTracker {
             return null
         }
         // One stationary disk must persist. A jump, abrupt size change or loss starts a new lock.
+        // With sparse measurements a slowly drifting disk travels several extra pixels.
+        // Limit that allowance to one radius: a distant lookalike still needs a fresh lock.
+        val driftAllowance = if (prior == null) 0.0 else minOf(prior.radius, sinceMeasurementMs.coerceIn(0, 500) * .02)
         val consistent = prior != null && detected.radius in prior.radius * .65..prior.radius * 1.55 &&
-            hypot(detected.x - prior.x, detected.y - prior.y) <= maxOf(4.0, prior.radius * .8)
+            hypot(detected.x - prior.x, detected.y - prior.y) <= maxOf(4.0, prior.radius * .8) + driftAllowance
         confirmations = if (consistent) minOf(confirmations + 1, 3) else 1
         if (confirmations < 3) return null
         if (acquired == null) acquired = detected

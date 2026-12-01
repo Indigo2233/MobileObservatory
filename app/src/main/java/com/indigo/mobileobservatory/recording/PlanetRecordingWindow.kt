@@ -45,19 +45,3 @@ internal class PlanetRecordingWindow(
         }
     }
 }
-
-/** All inputs use the callback's monotonic arrival time. Time limits count only open intervals. */
-internal class PlanetRecordingClock(private val startMs: Long) {
-    private var pausedAt: Long? = null
-    private var pausedMs = 0L
-
-    fun elapsed(nowMs: Long, paused: Boolean): Long {
-        val startOfPause = pausedAt
-        if (paused && startOfPause == null) pausedAt = nowMs
-        if (!paused && startOfPause != null) {
-            pausedMs += (nowMs - startOfPause).coerceAtLeast(0)
-            pausedAt = null
-        }
-        return ((pausedAt ?: nowMs) - startMs - pausedMs).coerceAtLeast(0)
-    }
-}

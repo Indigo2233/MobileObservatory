@@ -78,7 +78,7 @@ class VirtualCamera(val observatory: VirtualObservatory, private val sky: ByteAr
         val brightness = sqrt(currentExposureUs / 500_000.0) * 2.0.pow((currentGain - 100) / 100.0)
         planetOrigin?.let { origin ->
             // Magnified planet field, anchored in the sky. A timed axis movement moves the disk
-            // oppositely in the image. Start near one edge so edge-return is testable immediately.
+            // oppositely in the image. Start off-center so a centering correction is visible.
             val cx = w * .5 - (snapshot.x - origin.x) * 1.75
             val cy = h * .79 - (snapshot.y - origin.y) * 1.75
             val radius = 24

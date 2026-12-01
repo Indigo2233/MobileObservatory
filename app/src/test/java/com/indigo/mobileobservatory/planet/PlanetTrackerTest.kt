@@ -8,7 +8,6 @@ import com.indigo.mobileobservatory.stacking.SampleAlignment
 import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
-import kotlin.math.abs
 
 class PlanetTrackerTest {
     private fun positioned(width: Int, height: Int, fraction: Double, p: PlanetObservation, bin: Int = 1): Roi {
@@ -208,44 +207,10 @@ class PlanetTrackerTest {
         assertEquals(0, PlanetFraming.size(7, 64, .5, outputBin = 4).width)
     }
 
-    @Test fun edgeMovesToTheOppositeSafeSideAndContinuousUsesDeadband() {
-        val width = 256
-        val height = 128
-        val crop = PlanetFraming.size(width, height, .5)
+    @Test fun centeringUsesTheHardwareReadoutAndIgnoresSmallDrift() {
         val center = PlanetObservation(127.5, 63.5, 10.0)
-        fun aim(mode: PlanetTrackingMode, p: PlanetObservation) =
-            PlanetFraming.correction(mode, width, height, p, positioned(width, height, .5, p))
-        assertNull(aim(PlanetTrackingMode.CONTINUOUS, center.copy(x = 132.0)))
-        assertNull(aim(PlanetTrackingMode.EDGE, center.copy(x = 150.0)))
-        for (sign in listOf(-1, 1)) {
-            val edge = center.copy(x = center.x + sign * 60.0, y = center.y + sign * 30.0)
-            val target = requireNotNull(aim(PlanetTrackingMode.EDGE, edge))
-            assertTrue((target.x - center.x) * sign < 0 && (target.y - center.y) * sign < 0)
-            assertTrue(target.x > crop.width / 2 && target.x < width - crop.width / 2)
-            assertTrue(target.y > crop.height / 2 && target.y < height - crop.height / 2)
-            assertNull(aim(PlanetTrackingMode.EDGE, center.copy(x = target.x, y = target.y)))
-            assertEquals(PlanetAim(center.x, center.y), aim(PlanetTrackingMode.CONTINUOUS, edge))
-            assertNull(aim(PlanetTrackingMode.SOFTWARE, edge))
-            assertNull(aim(PlanetTrackingMode.OFF, edge))
-        }
-        val east = requireNotNull(aim(PlanetTrackingMode.EDGE, center.copy(x = 190.0)))
-        assertTrue(abs(east.y - center.y) < .01)
-    }
-
-    @Test fun fullHardwareReadoutCanReturnThePlanetWithoutAMovingSoftwareWindow() {
-        val w = 128
-        val h = 64
-        val center = PlanetObservation(63.5, 31.5, 9.0)
-        for (fraction in listOf(.97, 1.0)) {
-            fun aim(p: PlanetObservation) = PlanetFraming.correction(PlanetTrackingMode.EDGE,
-                w, h, p, positioned(w, h, fraction, p))
-            assertNull(aim(center))
-            val left = center.copy(x = 16.0)
-            val target = requireNotNull(aim(left))
-            assertTrue(target.x > center.x && target.x + left.radius + 2 < w)
-            assertEquals(left.y, target.y, .001)
-            assertNull(aim(center.copy(x = target.x)))
-            assertNull(aim(center.copy(x = 6.0)))
-        }
+        assertNull(PlanetFraming.correction(256, 128, center.copy(x = 132.0)))
+        assertEquals(PlanetAim(center.x, center.y), PlanetFraming.correction(256, 128, center.copy(y = 80.0)))
+        assertEquals(PlanetAim(center.x, center.y), PlanetFraming.correction(256, 128, center.copy(x = 50.0)))
     }
 }

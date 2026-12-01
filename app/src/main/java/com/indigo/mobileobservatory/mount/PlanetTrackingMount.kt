@@ -149,15 +149,13 @@ internal class PlanetTrackingMount(private val pulseAndSettle: suspend (MountDir
     }
 
     /** Apply at most one axis from this observation. The caller must remeasure after settling. */
-    suspend fun correct(cal: GuideCalibration, dx: Float, dy: Float, edge: Boolean): Boolean {
+    suspend fun correct(cal: GuideCalibration, dx: Float, dy: Float): Boolean {
         check(cal === currentCalibration) { "Calibrate with this main camera first." }
         val (eastMs, northMs) = checkNotNull(guide.projectError(cal, dx, dy))
         check(eastMs.isFinite() && northMs.isFinite()) { "Invalid planetary offset." }
-        val gain = if (edge) 1f else .65f
-        val cap = if (edge) 5000 else 350
         val ra = abs(eastMs) * cal.eastRatePxPerSec >= abs(northMs) * cal.northRatePxPerSec
         val signedMs = if (ra) eastMs else northMs
-        val ms = (abs(signedMs) * gain).coerceAtMost(cap.toFloat()).roundToInt()
+        val ms = (abs(signedMs) * .65f).coerceAtMost(350f).roundToInt()
         if (ms < 20) return false
         val direction = if (ra) {
             if (signedMs > 0) MountDirection.EAST else MountDirection.WEST

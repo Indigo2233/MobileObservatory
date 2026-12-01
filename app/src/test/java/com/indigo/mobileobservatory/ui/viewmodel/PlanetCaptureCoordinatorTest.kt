@@ -43,9 +43,6 @@ class PlanetCaptureCoordinatorTest {
         repeat(5) { assertTrue(continuous.converging(250.0, 250.0 + (it % 2) * .5, moved = true)) }
         assertFalse(continuous.converging(250.5, 250.0, moved = true))
 
-        val edge = PlanetCorrectionTrend(2)
-        assertTrue(edge.converging(300.0, 300.0, moved = true))
-        assertFalse(edge.converging(300.0, 300.0, moved = true))
     }
 
     private class Rig(val time: TestScope, val selected: PlanetTrackingMode) {
@@ -54,6 +51,7 @@ class PlanetCaptureCoordinatorTest {
         var visible = true
         var recording = false
         var readoutAgeMs = 0L
+        var generation = 0L
         var lastPulseEnd = 0L
         var id = 0L
         val gatesAtPulse = mutableListOf<Boolean>()
@@ -78,7 +76,7 @@ class PlanetCaptureCoordinatorTest {
             if (visible) for (j in -5..5) for (i in -5..5) if (i*i + j*j <= 25) {
                 bytes[(y.roundToInt() + j) * 128 + x.roundToInt() + i] = 160.toByte()
             }
-            val output = coordinator.onFrame(FrameData(bytes, 128, 96, PixelFormat.MONO8, ++id, id * 40),
+            val output = coordinator.onFrame(FrameData(bytes, 128, 96, PixelFormat.MONO8, ++id, id * 40, captureGeneration = generation),
                 null, recording, 10000L, readoutAgeMs)
             time.runCurrent()
             time.advanceTimeBy(40)
@@ -87,7 +85,7 @@ class PlanetCaptureCoordinatorTest {
 
         fun calibrate() {
             coordinator.configure(selected, .5)
-            repeat(5) { frame() }
+            repeat(20) { frame() }
             coordinator.arm()
             for (i in 0..2000) {
                 frame()
@@ -98,31 +96,92 @@ class PlanetCaptureCoordinatorTest {
         }
     }
 
-    @Test fun edgeBlocksTriggerFrameUntilTheDiskIsStableAcrossTheField() = runTest {
-        val r = Rig(this, PlanetTrackingMode.EDGE)
-        r.calibrate()
+    @Test fun throttlesMeasurementsWhilePassingEachFrameAndResumesAfterLoss() = runTest {
+        val r = Rig(this, PlanetTrackingMode.SOFTWARE)
+        r.coordinator.configure(PlanetTrackingMode.SOFTWARE, .5, 200)
+        // At 25 fps only frame 1, 6 and 11 confirm the initial target.
+        repeat(10) { assertTrue(r.frame().pause) }
+        val initial = requireNotNull(r.frame().crop)
         r.recording = true
-        assertFalse(r.frame().pause)
-        var firstHeld: PlanetCaptureFrame
-        do {
-            r.x += 1.0
-            firstHeld = r.frame()
-        } while (!firstHeld.pause && r.x < 107)
-        assertTrue(firstHeld.pause)
-        assertEquals(PlanetPhase.RETURNING, r.coordinator.ui.value.phase)
-        // Completed frames can sit in an SDK queue before they reach the camera callback.
-        r.readoutAgeMs = 350
-        var output = firstHeld
-        repeat(350) { if (output.pause) output = r.frame() }
-        assertFalse(r.coordinator.ui.value.detail, output.pause)
-        assertTrue(r.x < 54)
-        assertEquals(64, output.crop!!.width)
-        assertTrue(r.gatesAtPulse.isNotEmpty() && r.gatesAtPulse.all { it })
-        assertTrue(r.time.testScheduler.currentTime - r.lastPulseEnd >= r.readoutAgeMs + 180 + 10)
-        r.coordinator.recordingStopped()
+        r.x += 2
+        repeat(4) { assertEquals(initial, r.frame().crop) }
+        val moved = requireNotNull(r.frame().crop)
+        assertTrue(moved.x > initial.x)
+        r.visible = false
+        repeat(10) {
+            val frame = r.frame()
+            assertFalse(frame.pause)
+            assertEquals(moved, frame.crop)
+        }
+        assertEquals(PlanetPhase.SEARCH, r.coordinator.ui.value.phase)
+        assertTrue(r.coordinator.recordingFrame().pause)
+        r.visible = true
+        r.x += 5
+        repeat(15) { assertFalse(r.frame().pause) }
+        val latest = r.coordinator.recordingFrame()
+        assertTrue(latest.crop!!.x > moved.x)
+        r.coordinator.configure(PlanetTrackingMode.SOFTWARE, .5, 500)
+        assertEquals(latest, r.coordinator.recordingFrame())
+        assertEquals(500, r.coordinator.ui.value.detectionIntervalMs)
+        r.coordinator.reset()
     }
 
-    @Test fun continuousKeepsWritingDuringPulsesAndHoldsOnTargetLoss() = runTest {
+    @Test fun aLongExposureIsMeasuredOnEveryArrivalAndLayoutCannotChangeMidClip() = runTest {
+        val r = Rig(this, PlanetTrackingMode.SOFTWARE)
+        r.coordinator.configure(PlanetTrackingMode.SOFTWARE, .5, 500)
+        repeat(3) { r.frame(); advanceTimeBy(1000) }
+        assertFalse(r.coordinator.recordingFrame().pause)
+        r.recording = true
+        assertNotNull(r.frame().crop)
+        r.generation++
+        repeat(20) { assertNull(r.frame().crop) }
+        r.coordinator.recordingStopped()
+        r.recording = false
+        repeat(3) { r.frame(); advanceTimeBy(1000) }
+        assertFalse(r.coordinator.recordingFrame().pause)
+    }
+
+    @Test fun settingsRestartKeepsCropAndCadenceButRequiresANewLock() = runTest {
+        val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
+        r.coordinator.configure(PlanetTrackingMode.CONTINUOUS, 2.0 / 3, 100)
+        repeat(10) { r.frame() }
+        assertNotNull(r.coordinator.recordingFrame().crop)
+        r.coordinator.arm()
+        r.coordinator.reset(keepSoftwareTracking = true)
+        r.generation++
+        val searching = r.coordinator.ui.value
+        assertEquals(PlanetTrackingMode.SOFTWARE, searching.mode)
+        assertEquals(PlanetPhase.SEARCH, searching.phase)
+        assertEquals(2.0 / 3, searching.fraction, .0001)
+        assertEquals(100, searching.detectionIntervalMs)
+        assertNull(searching.crop)
+        assertTrue(r.coordinator.recordingFrame().pause)
+        assertTrue(r.frame().pause)
+        repeat(9) { r.frame() }
+        assertEquals(PlanetPhase.SOFTWARE, r.coordinator.ui.value.phase)
+        assertFalse(r.coordinator.recordingFrame().pause)
+        r.coordinator.reset()
+        r.coordinator.reset(keepSoftwareTracking = true)
+        assertEquals(PlanetTrackingMode.OFF, r.coordinator.ui.value.mode)
+    }
+
+    @Test fun stoppingTheMountKeepsRecordingAtTheCurrentCrop() = runTest {
+        val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
+        r.calibrate()
+        r.recording = true
+        val before = r.frame()
+        assertFalse(before.pause)
+        r.coordinator.leaveCapture()
+        val count = r.gatesAtPulse.size
+        assertEquals(PlanetTrackingMode.SOFTWARE, r.coordinator.ui.value.mode)
+        assertEquals(before, r.frame())
+        repeat(12) { r.x += 1; assertFalse(r.frame().pause) }
+        repeat(65) { assertFalse(r.frame().pause) }
+        assertTrue(r.coordinator.recordingFrame().crop!!.x > before.crop!!.x)
+        assertEquals(count, r.gatesAtPulse.size)
+    }
+
+    @Test fun continuousKeepsWritingDuringPulsesAndStopsMovingOnTargetLoss() = runTest {
         val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
         r.calibrate()
         r.recording = true
@@ -130,12 +189,11 @@ class PlanetCaptureCoordinatorTest {
         repeat(65) { r.frame() }
         assertTrue(r.gatesAtPulse.isNotEmpty() && r.gatesAtPulse.none { it })
         r.visible = false
-        assertTrue(r.frame().pause)
-        repeat(80) { r.frame() }
+        repeat(80) { assertFalse(r.frame().pause) }
         assertEquals(PlanetPhase.FAILED, r.coordinator.ui.value.phase)
         val count = r.gatesAtPulse.size
         r.visible = true
-        repeat(24) { assertTrue(r.frame().pause) }
+        repeat(24) { assertFalse(r.frame().pause) }
         assertEquals(count, r.gatesAtPulse.size)
         r.coordinator.reset()
     }

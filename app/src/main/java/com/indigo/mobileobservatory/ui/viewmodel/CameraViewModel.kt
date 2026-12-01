@@ -75,7 +75,7 @@ import com.indigo.mobileobservatory.util.ImageUtils
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
-import com.indigo.mobileobservatory.recording.PlanetRecordingClock
+import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.recording.Mp4Writer
 import com.indigo.mobileobservatory.recording.PSERWriter
 import com.indigo.mobileobservatory.recording.SERWriter
@@ -766,9 +766,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private data class RawRecordingLayout(val width: Int, val height: Int, val format: PixelFormat, val traits: PixelTraits)
     @Volatile private var rawRecordingLayout: RawRecordingLayout? = null
     private val recordingEnqueueLock = Any()
-    internal data class QueuedSample(val frame: FrameData, val readoutUtc: Instant?, val activeMs: Long)
-    private class RecordingAdmission(val window: PlanetRecordingWindow?, startedMs: Long) {
-        val clock = PlanetRecordingClock(startedMs)
+    internal data class QueuedSample(val frame: FrameData, val readoutUtc: Instant?, val elapsedMs: Long)
+    private class RecordingAdmission(val window: PlanetRecordingWindow?, val startedMs: Long) {
+        // An incompatible frame ends this writer once. Set under recordingEnqueueLock.
+        @Volatile var layoutChanged = false
     }
     @Volatile private var recordingAdmission: RecordingAdmission? = null
     private val recordWriteQueue = LinkedBlockingQueue<QueuedSample>(RECORD_QUEUE_CAPACITY)
@@ -1666,8 +1667,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun stopMountMotion() {
         _mountStopSignal.value += 1L
         mountModule.stopMountMotion()
-        planetTracking.reset()
-        stopTrackedRecording()
+        // The global mount stop disarms corrections; the camera can finish the same clip.
+        planetTracking.leaveCapture()
         if (SequenceFeature.ENABLED && sequenceRuntime.running()) sequenceRuntime.pauseForMountStop()
         stopGuideOperations()
         _guideStatus.value = app.getString(R.string.guiding_stopped)
@@ -2754,10 +2755,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         guideAcquisition.withMotion(camera) { guideTasks.pulse(direction, durationMs) }
     }
 
-    private fun invalidatePreviewRun() {
+    private fun invalidatePreviewRun(keepPlanetFraming: Boolean = false) {
         synchronized(planetFrameLock) {
             previewEpoch.invalidate()
-            planetTracking.reset()
+            planetTracking.reset(keepSoftwareTracking = keepPlanetFraming)
         }
         stopTrackedRecording()
     }
@@ -2766,6 +2767,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         synchronized(recordingLifecycleLock) {
             if (_isRecording.value && recordingAdmission?.window != null) stopRecording()
         }
+    }
+
+    internal fun configurePlanetTracking(mode: PlanetTrackingMode, fraction: Double, detectionIntervalMs: Int) =
+        synchronized(recordingLifecycleLock) {
+            if (!_isRecording.value && !_recordingFinalizing.value)
+                planetTracking.configure(mode, fraction, detectionIntervalMs)
+        }
+
+    internal fun armPlanetTracking() = synchronized(recordingLifecycleLock) {
+        if (!_isRecording.value && !_recordingFinalizing.value) planetTracking.arm()
     }
 
     private fun planetOutputBin(): Int = when (_recordFormat.value) {
@@ -2786,12 +2797,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             !(SequenceFeature.ENABLED && sequenceRuntime.running())
     }
 
-    private fun startPreview() {
+    private fun startPreview(keepPlanetFraming: Boolean = false) {
         val cam = cameraManager.activeCamera ?: return
         _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
         stopTrackedRecording()
         val runEpoch = synchronized(planetFrameLock) {
-            planetTracking.reset()
+            planetTracking.reset(keepSoftwareTracking = keepPlanetFraming)
             previewEpoch.nextRun()
         }
         clearDisplayedScienceFrame()
@@ -2908,17 +2919,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         readoutAgeMs, planetOutputBin())
                 }
 
-                if (isSimulationCamera(cam) && admission?.window != null) {
-                    synchronized(recordingEnqueueLock) {
-                        if (admission === recordingAdmission && _isRecording.value) {
-                            val crop = admission.window.position(planetFrame.crop, frame.width, frame.height)
-                            val skip = planetFrame.pause || crop == null
-                            _recordingDurationMs.value = admission.clock.elapsed(arrivalMs, skip)
-                            if (!skip) _recordingFrameCount.value += 1
-                        }
-                    }
-                }
-
                 // Science receives private raw bytes before display/capture binning and before
                 // PreviewPipeline takes ownership. Recording keeps its separate bounded copy.
                 stackFrameGeometry = Triple(interpretedFrame.width, interpretedFrame.height, interpretedFrame.pixelFormat)
@@ -2949,6 +2949,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val softwareBin = if (processed.data === interpretedFrame.data) 1 else softwareBinning.factor
+                if (isSimulationCamera(cam) && admission?.window != null) {
+                    val simulatedInput = if (planetOutputBin() == 1) interpretedFrame else processed
+                    synchronized(recordingEnqueueLock) {
+                        if (admission === recordingAdmission && _isRecording.value &&
+                            recordingCrop(admission, planetFrame, simulatedInput) != null) {
+                            _recordingDurationMs.value = (arrivalMs - admission.startedMs).coerceAtLeast(0)
+                            _recordingFrameCount.value += 1
+                        }
+                    }
+                }
                 fulfillFrameSnapshot(interpretedFrame, processed, traits, runEpoch)
 
                 // Retain the science frame behind the picture on screen. A still is
@@ -3358,8 +3368,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun invalidateStackSettings(layoutChanged: Boolean = false) {
-        invalidatePreviewRun()
+    private fun invalidateStackSettings(layoutChanged: Boolean = false, keepPlanetFraming: Boolean = false) {
+        invalidatePreviewRun(keepPlanetFraming)
         stacking.live.invalidate("settings_changed")
         scienceProvenance.clear()
         _scienceCaptureReady.value = false
@@ -3378,7 +3388,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun changeCaptureSettings(cam: Camera, layoutChanged: Boolean = false, onFinished: () -> Unit = {},
                                       onFailure: (Throwable) -> Unit = {}, action: suspend () -> Unit) {
         pendingCaptureChanges.incrementAndGet()
-        invalidateStackSettings(layoutChanged)
+        invalidateStackSettings(layoutChanged, keepPlanetFraming = true)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 applyCaptureSettingsAndRestart(cam, action)
@@ -3402,7 +3412,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             finishing?.awaitCompletion()
             if (cameraManager.activeCamera !== cam) return@withLock
             val restart = cam.isCapturing.value
-            invalidatePreviewRun()
+            invalidatePreviewRun(keepPlanetFraming = true)
             if (restart) cam.stopCapture()
             try {
                 action()
@@ -3416,7 +3426,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             } finally {
-                if (restart && cameraManager.activeCamera === cam && !_previewPaused.value) startPreview()
+                if (restart && cameraManager.activeCamera === cam && !_previewPaused.value) startPreview(keepPlanetFraming = true)
             }
         }
     }
@@ -3428,16 +3438,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // Caller holds recordingEnqueueLock. A missed detection supplies the last valid window.
+    // A null or incompatible window here means the original writer layout no longer applies.
+    private fun recordingCrop(admission: RecordingAdmission, planet: PlanetCaptureFrame, frame: FrameData): Roi? {
+        if (admission.layoutChanged) return null
+        val window = admission.window ?: return null
+        window.position(planet.crop, frame.width, frame.height)?.let { return it }
+        admission.layoutChanged = true
+        viewModelScope.launch(Dispatchers.Default) {
+            synchronized(recordingLifecycleLock) {
+                if (admission === recordingAdmission && _isRecording.value) {
+                    stopRecording()
+                    _statusMessage.value = app.getString(R.string.planet_record_layout_changed)
+                }
+            }
+        }
+        return null
+    }
+
     private fun enqueueRecordingFrame(
         frame: FrameData, admission: RecordingAdmission?, planet: PlanetCaptureFrame, arrivalMs: Long,
         readoutUtc: Instant?, cadence: SolarFrameCadence? = null, deliveredAtNs: Long = 0L
     ): Unit = synchronized(recordingEnqueueLock) {
         if (!_isRecording.value || admission == null || admission !== recordingAdmission || cadence !== solarRecordingCadence) return
-        val window = admission.window
-        val crop = window?.position(planet.crop, frame.width, frame.height)
-        val paused = window != null && (planet.pause || crop == null)
-        val activeMs = admission.clock.elapsed(arrivalMs, paused)
-        if (paused) return
+        val crop = if (admission.window == null) null else recordingCrop(admission, planet, frame) ?: return
+        val elapsedMs = (arrivalMs - admission.startedMs).coerceAtLeast(0)
         if (recordWriteQueue.remainingCapacity() == 0) { reportRecordingDrop(); return }
         val width = crop?.width ?: frame.width
         val height = crop?.height ?: frame.height
@@ -3454,7 +3479,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val copy = recordBufferPool.acquire(size)
         if (crop == null) System.arraycopy(frame.data, 0, copy, 0, size)
         else PlanetRecordingWindow.copyRows(frame, crop, copy)
-        val sample = QueuedSample(frame.copy(data = copy, width = width, height = height), readoutUtc, activeMs)
+        val sample = QueuedSample(frame.copy(data = copy, width = width, height = height), readoutUtc, elapsedMs)
         if (!recordWriteQueue.offer(sample)) {
             recordBufferPool.release(copy)
             reportRecordingDrop()
@@ -3514,7 +3539,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     else -> error("recording_writer_unavailable")
                 }
-                _recordingDurationMs.value = sample.activeMs
+                _recordingDurationMs.value = sample.elapsedMs
                 val limit = _recordLimit.value
                 val shouldStop = when (limit.type) {
                     RecordLimitType.FRAMES -> _recordingFrameCount.value >= limit.value
@@ -3544,10 +3569,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onFinished = { outcome -> synchronized(recordingLifecycleLock) {
                 if (recordingWriteSession === session) {
                     val stoppedByUser = recordingSaveToGallery && !limitReached
+                    val layoutChanged = recordingAdmission?.layoutChanged == true
                     finishRecordingResources(outcome)
                     recordingWriteSession = null
                     _recordingFinalizing.value = false
-                    if (outcome.succeeded && stoppedByUser) _statusMessage.value = app.getString(R.string.recording_stopped)
+                    if (outcome.succeeded && stoppedByUser) _statusMessage.value = app.getString(
+                        if (layoutChanged) R.string.planet_record_layout_changed else R.string.recording_stopped)
                 }
             } }
         )
@@ -3693,7 +3720,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * the camera, which takes seconds — never run it on the UI thread, and
      * ignore taps while one switch is still in flight.
      */
-    fun setPixelFormat(format: PixelFormat) {
+    fun setPixelFormat(format: PixelFormat): Unit = synchronized(recordingLifecycleLock) {
+        if (trackedReadoutLocked()) return
         val cam = cameraManager.activeCamera ?: return
         if (pixelFormatSwitching) return
         pixelFormatSwitching = true
@@ -3722,7 +3750,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setReadoutMode(mode: ReadoutMode) {
+    fun setReadoutMode(mode: ReadoutMode): Unit = synchronized(recordingLifecycleLock) {
+        if (trackedReadoutLocked()) return
         val cam = cameraManager.activeCamera ?: return
         changeCaptureSettings(cam, layoutChanged = true) {
             cam.setReadoutMode(mode)
@@ -3944,7 +3973,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun cameraSettingsId(info: CameraInfo): String =
         listOf(info.name, info.serialNumber.ifBlank { "unknown" }).joinToString("_")
 
-    fun setRoi(roi: Roi) {
+    private fun trackedReadoutLocked(): Boolean {
+        if (recordingAdmission?.window == null || !(_isRecording.value || _recordingFinalizing.value)) return false
+        _statusMessage.value = app.getString(R.string.planet_record_finish_before_layout)
+        return true
+    }
+
+    fun setRoi(roi: Roi): Unit = synchronized(recordingLifecycleLock) {
+        if (trackedReadoutLocked()) return
         val cam = cameraManager.activeCamera ?: return
         if (roi == cam.currentRoi || !roiApplyInFlight.compareAndSet(false, true)) return
         _roiApplying.value = true
@@ -3960,7 +3996,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun resetRoi() {
+    fun resetRoi(): Unit = synchronized(recordingLifecycleLock) {
+        if (trackedReadoutLocked()) return
         val cam = cameraManager.activeCamera ?: return
         if (!roiApplyInFlight.compareAndSet(false, true)) return
         _roiApplying.value = true
@@ -3976,7 +4013,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile private var binningSwitching = false
 
-    fun setBinning(bin: Int) {
+    fun setBinning(bin: Int): Unit = synchronized(recordingLifecycleLock) {
+        if (trackedReadoutLocked()) return
         val cam = cameraManager.activeCamera ?: return
         if (binningSwitching) return
         val requested = bin.coerceAtLeast(1)
@@ -4366,7 +4404,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _statusMessage.value = app.getString(R.string.planet_record_wait_lock)
                 return
             }
-            RecordingAdmission(PlanetRecordingWindow(source.first, source.second, roi, 1), started)
+            RecordingAdmission(PlanetRecordingWindow(source.first, source.second, roi, planetOutputBin()), started)
         }
         recordingAdmission = admission
         _recordingFrameCount.value = 0; _recordingDurationMs.value = 0; _recordingBytes.value = 0

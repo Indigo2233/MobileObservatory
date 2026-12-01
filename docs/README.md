@@ -43,7 +43,7 @@ WF 本轮实现细节与证据边界：
 | [`PLAYERONE_CAMERA_PLAN.md`](PLAYERONE_CAMERA_PLAN.md) | M0–M4 | 单机真机基本通过；双路无第二台暂缓。升级 SDK 前看 [archive SONAME](archive/PLAYERONE_CAMERA_PLAN.md) |
 | [`CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md`](CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md) | M1–M4 | 天文相机增益真机。单反 ISO 改走 DSLR 方案 |
 | [`EXPOSURE_CONTROL_FIX_PLAN.md`](EXPOSURE_CONTROL_FIX_PLAN.md) | M1–M4 | LX 量程与输入框真机 |
-| [行星拍摄追踪](PLANET_CAPTURE_TRACKING.md) | 软件 ROI、持续居中、触边暂停回移 | 真实帧率、回差、卷帘快门与运动前后的录像帧 |
+| [行星拍摄追踪](PLANET_CAPTURE_TRACKING.md) | 相机采集框、跟随录像框、可选赤道仪居中 | 长录温升、真实写入帧率、回差与卷帘形变 |
 
 ## 过程记录（archive）
 

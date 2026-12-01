@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="planet_record_wait_lock">Wait for a planet lock and finish mount calibration if selected.</string>
+    <string name="planet_record_wait_lock">Bring the planet inside the recording frame. If the mount is calibrating, wait until it finishes.</string>
+    <string name="planet_record_layout_changed">Camera output changed. This recording has ended.</string>
+    <string name="planet_record_finish_before_layout">Finish recording to change the camera readout.</string>
 </resources>
