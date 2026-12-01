@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="solar_product_hydrogen_clahe">Hα color with CLAHE</string>
+    <string name="solar_product_calcium_clahe">Calcium color with CLAHE</string>
+    <string name="solar_product_helium_clahe">Helium color with CLAHE</string>
+    <string name="solar_reconstruct_clahe_strength">CLAHE strength (%)</string>
+    <string name="solar_reconstruct_clahe_hint" formatted="false">0% turns off local enhancement. 100% uses the original MJSol’Ex strength.</string>
+    <string name="solar_reconstruct_tone">Display brightness</string>
+    <string name="solar_tone_standard">Standard</string>
+    <string name="solar_tone_darker">Darker</string>
+    <string name="solar_tone_brighter">Brighter</string>
+    <string name="solar_gallery_saved">Original PNG saved to the system gallery</string>
+    <string name="solar_gallery_failed">Unable to save the PNG to the system gallery</string>
+    <string name="solar_gallery_failed_count">%1$d PNG files could not be copied to the system gallery. Open the result and use Share → Save to system gallery to retry.</string>
+    <string name="solar_gallery_save">Save to system gallery</string>
+    <string name="media_share_original_zip">Share original file as ZIP</string>
+</resources>

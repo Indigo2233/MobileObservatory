@@ -287,6 +287,31 @@ class SolarScanFeatureTest {
     }
 
     @Test
+    fun clahePalettesWorkWithoutPlainPaletteAndPreserveLinearPixels() = directory { root ->
+        val source = File(root, "scan.ser")
+        SolarScanSimulator.generate(source, configuration(durationMs = 2_000, fps = 120.0),
+            SolarScanDirection.A_TO_B, width = 96, height = 32)
+        val palettes = setOf(
+            SolarOutputProduct.HYDROGEN_CLAHE_PNG,
+            SolarOutputProduct.CALCIUM_CLAHE_PNG,
+            SolarOutputProduct.HELIUM_CLAHE_PNG
+        )
+        val settings = SolarReconstructionSettings(products = palettes + SolarOutputProduct.LINEAR_PNG)
+        val mild = nativeReconstruct(source, settings, File(root, "mild"))
+        val off = nativeReconstruct(
+            source, settings.copy(claheStrength = 0, displayTone = SolarDisplayTone.DARKER), File(root, "off")
+        )
+        assertEquals(palettes, mild.extraProducts.keys)
+        assertEquals(palettes, off.extraProducts.keys)
+        assertEquals(3, mild.extraProducts.values.map { File(it).name }.toSet().size)
+        assertTrue(palettes.all {
+            File(checkNotNull(mild.pathFor(it))).length() > 0L &&
+                File(checkNotNull(off.pathFor(it))).length() > 0L
+        })
+        assertTrue(File(mild.linearPng!!).readBytes().contentEquals(File(off.linearPng!!).readBytes()))
+    }
+
+    @Test
     fun generatedSerIsDetectedReconstructedAndCommittedWithValidPaths() = directory { root ->
         val recordings = File(root, "recordings").apply { mkdirs() }
         val captures = File(root, "captures").apply { mkdirs() }
@@ -656,6 +681,8 @@ class SolarScanFeatureTest {
             dispersionAngstromPerPixel = -0.12,
             wingOffsetPixels = 2.5,
             cropFactor = 1.2,
+            claheStrength = 35,
+            displayTone = SolarDisplayTone.BRIGHTER,
             products = setOf(SolarOutputProduct.DISPLAY_PNG)
         )
         val lineSeed = SolarLineSeed(3, 2)

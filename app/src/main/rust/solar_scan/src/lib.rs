@@ -17,7 +17,7 @@ use mjsolex::pipeline::{
     View,
 };
 use mjsolex::{
-    BandingAxis, DisplaySettings, Framing, PhysicalFlat, Product, ScanSettings, SerReader,
+    BandingAxis, DisplaySettings, DisplayTone, Framing, PhysicalFlat, Product, ScanSettings, SerReader,
     Spectrum, Stretch, Trace,
 };
 
@@ -67,7 +67,8 @@ struct ReconstructionData {
     additional_paths: Vec<Option<String>>,
 }
 
-const EXTRA_PRODUCTS: [(i32, Product, bool, &str); 7] = [
+// Order matches the additional paths read by Kotlin.
+const EXTRA_PRODUCTS: [(i32, Product, bool, &str); 10] = [
     (8, Product::Gray, true, "enhanced"),
     (16, Product::Negative, false, "negative"),
     (32, Product::Eclipse, false, "eclipse"),
@@ -75,6 +76,9 @@ const EXTRA_PRODUCTS: [(i32, Product, bool, &str); 7] = [
     (128, Product::Calcium, false, "calcium-color"),
     (256, Product::Helium, false, "helium-color"),
     (512, Product::Doppler, false, "doppler"),
+    (1024, Product::Hydrogen, true, "halpha-clahe"),
+    (2048, Product::Calcium, true, "calcium-clahe"),
+    (4096, Product::Helium, true, "helium-clahe"),
 ];
 
 fn line_seed(column: i32, row: i32) -> Option<(usize, usize)> {
@@ -464,6 +468,8 @@ fn reconstruction(
     dispersion: f64,
     wing_offset: f64,
     crop_factor: f64,
+    clahe_strength: i32,
+    display_tone: i32,
     seed: Option<(usize, usize)>,
     chinese: bool,
     mut progress: impl FnMut(f32) -> bool,
@@ -471,6 +477,19 @@ fn reconstruction(
     if stride == 0 || !shift.is_finite() || !rotation.is_finite() {
         return Err(mjsolex::Error::InvalidStride);
     }
+    let clahe_strength = clahe_strength.clamp(0, 100) as u8;
+    let display_settings = DisplaySettings {
+        tone: match display_tone {
+            1 => DisplayTone::Darker,
+            2 => DisplayTone::Brighter,
+            _ => DisplayTone::Standard,
+        },
+    };
+    let selected = |product| {
+        EXTRA_PRODUCTS
+            .iter()
+            .any(|&(bit, candidate, _, _)| candidate == product && products & bit != 0)
+    };
     let banding = match scan_banding {
         0 => BandingAxis::Off,
         1 => BandingAxis::Slit,
@@ -534,7 +553,7 @@ fn reconstruction(
             .map_or_else(ProcessingMemory::default, ProcessingMemory::with_headroom),
         doppler: products & 512 != 0,
         wing_offset,
-        palettes: [products & 64 != 0, products & 128 != 0, products & 256 != 0],
+        palettes: [Product::Hydrogen, Product::Calcium, Product::Helium].map(selected),
         processing: ProcessingOptions {
             scan: ScanSettings {
                 banding,
@@ -550,7 +569,10 @@ fn reconstruction(
                 rotation_deg: rotation,
                 crop_factor: (crop_factor != 0.0).then_some(crop_factor),
             },
-            enhance: products & 8 != 0,
+            enhance: clahe_strength > 0
+                && EXTRA_PRODUCTS
+                    .iter()
+                    .any(|&(bit, _, enhanced, _)| enhanced && products & bit != 0),
             negative: products & 16 != 0,
             eclipse: products & 32 != 0,
             invert_prominences,
@@ -566,10 +588,11 @@ fn reconstruction(
         .and_then(|name| name.to_str())
         .unwrap_or("scan.ser")
         .to_owned();
-    let (images, correction_warnings) =
+    let (mut images, correction_warnings) =
         options.build(reader, source_name, trace, fwhm, wing_shift, |value| {
             progress(reconstruction_start + value * (0.86 - reconstruction_start))
         })?;
+    images.set_clahe_strength_percent(clahe_strength);
     if !progress(0.88) {
         return Err(mjsolex::Error::Cancelled);
     }
@@ -596,7 +619,7 @@ fn reconstruction(
             write_export(
                 &images,
                 output,
-                Export::Display(View::GRAY, DisplaySettings::default()),
+                Export::Display(View::GRAY, display_settings),
                 &format!("{stem}-display.png"),
             )
         })
@@ -625,13 +648,16 @@ fn reconstruction(
         if !progress(0.98) {
             return Err(mjsolex::Error::Cancelled);
         }
-        let view = View { product, enhanced };
+        let view = View {
+            product,
+            enhanced: enhanced && clahe_strength > 0,
+        };
         let path = (products & bit != 0 && images.views().any(|available| available == view))
             .then(|| {
                 write_export(
                     &images,
                     output,
-                    Export::Display(view, DisplaySettings::default()),
+                    Export::Display(view, display_settings),
                     &format!("{stem}-{suffix}.png"),
                 )
             })
@@ -1073,6 +1099,8 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
     dispersion: f64,
     wing_offset: f64,
     crop_factor: f64,
+    clahe_strength: i32,
+    display_tone: i32,
     seed_column: i32,
     seed_row: i32,
     chinese: bool,
@@ -1128,6 +1156,8 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
             dispersion,
             wing_offset,
             crop_factor,
+            clahe_strength,
+            display_tone,
             line_seed(seed_column, seed_row),
             chinese,
             &mut callback,

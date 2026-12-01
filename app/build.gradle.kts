@@ -206,6 +206,13 @@ val applyMjsolexScanQualityPatch by tasks.registering(ApplyGitPatch::class) {
     patchFile.set(file("../patches/mjsolex-scan-quality.patch"))
 }
 
+val applyMjsolexClaheStrengthPatch by tasks.registering(ApplyGitPatch::class) {
+    description = "Allows the app to scale the MJSol'Ex CLAHE blend."
+    dependsOn(applyMjsolexScanQualityPatch)
+    repository.set(rustMjsolexDirectory)
+    patchFile.set(file("../patches/mjsolex-clahe-strength.patch"))
+}
+
 val buildRustStackAccumulator by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the Rust deep-sky accumulator for the selected Android ABI."
@@ -325,7 +332,7 @@ val buildRustCalibration by tasks.registering(Exec::class) {
 val buildRustSolarScanCargo by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the MJSol'Ex Rust reconstruction JNI libraries."
-    dependsOn(applyMjsolexScanQualityPatch)
+    dependsOn(applyMjsolexClaheStrengthPatch)
     workingDir(rustSolarScanDirectory)
     inputs.files(
         fileTree(rustSolarScanDirectory) {
@@ -439,7 +446,7 @@ val buildRustCalibrationHost by tasks.registering(Exec::class) {
 val buildRustSolarScanHost by tasks.registering(Exec::class) {
     group = "verification"
     description = "Builds the MJSol'Ex Rust reconstruction core for host JVM tests."
-    dependsOn(applyMjsolexScanQualityPatch)
+    dependsOn(applyMjsolexClaheStrengthPatch)
     workingDir(rustSolarScanDirectory)
     inputs.files(
         fileTree(rustSolarScanDirectory) {

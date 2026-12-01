@@ -8,8 +8,12 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.indigo.mobileobservatory.R
 import java.io.File
+import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Share only provider content URIs with temporary read access. */
 fun mediaShareIntent(context: Context, files: List<File>): Intent {
@@ -53,5 +57,49 @@ fun writeMediaSharePreview(context: Context, source: File, bitmap: Bitmap, check
     } catch (failure: Throwable) {
         target.delete()
         throw failure
+    }
+}
+
+/** Wrap the original bytes as a file attachment for apps that recompress image shares. Call on IO. */
+internal fun writeOriginalMediaZip(context: Context, source: File, checkActive: () -> Unit = {}): File {
+    val directory = File(context.cacheDir, "media-share/originals")
+    check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
+    val expiry = System.currentTimeMillis() - 48 * 60 * 60 * 1_000L
+    directory.listFiles().orEmpty().filter { it.lastModified() < expiry }.forEach { expired ->
+        MediaUsageRegistry.withExclusiveAccess(expired) { expired.delete() }
+    }
+    val target = File(directory, "${source.nameWithoutExtension.take(80)}-${UUID.randomUUID()}.zip")
+    try {
+        MediaUsageRegistry.acquire(source, waitForExclusive = false).use {
+            val length = source.length()
+            require(source.isFile && length > 0)
+            checkActive()
+            ZipOutputStream(target.outputStream().buffered()).use { zip ->
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                zip.putNextEntry(ZipEntry(source.name))
+                copyMediaBytes(source, zip, length, checkActive)
+                zip.closeEntry()
+            }
+        }
+        checkActive()
+        return target
+    } catch (failure: Throwable) {
+        target.delete()
+        throw failure
+    }
+}
+
+internal fun copyMediaBytes(source: File, output: OutputStream, bytes: Long, checkActive: () -> Unit) {
+    val buffer = ByteArray(64 * 1024)
+    source.inputStream().use { input ->
+        var copied = 0L
+        while (true) {
+            checkActive()
+            val count = input.read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+            copied += count
+        }
+        check(copied == bytes)
     }
 }
