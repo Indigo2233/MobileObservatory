@@ -52,6 +52,49 @@ class PlanetTrackerTest {
         }
     }
 
+    @Test fun followsTheMovingDiskNotItsOffsetDiffuseHalo() {
+        val w = 384
+        val h = 256
+        val diskRadius = 18
+        val tracker = PlanetTracker()
+        for (i in 0..48) {
+            val cx = 84 + 3 * i
+            val cy = 128
+            val pixels = ByteArray(w * h) { index ->
+                val x = index % w - cx
+                val y = index / w - cy
+                // The low-level glow is brighter on the right side of the planet.
+                val halo = (13 - ((x - 20) * (x - 20) + (y - 10) * (y - 10)) / 240).coerceAtLeast(0)
+                val signal = if (x * x + y * y <= diskRadius * diskRadius) 184 else 0
+                (4 + halo + signal).toByte()
+            }
+            val disk = tracker.measure(FrameData(pixels, w, h, PixelFormat.BAYER_RG8, i.toLong(), i * 200L),
+                sinceMeasurementMs = 200)
+            if (i < 2) { assertNull(disk); continue }
+            requireNotNull(disk) { "lost at frame $i" }
+            assertEquals(cx.toDouble(), disk.x, .75)
+            assertEquals(cy.toDouble(), disk.y, .75)
+            assertEquals(diskRadius.toDouble(), disk.radius, 1.5)
+        }
+    }
+
+    @Test fun weakDiskSurvivesMultipleSaturatedDefectsInTheThresholdSample() {
+        val w = 120
+        val h = 80
+        val data = ByteArray(w * h) { i ->
+            val dx = i % w - 78
+            val dy = i / w - 43
+            (10 + (i % 3) + if (dx * dx + dy * dy <= 7 * 7) 12 else 0).toByte()
+        }
+        for (i in 34..114 step 8) data[i * data.size / 1024] = 255.toByte()
+        val tracker = PlanetTracker()
+        val disk = (1L..3L).map { tracker.measure(FrameData(data, w, h, PixelFormat.BAYER_RG8, it, it)) }.last()
+        requireNotNull(disk)
+        assertEquals(78.0, disk.x, 1.0)
+        assertEquals(43.0, disk.y, 1.0)
+        assertEquals(7.0, disk.radius, 1.5)
+    }
+
     @Test fun acquisitionRejectsTwoEqualDisksClippedDiskNoiseAndPointOnly() {
         val tracker = PlanetTracker()
         for (id in 1L..3L) assertNull(tracker.measure(frame(id, moonX = 115, moonRadius = 12)))
