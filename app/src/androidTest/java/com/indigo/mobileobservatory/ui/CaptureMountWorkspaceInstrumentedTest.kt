@@ -95,7 +95,7 @@ class CaptureMountWorkspaceInstrumentedTest {
     @Test fun virtualPlanetCorrectionUsesTheMainCameraAndKeepsRecording() {
         connect()
         compose.runOnIdle { vm.setExposure(100_000f) }
-        compose.waitUntil(10_000) { vm.exposureUs.value == 100_000f && vm.previewBitmap.value != null }
+        compose.waitUntil(10_000) { vm.exposureUs.value == 100_000f && vm.planetTracking.mountAvailable }
         compose.runOnIdle { vm.configurePlanetTracking(PlanetTrackingMode.CONTINUOUS, .5, 200) }
         compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.ARM }
         compose.runOnIdle { vm.armPlanetTracking() }

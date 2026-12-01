@@ -165,6 +165,16 @@ class PlanetCaptureCoordinatorTest {
         assertEquals(PlanetTrackingMode.OFF, r.coordinator.ui.value.mode)
     }
 
+    @Test fun settingsRestartKeepsAnUnarmedMountChoiceWithoutStartingMotion() = runTest {
+        val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
+        r.coordinator.reset(keepSoftwareTracking = true)
+        r.generation++
+        repeat(10) { r.frame() }
+        assertEquals(PlanetTrackingMode.CONTINUOUS, r.coordinator.ui.value.mode)
+        assertEquals(PlanetPhase.ARM, r.coordinator.ui.value.phase)
+        assertEquals(0L, r.lastPulseEnd)
+    }
+
     @Test fun stoppingTheMountKeepsRecordingAtTheCurrentCrop() = runTest {
         val r = Rig(this, PlanetTrackingMode.CONTINUOUS)
         r.calibrate()

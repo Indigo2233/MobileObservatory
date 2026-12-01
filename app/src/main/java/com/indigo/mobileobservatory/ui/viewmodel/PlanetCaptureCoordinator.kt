@@ -126,9 +126,15 @@ internal class PlanetCaptureCoordinator(
     }
 
     @Synchronized fun reset(keepSoftwareTracking: Boolean = false) {
-        val resume = keepSoftwareTracking && enabled
+        // A camera setting can finish restarting just after the user selected mount assist.
+        // Preserve an unarmed choice. Active calibration and pulses belong to the old readout.
+        val nextMode = when {
+            !keepSoftwareTracking || !enabled -> PlanetTrackingMode.OFF
+            drive == PlanetPhase.ARM && job == null -> mode
+            else -> PlanetTrackingMode.SOFTWARE
+        }
         disarmMount()
-        mode = if (resume) PlanetTrackingMode.SOFTWARE else PlanetTrackingMode.OFF
+        mode = nextMode
         layout = null
         format = null
         generation = null
@@ -138,8 +144,8 @@ internal class PlanetCaptureCoordinator(
         lastSeen = 0
         detector.reset()
         samples.value = PlanetSample(number = samples.value.number + 1)
-        admission = PlanetCaptureFrame(pause = resume)
-        mutableUi.value = PlanetCaptureUi(mode, fraction, if (resume) PlanetPhase.SEARCH else PlanetPhase.OFF,
+        admission = PlanetCaptureFrame(pause = enabled)
+        mutableUi.value = PlanetCaptureUi(mode, fraction, if (enabled) PlanetPhase.SEARCH else PlanetPhase.OFF,
             detectionIntervalMs = intervalMs)
     }
 
