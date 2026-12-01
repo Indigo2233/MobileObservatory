@@ -25,16 +25,16 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             roiX = cropInfo.offsetX, roiY = cropInfo.offsetY, binning = currentBin
         ) else null
     private val captureGeneration = CaptureGeneration()
+    private val captureIntent = AtomicLong()
     override val scienceCaptureGeneration get() = captureGeneration.scienceGeneration
     override val requiresHighBitScienceCapture get() = !currentPixelFormat.isHighBit
-    override val supportsSingleExposure get() = (isQhy600m || isQhy585m) && currentPixelFormat == PixelFormat.MONO16
-    private val isQhy600m get() = cameraInfo?.name.equals("QHY600M", ignoreCase = true)
-    private val isQhy585m get() = cameraInfo?.name.equals("QHY5III585M", ignoreCase = true) ||
-        cameraInfo?.name.equals("QHY585M", ignoreCase = true)
-    internal val canSwitchToMono16ForCentering get() = isQhy585m && currentPixelFormat == PixelFormat.MONO8 &&
+    override val supportsSingleExposure get() = _isOpen.value &&
+        currentPixelFormat.nativeBits == 16 && !currentPixelFormat.isRgb
+    internal val canSwitchToMono16ForCentering get() = currentPixelFormat == PixelFormat.MONO8 &&
         PixelFormat.MONO16 in supportedPixelFormats
     internal val isContinuous16Capture get() = _isCapturing.value && !useSingleFrameMode && supportsSingleExposure
-    @Volatile private var continuous16Rejected = false
+    @Volatile private var continuous16RejectedSignature: String? = null
+    @Volatile private var liveVideoModeAvailable = false
     override val retainLargeExposuresOnDisk = true
     private var captureStopFailed = false
     @Volatile override var lastCaptureError: String? = null; private set
@@ -43,7 +43,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     companion object {
         private const val TAG = "QhyCamera"
         internal const val MAX_RETAINED_FRAME_BYTES = 64 * 1024 * 1024
-        private const val LIVE16_MAX_EXPOSURE_US = 1_000_000f
+        internal const val LIVE16_MAX_EXPOSURE_US = 1_000_000f
     }
 
     private val _isOpen = MutableStateFlow(false)
@@ -122,8 +122,9 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     }
 
     fun open(cameraId: String): Boolean {
+        captureIntent.incrementAndGet()
         includeOverscan = false
-        continuous16Rejected = false
+        continuous16RejectedSignature = null
         if (!openInternal(cameraId, singleFrame = false)) return false
         try {
             cooling.connect()
@@ -167,6 +168,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             savedCameraId = resolvedId
             initNativeReadoutModes()
             check(initSdkMode(singleFrame, readoutMode)) { "Cannot initialize QHY readout mode $readoutMode" }
+            refreshStreamCapabilities()
 
             val chipInfo = QhyccdJni.getChipInfo()
             if (chipInfo == null) {
@@ -360,6 +362,12 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         FileLogger.i(TAG, "QHY readout modes: ${supportedNativeReadoutModes.joinToString { it.displayName }}")
     }
 
+    private fun refreshStreamCapabilities() {
+        liveVideoModeAvailable = QhyccdJni.isControlAvailable(QhyccdJni.CAM_LIVEVIDEOMODE) ==
+            QhyccdJni.QHYCCD_SUCCESS
+        FileLogger.i(TAG, "QHY live mode available=$liveVideoModeAvailable readout=$currentNativeReadoutModeId")
+    }
+
     override fun close() {
         if (!CameraSdkLease.process.owns("qhy", this)) return
         try {
@@ -374,6 +382,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         bufferPool.clear()
         savedCameraId = null
         useSingleFrameMode = false
+        liveVideoModeAvailable = false
         try { usbConnection?.close() } catch (_: Throwable) {}
         usbConnection = null
         } finally { CameraSdkLease.process.release("qhy", this) }
@@ -389,6 +398,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     fun markDisconnected() {
         if (!CameraSdkLease.process.owns("qhy", this)) return
         try {
+        captureIntent.incrementAndGet()
         cooling.disconnect(turnOff = false)
         captureGeneration.stop()
         FileLogger.i(TAG, "markDisconnected: USB device gone, skipping SDK teardown I/O")
@@ -404,6 +414,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         bufferPool.clear()
         savedCameraId = null
         useSingleFrameMode = false
+        liveVideoModeAvailable = false
         try { usbConnection?.close() } catch (_: Throwable) {}
         usbConnection = null
         } finally { CameraSdkLease.process.release("qhy", this) }
@@ -417,17 +428,21 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     }
 
     @Synchronized internal fun startPreviewCapture(callback: FrameCallback, requireVerifiedFrames: Boolean = false) {
-        val area = effectiveArea
-        val supportedReadout = (isQhy585m && currentNativeReadoutModeId == "0") ||
-            (isQhy600m && currentNativeReadoutModeId == "1" && area != null &&
-                currentRoi == Roi(0, 0, area.width, area.height))
-        val continuous = currentPixelFormat == PixelFormat.MONO16 && supportedReadout &&
-            !requireVerifiedFrames && !continuous16Rejected && !longExposureEnabled &&
-            currentExposureUs <= LIVE16_MAX_EXPOSURE_US && !includeOverscan && currentBin == 1
+        val continuous = qhyCanAttemptContinuous16Preview(
+            format = currentPixelFormat,
+            liveVideoAvailable = liveVideoModeAvailable,
+            requireVerifiedFrames = requireVerifiedFrames,
+            previouslyRejected = continuous16RejectedSignature == continuous16Signature(),
+            longExposure = longExposureEnabled,
+            exposureUs = currentExposureUs,
+            includesOverscan = includeOverscan,
+            bin = currentBin
+        )
         startAcquisition(callback, continuous16 = continuous)
     }
 
     private fun startAcquisition(callback: FrameCallback, continuous16: Boolean = false, oneExposure: Boolean = false) {
+        val request = captureIntent.incrementAndGet()
         check(binningStateValid) { "Camera binning state is unknown; reconnect camera" }
         if (!captureConfigurationValid) {
             reportCaptureFailure("QHY readout configuration could not be restored; reconnect camera")
@@ -447,7 +462,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         if (singleFrame != useSingleFrameMode && !changeReadout(currentNativeReadoutModeId.toInt(),
                 currentPixelFormat, includeOverscan, singleFrame)) {
             if (continuous16 && captureConfigurationValid) {
-                continuous16Rejected = true
+                continuous16RejectedSignature = continuous16Signature()
                 startAcquisition(callback)
             } else reportCaptureFailure("QHY acquisition mode could not be configured")
             return
@@ -470,7 +485,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             if (ret != QhyccdJni.QHYCCD_SUCCESS) {
                 reportCaptureFailure("BeginQHYCCDLive failed: $ret")
                 if (continuous16 && runCatching { QhyccdJni.stopLive() == QhyccdJni.QHYCCD_SUCCESS }.getOrDefault(false)) {
-                    continuous16Rejected = true
+                    continuous16RejectedSignature = continuous16Signature()
                     startAcquisition(callback)
                 } else if (continuous16) {
                     captureStopFailed = true
@@ -483,7 +498,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         frameCallback = callback
         _isCapturing.value = true
         captureThread = Thread({
-            captureLoop(generation, singleFrame, oneExposure, callback)
+            captureLoop(generation, request, singleFrame, oneExposure, continuous16, callback)
         }, if (singleFrame) "QHY-SingleFrame" else "QHY-CaptureThread").apply { isDaemon = true; start() }
     }
 
@@ -492,10 +507,18 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         FileLogger.e(TAG, message, cause)
     }
 
-    private fun captureLoop(generation: Long, singleFrame: Boolean, oneExposure: Boolean, callback: FrameCallback) {
+    private fun captureLoop(
+        generation: Long,
+        request: Long,
+        singleFrame: Boolean,
+        oneExposure: Boolean,
+        continuous16: Boolean,
+        callback: FrameCallback
+    ) {
         val roi = currentRoi
         val format = currentPixelFormat
         val mode = if (singleFrame) "single" else "live"
+        var fallbackToSingleFrame = false
         try {
             if (!captureGeneration.isActive(generation)) return
             val frameBytes = roi.width.toLong() * roi.height * format.bytesPerPixel
@@ -517,15 +540,51 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             bufferPool.clear()
             reportCaptureFailure("Insufficient memory for QHY $mode capture: ${roi.width}x${roi.height} $format", oom)
         } catch (e: Exception) {
-            if (e is Continuous16FrameException) continuous16Rejected = true
+            if (e is Continuous16FrameException) {
+                continuous16RejectedSignature = continuous16Signature()
+                fallbackToSingleFrame = true
+                fallbackAfterContinuous16Failure(e)
+            }
             reportCaptureFailure("QHY $mode capture failed: ${e.message}", e)
         } finally {
             // On an allocation or readout failure the SDK may still be streaming.
-            if (captureGeneration.isActive(generation)) stopCapture()
+            val generationActive = captureGeneration.isActive(generation)
+            val mayFallback = qhyShouldFallbackAfterContinuous16Failure(
+                continuous16Attempt = continuous16,
+                continuous16Failure = fallbackToSingleFrame
+            ) && synchronized(this) {
+                captureIntent.get() == request && generationActive
+            }
+            if (generationActive) stopCapture(cancelIntent = false)
+            if (mayFallback) scheduleSingleFrameFallback(request, callback)
         }
     }
 
     private class Continuous16FrameException(message: String) : IllegalStateException(message)
+
+    private fun continuous16Signature(): String =
+        "$currentNativeReadoutModeId|$currentPixelFormat|$currentRoi|$currentBin|$includeOverscan"
+
+    private fun fallbackAfterContinuous16Failure(error: Continuous16FrameException) {
+        FileLogger.w(
+            TAG,
+            "Continuous 16-bit acquisition rejected; single-frame fallback is pending: ${error.message}"
+        )
+    }
+
+    private fun scheduleSingleFrameFallback(request: Long, callback: FrameCallback) {
+        val failedThread = captureThread
+        Thread({
+            if (failedThread !== Thread.currentThread()) failedThread?.join(5_000)
+            synchronized(this) {
+                if (captureThread === failedThread && failedThread?.isAlive != true) captureThread = null
+                if (_isOpen.value && !_isCapturing.value && captureIntent.get() == request) {
+                    FileLogger.i(TAG, "Starting single-frame fallback after unsupported continuous 16-bit preview")
+                    startAcquisition(callback)
+                }
+            }
+        }, "QHY-SingleFrame-Fallback").apply { isDaemon = true; start() }
+    }
 
     private fun readFrames(generation: Long, singleFrame: Boolean, oneExposure: Boolean, callback: FrameCallback, buffer: ByteBuffer) {
         val info = IntArray(4)
@@ -586,9 +645,12 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             val (width, height, bits, channels) = info
             if (continuous16) {
                 val roi = currentRoi
-                if (bits != 16 || channels != 1 || width != roi.width || height != roi.height) {
+                val received = resolvePixelFormat(bits, channels)
+                if (bits != 16 || channels != 1 || width != roi.width || height != roi.height ||
+                    received != currentPixelFormat) {
                     throw Continuous16FrameException(
-                        "${cameraInfo?.name} continuous mode expected ${roi.width}x${roi.height} MONO16, got ${width}x$height bits=$bits ch=$channels")
+                        "${cameraInfo?.name} continuous mode expected ${roi.width}x${roi.height} " +
+                            "$currentPixelFormat, got ${width}x$height bits=$bits ch=$channels fmt=$received")
                 }
             }
             check(bits in 8..16 && (channels == 1 || channels == 3)) {
@@ -600,7 +662,9 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
             }
             if (oneExposure) {
                 val roi = currentRoi
-                check(bits == 16 && channels == 1 && width == roi.width && height == roi.height) {
+                val received = resolvePixelFormat(bits, channels)
+                check(bits == 16 && channels == 1 && width == roi.width && height == roi.height &&
+                    received == currentPixelFormat) {
                     "${cameraInfo?.name} single exposure returned unexpected geometry or depth: ${width}x$height bits=$bits ch=$channels"
                 }
             }
@@ -700,7 +764,10 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         }
     }
 
-    override fun stopCapture() {
+    override fun stopCapture() = stopCapture(cancelIntent = true)
+
+    private fun stopCapture(cancelIntent: Boolean) {
+        if (cancelIntent) captureIntent.incrementAndGet()
         val thread = synchronized(this) {
             captureGeneration.stop()
             if (!_isCapturing.value && captureThread?.isAlive != true && !captureStopFailed) return
@@ -868,6 +935,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
         settings.usbBandwidth?.let(::setUsbBandwidth)
         useSingleFrameMode = singleFrame
         currentNativeReadoutModeId = mode.toString()
+        refreshStreamCapabilities()
         FileLogger.i(TAG, "QHY readout applied: mode=$mode single=$singleFrame format=$format bin=$bin roi=$roi")
         return true
     }
@@ -1099,6 +1167,32 @@ internal fun qhyTransferDepths(range: DoubleArray?, has16Bit: Boolean, activeBit
         add(activeBits)
     }.sorted()
 }
+
+internal fun qhyCanAttemptContinuous16Preview(
+    format: PixelFormat,
+    liveVideoAvailable: Boolean,
+    requireVerifiedFrames: Boolean,
+    previouslyRejected: Boolean,
+    longExposure: Boolean,
+    exposureUs: Float,
+    includesOverscan: Boolean,
+    bin: Int
+): Boolean =
+    format.nativeBits == 16 &&
+        !format.isRgb &&
+        liveVideoAvailable &&
+        !requireVerifiedFrames &&
+        !previouslyRejected &&
+        !longExposure &&
+        exposureUs.isFinite() &&
+        exposureUs in 0f..QhyCamera.LIVE16_MAX_EXPOSURE_US &&
+        !includesOverscan &&
+        bin == 1
+
+internal fun qhyShouldFallbackAfterContinuous16Failure(
+    continuous16Attempt: Boolean,
+    continuous16Failure: Boolean
+): Boolean = continuous16Attempt && continuous16Failure
 
 /** A full-frame ROI follows the new sensor size. A custom ROI keeps its position when it fits. */
 internal fun qhyReadoutRoi(roi: Roi, previousArea: Roi, area: Roi, sameBin: Boolean): Roi {
