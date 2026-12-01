@@ -1,0 +1,156 @@
+diff --git a/src/scan_correction.rs b/src/scan_correction.rs
+--- a/src/scan_correction.rs
++++ b/src/scan_correction.rs
+@@ -819,31 +819,39 @@
+             (0.10 * disk.geometry.slit_radius).clamp(3., if settings.jagged { 128. } else { 32. });
+         let sky = f64::from(sky);
+         let contrast = (threshold - sky) / 0.20;
+-        // Faint prominences can move the weakest crossing tens of pixels
+-        // between rows. Use the middle of the disk transition to align rows.
+-        let thresholds = [0.23, 0.30, 0.37, 0.44].map(|level| sky + level * contrast);
++        // Stay clear of the faint contour that can include a prominence, and
++        // use two central levels to estimate the uncertainty of the crossing.
++        let [low, high] = [0.30, 0.37].map(|level| sky + level * contrast);
++        const FULL_WEIGHT_WIDTH_PX: f64 = 8.;
+         let mut edges = Vec::with_capacity(range.len());
++        let mut edge_weights = Vec::with_capacity(if settings.jagged { range.len() } else { 0 });
+         for y in range.clone() {
+             checkpoint(progress(
+                 0.45 * (y - range.start) as f32 / range.len() as f32,
+             ))?;
+             let row = &image.pixels[y * image.width..(y + 1) * image.width];
+             let (mid, half) = disk.chord(y as f64);
+-            let measured = if settings.jagged && half >= 12. {
+-                // Average several crossings to avoid tracking a single intensity level.
+-                thresholds
+-                    .iter()
+-                    .try_fold((0., 0.), |(left, right), &level| {
+-                        let (a, b) = chord_edges(row, level)?;
+-                        Some((
+-                            left + a / thresholds.len() as f64,
+-                            right + b / thresholds.len() as f64,
+-                        ))
+-                    })
++            let measured = if settings.jagged {
++                chord_edges(row, low).zip(chord_edges(row, high)).map(
++                    |((low_left, low_right), (high_left, high_right))| {
++                        let width = (high_left - low_left).max(low_right - high_right);
++                        // A broad transition gives an uncertain position. Use
++                        // the less certain limb to limit the whole row warp.
++                        let weight =
++                            (FULL_WEIGHT_WIDTH_PX / width.max(FULL_WEIGHT_WIDTH_PX)).powi(2);
++                        (
++                            [(low_left + high_left) / 2., (low_right + high_right) / 2.],
++                            weight,
++                        )
++                    },
++                )
+             } else {
+-                chord_edges(row, threshold)
++                chord_edges(row, threshold).map(|(left, right)| ([left, right], 1.))
+             };
+-            let offsets = measured.and_then(|(left, right)| {
++            if settings.jagged {
++                edge_weights.push(measured.map_or(0., |(_, weight)| weight));
++            }
++            let offsets = measured.and_then(|([left, right], _)| {
+                 let offsets = [left - (mid - half), right - (mid + half)];
+                 (half >= 12. && offsets.iter().all(|v| v.abs() <= limit)).then_some(offsets)
+             });
+@@ -905,7 +913,7 @@
+                 let strength = (supported / peak.max(supported)).powi(2);
+                 let distance = (range.start as f64 + i as f64 - disk.center_y).abs();
+                 let taper = ((scan_extent - distance) / 16.).clamp(0., 1.);
+-                rows[i] = offsets.map(|offset| offset * strength * taper);
++                rows[i] = offsets.map(|offset| offset * strength * edge_weights[i] * taper);
+             }
+             // Require repeatable variation on both limbs before changing the image.
+             if coherent < 4 || 8 * coherent < candidates {
+@@ -1165,6 +1173,76 @@
+     }
+ 
+     #[test]
++    fn rejects_a_prominence_seen_only_at_the_lowest_limb_threshold() {
++        let jitter = |y: usize| [0., 1.6, -1.4, 1.1, -0.8][y % 5];
++        let mut reference = disk(jitter, |_, _| 1.);
++        let mut with_prominence = disk(jitter, |_, _| 1.);
++        let (sky, threshold) = limb_levels(&reference.pixels).unwrap();
++        let prominence = (f64::from(sky) + (threshold - f64::from(sky)) * 0.26 / 0.20) as u16;
++        for y in 114..126 {
++            let row = &mut with_prominence.pixels[y * reference.width..(y + 1) * reference.width];
++            for pixel in &mut row[14..44] {
++                *pixel = (*pixel).max(prominence);
++            }
++        }
++        let before = edge_error(&reference);
++        let settings = ScanSettings {
++            jagged: true,
++            ..Default::default()
++        };
++        for image in [&mut reference, &mut with_prominence] {
++            let plan = ScanPlan::prepare(image, settings, |_| true).unwrap();
++            assert!(plan.report.jagged);
++            plan.apply(image, |_| true).unwrap();
++        }
++        assert!(edge_error(&reference) < 0.5 * before);
++        let worst = (103..137)
++            .map(|y| {
++                let limb = |image: &Reconstruction| {
++                    chord_edges(
++                        &image.pixels[y * image.width..(y + 1) * image.width],
++                        12_000.,
++                    )
++                    .unwrap()
++                    .0
++                };
++                (limb(&reference) - limb(&with_prominence)).abs()
++            })
++            .fold(0., f64::max);
++        assert!(
++            worst < 0.4,
++            "the prominence displaced the limb by {worst} px"
++        );
++    }
++
++    #[test]
++    fn limits_a_row_warp_when_the_central_thresholds_disagree() {
++        let jitter = |y: usize| [0., 1.6, -1.4, 1.1, -0.8][y % 5];
++        let mut image = disk(jitter, |_, _| 1.);
++        let (sky, threshold) = limb_levels(&image.pixels).unwrap();
++        let faint_shelf = (f64::from(sky) + (threshold - f64::from(sky)) * 0.34 / 0.20) as u16;
++        let y = 115;
++        let row = &mut image.pixels[y * image.width..(y + 1) * image.width];
++        for pixel in &mut row[14..44] {
++            *pixel = (*pixel).max(faint_shelf);
++        }
++        let before = chord_edges(row, 12_000.).unwrap().0;
++        let settings = ScanSettings {
++            jagged: true,
++            ..Default::default()
++        };
++        let plan = ScanPlan::prepare(&image, settings, |_| true).unwrap();
++        assert!(plan.report.jagged);
++        plan.apply(&mut image, |_| true).unwrap();
++        let row = &image.pixels[y * image.width..(y + 1) * image.width];
++        let after = chord_edges(row, 12_000.).unwrap().0;
++        assert!(
++            (after - before).abs() < 0.8,
++            "uncertain edge moved {before} -> {after}"
++        );
++    }
++
++    #[test]
+     fn corrects_chord_width_changes_without_shifting_the_scan_center() {
+         let clean = disk(|_| 0., |_, _| 1.);
+         let mut image = distorted_disk(
+diff --git a/src/display.rs b/src/display.rs
+--- a/src/display.rs
++++ b/src/display.rs
+@@ -253,6 +253,7 @@
+             png::ColorType::Rgb
+         });
+         encoder.set_depth(png::BitDepth::Eight);
++        encoder.set_compression(png::Compression::Fast);
+         let mut writer = encoder.write_header()?;
+         let mut stream = writer.stream_writer()?;
+         let mut row = Vec::with_capacity(width * 3);
