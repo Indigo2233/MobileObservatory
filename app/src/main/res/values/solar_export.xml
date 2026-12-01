@@ -14,4 +14,9 @@
     <string name="solar_gallery_failed_count">%1$d PNG files could not be copied to the system gallery. Open the result and use Share → Save to system gallery to retry.</string>
     <string name="solar_gallery_save">Save to system gallery</string>
     <string name="media_share_original_zip">Share original file as ZIP</string>
+    <string name="solar_wavelength_reference">Reference wavelength</string>
+    <string name="solar_wavelength_preset">%1$s · %2$.2f Å</string>
+    <string name="solar_wavelength_custom">Custom</string>
+    <string name="solar_wavelength_unknown">Unspecified</string>
+    <string name="solar_wavelength_hint">Use the wavelength of the line selected in the spectrum.</string>
 </resources>

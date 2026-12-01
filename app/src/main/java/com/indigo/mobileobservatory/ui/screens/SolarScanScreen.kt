@@ -740,6 +740,9 @@ private fun ReconstructionSettingsCard(
     var calibration by rememberSaveable { mutableStateOf(false) }
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SolarWavelengthSelector(settings.wavelengthAngstrom, enabled) { wavelength ->
+                viewModel.updateReconstruction { it.copy(wavelengthAngstrom = wavelength) }
+            }
             Text(stringResource(R.string.solar_scan_products), style = MaterialTheme.typography.titleMedium)
             SolarOutputProduct.entries.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -793,10 +796,6 @@ private fun ReconstructionSettingsCard(
                 Text(if (calibration || doppler) " −" else " +")
             }
             if (calibration || doppler) {
-                SolarNumberField(stringResource(R.string.solar_reconstruct_wavelength),
-                    settings.wavelengthAngstrom, Modifier.fillMaxWidth(), enabled) { value ->
-                    if (value >= 0) viewModel.updateReconstruction { it.copy(wavelengthAngstrom = value) }
-                }
                 SolarNumberField(stringResource(R.string.solar_reconstruct_dispersion),
                     settings.dispersionAngstromPerPixel, Modifier.fillMaxWidth(), enabled) { value ->
                     viewModel.updateReconstruction { it.copy(dispersionAngstromPerPixel = value) }
@@ -1106,6 +1105,65 @@ private fun PhysicalFlatPicker(
             }
         }
     }
+}
+
+// Reference wavelengths in Å, as listed in MJSol'Ex wavelength calibration.
+private val solarWavelengthPresets = listOf(
+    "Hα" to 6562.81,
+    "Ca II K" to 3933.66,
+    "Ca II H" to 3968.47,
+    "Hβ" to 4861.34,
+    "He I D3" to 5875.62
+)
+
+@Composable
+private fun SolarWavelengthSelector(wavelength: Double, enabled: Boolean, onWavelengthChange: (Double) -> Unit) {
+    val preset = solarWavelengthPresets.find { it.second == wavelength }
+    var editingCustom by remember { mutableStateOf(false) }
+    val custom = editingCustom || (wavelength > 0.0 && preset == null)
+    var expanded by remember { mutableStateOf(false) }
+    val selection = when {
+        custom -> stringResource(R.string.solar_wavelength_custom)
+        preset != null -> stringResource(R.string.solar_wavelength_preset, preset.first, preset.second)
+        else -> stringResource(R.string.solar_wavelength_unknown)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.solar_wavelength_reference), Modifier.weight(1f))
+        Box {
+            TextButton(enabled = enabled, onClick = { expanded = true }) {
+                Text(selection)
+            }
+            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                solarWavelengthPresets.forEach { (line, value) ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.solar_wavelength_preset, line, value)) },
+                        onClick = {
+                            expanded = false
+                            editingCustom = false
+                            onWavelengthChange(value)
+                        }
+                    )
+                }
+                DropdownMenuItem(text = { Text(stringResource(R.string.solar_wavelength_custom)) }, onClick = {
+                    expanded = false
+                    editingCustom = true
+                })
+                DropdownMenuItem(text = { Text(stringResource(R.string.solar_wavelength_unknown)) }, onClick = {
+                    expanded = false
+                    editingCustom = false
+                    onWavelengthChange(0.0)
+                })
+            }
+        }
+    }
+    if (custom) {
+        SolarNumberField(
+            stringResource(R.string.solar_reconstruct_wavelength), wavelength, Modifier.fillMaxWidth(), enabled
+        ) { value ->
+            if (value >= 0.0) onWavelengthChange(value)
+        }
+    }
+    Text(stringResource(R.string.solar_wavelength_hint), style = MaterialTheme.typography.bodySmall)
 }
 
 private fun solarProductLabel(product: SolarOutputProduct): Int = when (product) {

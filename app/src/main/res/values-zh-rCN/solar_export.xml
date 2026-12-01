@@ -14,4 +14,9 @@
     <string name="solar_gallery_failed_count">有 %1$d 张 PNG 未能存入系统相册。打开结果后，可通过分享菜单中的保存到系统相册重试。</string>
     <string name="solar_gallery_save">保存到系统相册</string>
     <string name="media_share_original_zip">以 ZIP 分享原文件</string>
+    <string name="solar_wavelength_reference">参考波长</string>
+    <string name="solar_wavelength_preset">%1$s · %2$.2f Å</string>
+    <string name="solar_wavelength_custom">自定义</string>
+    <string name="solar_wavelength_unknown">未标定</string>
+    <string name="solar_wavelength_hint">请填写频谱中所选谱线的波长。</string>
 </resources>
