@@ -82,6 +82,7 @@ import com.indigo.mobileobservatory.solar.SolarLineSeed
 import com.indigo.mobileobservatory.solar.SolarBandingAxis
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
 import com.indigo.mobileobservatory.solar.SolarScanPhase
+import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.solar.SolarScanTaskRecord
 import com.indigo.mobileobservatory.solar.SolarScanLegRecord
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanUiState
@@ -235,6 +236,8 @@ private fun HardwareScanTab(
             )
         }
         state.message?.let { Text(it) }
+        SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
+            state.slitTracking, viewModel::setSlitMode)
         if (state.hardwareActive) return@Column
         if (mountAvailable) {
             val rateLabel = when (trackingRate) {
@@ -326,7 +329,12 @@ private fun HardwareScanTab(
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text(stringResource(R.string.solar_hardware_auto)) },
-            text = { Text(stringResource(R.string.solar_hardware_confirm, count)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.solar_hardware_confirm, count))
+                    if (state.slitMode == SolarSlitMode.AUTO) Text(stringResource(R.string.solar_slit_auto_hint))
+                }
+            },
             confirmButton = {
                 TextButton(enabled = canRepeat, onClick = {
                     confirm = false
@@ -372,7 +380,7 @@ private fun TaskStatusCard(state: SolarScanUiState, hardware: Boolean = false) {
                     ),
                     style = MaterialTheme.typography.titleSmall
                 )
-                if (state.totalLegs > 0) {
+                if (state.totalLegs > 0 && state.currentLeg > 0) {
                     Text(
                         stringResource(
                             R.string.solar_scan_leg_progress,
@@ -517,6 +525,8 @@ private fun RecentHardwareBatch(group: List<SolarScanTaskRecord>, onOpenResult: 
                         Column {
                             Text(run.title, style = MaterialTheme.typography.titleSmall)
                             run.legs.forEach { leg ->
+                                SolarSlitRunMode(leg.slitTracking, leg.slitReports.lastOrNull()?.status)
+                                SolarSlitDiagnostics(leg.slitReports)
                                 SolarResultProducts(leg) { file ->
                                     showResults = false
                                     onOpenResult(file)

@@ -1,0 +1,3 @@
+<resources>
+    <string name="solar_slit_check_position_hint">请在下次扫描前核对赤纬位置。</string>
+</resources>

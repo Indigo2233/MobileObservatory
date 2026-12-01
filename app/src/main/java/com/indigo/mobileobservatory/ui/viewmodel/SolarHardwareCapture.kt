@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
+import android.app.Application
 import android.os.SystemClock
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.SolarSweepRate
@@ -46,7 +48,9 @@ internal data class SolarCapturedSweep(
     val coverage: SolarTrialCoverage,
     val startedAt: Instant,
     val timing: SolarSweepTiming,
-    val analysis: SolarSpectrumAnalysis
+    val analysis: SolarSpectrumAnalysis,
+    val sourceBytes: Long = file.length(),
+    val sourceModified: Long = file.lastModified()
 )
 
 internal class SolarHardwareCapture(
@@ -111,7 +115,8 @@ internal class SolarHardwareCapture(
         return MediaUsageRegistry.acquire(recording.file, waitForExclusive = false).use {
             val coverage = SolarScanNative.trialCoverage(recording.file, observer)
             check(coverage.hasSlitMargin) {
-                "The illuminated slit is too close to the ROI edge (left ${coverage.leftMargin} px, right ${coverage.rightMargin} px)."
+                camera.getApplication<Application>().getString(R.string.solar_slit_coverage_margin,
+                    coverage.leftMargin, coverage.rightMargin)
             }
             val analysis = inspectSpectrum(recording.file, observer)
             currentCoroutineContext().ensureActive()

@@ -960,9 +960,10 @@ class MountModule(
                     "Mount connection or sweep settings changed."
                 }
             }
+            var expectedRate = selectedRate
             val isStill: suspend () -> Boolean = {
                 checkMount()
-                val current = controller.readSolarStatus(selectedRate)
+                val current = controller.readSolarStatus(expectedRate)
                 check(current.pier == initial.pier) { "The mount changed its pier side. Repeat both trials." }
                 current.still
             }
@@ -983,7 +984,38 @@ class MountModule(
                     },
                     start = { direction, durationMs ->
                         checkMount()
+                        check(expectedRate == selectedRate)
                         controller.startSolarPulse(direction, durationMs)
+                    },
+                    withCenteringRate = { center ->
+                        // R4 is a preset on both classic OnStep and OnStepX. Firmware can
+                        // use very different R6/R7 scan speeds; only pulse at the verified R4.
+                        val centeringRate = MountSlewRate.RATE_4X
+                        checkMount()
+                        try {
+                            controller.setMoveRate(centeringRate)
+                            expectedRate = centeringRate
+                            check(isStill()) { "OnStep did not confirm the centering rate at rest." }
+                            center()
+                        } finally {
+                            expectedRate = selectedRate
+                            withContext(kotlinx.coroutines.NonCancellable) {
+                                // Changing a preset never starts an axis. Restore it only
+                                // on this connection, after the timed pulse or STOP has settled.
+                                runCatching {
+                                    if (modelRevision.value == revision && canSolarSweep &&
+                                        mountSlewRate.value == selectedRate && controller.readSolarStatus().still) {
+                                        controller.setMoveRate(selectedRate)
+                                    }
+                                }
+                            }
+                        }
+                        check(isStill()) { "OnStep did not restore the scan rate." }
+                    },
+                    startDeclination = { direction, durationMs ->
+                        checkMount()
+                        check(expectedRate == MountSlewRate.RATE_4X)
+                        controller.startSolarSlitPulse(direction, durationMs, checkMount)
                     },
                     stop = controller::stopSolarPulse,
                     abort = controller::abortMotion,
