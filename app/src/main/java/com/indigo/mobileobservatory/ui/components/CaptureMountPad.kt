@@ -33,7 +33,8 @@ internal fun CaptureMountPad(
     onMoveStart: (MountDirection) -> Unit,
     onMoveStop: (MountDirection) -> Unit,
     onRateChange: (MountSlewRate) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    raOnly: Boolean = false
 ) {
     val start by rememberUpdatedState(onMoveStart)
     val stop by rememberUpdatedState(onMoveStop)
@@ -61,12 +62,15 @@ internal fun CaptureMountPad(
     val centerWidth = if (LocalDensity.current.fontScale >= 1.5f) 72.dp else 48.dp
     val speedDescription = stringResource(R.string.capture_mount_speed_value, rate.label)
     Column(modifier.testTag("capture-mount-pad"), horizontalAlignment = Alignment.CenterHorizontally) {
-        DirectionPadButton(Icons.Default.ArrowUpward, MountDirection.NORTH, R.string.move_north,
+        if (!raOnly) DirectionPadButton(Icons.Default.ArrowUpward, MountDirection.NORTH, R.string.move_north,
             enabled && !ratesOpen, heldMoves.getValue(MountDirection.NORTH))
         Row(verticalAlignment = Alignment.CenterVertically) {
             DirectionPadButton(Icons.Default.ArrowBack, MountDirection.WEST, R.string.move_west,
                 enabled && !ratesOpen, heldMoves.getValue(MountDirection.WEST))
-            Box {
+            if (raOnly) {
+                Text("R${rate.index}", style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 12.dp))
+            } else Box {
                 FilledTonalButton(
                     onClick = { release(); ratesOpen = true },
                     enabled = enabled,
@@ -101,7 +105,7 @@ internal fun CaptureMountPad(
             DirectionPadButton(Icons.Default.ArrowForward, MountDirection.EAST, R.string.move_east,
                 enabled && !ratesOpen, heldMoves.getValue(MountDirection.EAST))
         }
-        DirectionPadButton(Icons.Default.ArrowDownward, MountDirection.SOUTH, R.string.move_south,
+        if (!raOnly) DirectionPadButton(Icons.Default.ArrowDownward, MountDirection.SOUTH, R.string.move_south,
             enabled && !ratesOpen, heldMoves.getValue(MountDirection.SOUTH))
     }
 }

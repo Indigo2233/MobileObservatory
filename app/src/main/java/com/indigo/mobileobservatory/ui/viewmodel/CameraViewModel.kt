@@ -38,6 +38,7 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountSlewRate
+import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SolarFrameCadence
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.MountProtocolType
@@ -1696,6 +1697,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideStatus.value = app.getString(R.string.guiding_stopped)
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
+    internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String) {
+        if ((direction != MountDirection.EAST && direction != MountDirection.WEST) ||
+            !mountModule.canSolarSweep || mountModule.mountTrackingRate.value != MountTrackingRate.SOLAR ||
+            SolarSweepRate.entries.none { it.mountRate == mountModule.mountSlewRate.value }) return
+        mountModule.startMountManualMove(direction, ownerToken)
+    }
+    internal fun releaseSolarManualMove(ownerToken: String) = mountModule.releaseManualHold(ownerToken)
     fun stopMountManualMove(direction: MountDirection? = null) = mountModule.stopMountManualMove(direction)
     fun setMountSlewRate(rate: MountSlewRate) = mountModule.setMountSlewRate(rate)
     fun setMountTracking(enabled: Boolean) = mountModule.setMountTracking(enabled)
@@ -4755,12 +4763,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         internal val droppedAtStop: AtomicLong = AtomicLong()
     )
 
-    internal fun startSolarSer(expected: StackSessionKey): SolarSerRecording = synchronized(recordingLifecycleLock) {
+    internal fun startSolarSer(expected: StackSessionKey, measureTiming: Boolean = true): SolarSerRecording = synchronized(recordingLifecycleLock) {
         check(recordingWriteSession == null && currentRecordingFile == null && !_isRecording.value) {
             "Finish the current recording first."
         }
         check(solarCaptureKey() == expected) { "Camera settings changed. Repeat calibration." }
-        val cadence = SolarFrameCadence()
+        val cadence = SolarFrameCadence(measureTiming)
         startRecording(cadence)
         val file = checkNotNull(currentRecordingFile) { _statusMessage.value.ifBlank { "Could not start SER recording." } }
         SolarSerRecording(file, checkNotNull(recordingWriteSession), cadence)

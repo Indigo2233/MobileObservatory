@@ -159,11 +159,8 @@ internal class SolarHardwareCapture(
                         abs(position.north - start.north) <= SOLAR_NORTH_TOLERANCE &&
                         (calibration == null || calibration.withinSweep(position))
                     ) { "The mount left the allowed sweep corridor." }
-                    if (SystemClock.elapsedRealtime() - started >= 2_000) {
-                        check((position.west - start.west) * direction.solarSign >= mount.rate.minimumTravelArcsec) {
-                            "OnStep did not reach sweep speed. Use shared pulse and manual rates."
-                        }
-                    }
+                    mount.rate.checkTravel(SystemClock.elapsedRealtime() - started,
+                        (position.west - start.west) * direction.solarSign)
                     delay(100)
                 }
             }

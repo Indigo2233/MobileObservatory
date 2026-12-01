@@ -34,7 +34,7 @@ internal const val SOLAR_MAX_WEST_OFFSET = 2_100.0
 internal val SOLAR_EAST_OR_WEST_START = 1_000.0..1_900.0
 
 /** Measures source delivery intervals before the writer's queue changes their timing. */
-internal class SolarFrameCadence {
+internal class SolarFrameCadence(private val measureTiming: Boolean = true) {
     private var lastTimestamp: Long? = null
     private val timestamps = mutableListOf<Long>()
     private val baseline = mutableListOf<Long>()
@@ -43,6 +43,8 @@ internal class SolarFrameCadence {
 
     @Synchronized
     fun observe(deliveredAtNs: Long) {
+        // Hand-driven SERs are reconstructed from the file and can run much longer than a timed trial.
+        if (!measureTiming) return
         lastTimestamp?.let { previous ->
             val gap = deliveredAtNs - previous
             if (gap <= 0) maximumGapNs = Long.MAX_VALUE

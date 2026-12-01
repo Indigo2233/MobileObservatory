@@ -243,22 +243,26 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     private val isOnStepX: Boolean
         get() = mountModel?.filter(Char::isLetterOrDigit)?.contains("OnStepX", ignoreCase = true) == true
 
-    internal suspend fun readOnStepMotionStatus(): OnStepMotionStatus = withContext(Dispatchers.IO) {
+    private fun readOnStepStatusReply(): String {
         pointingAccess.requireWritable()
         check(supportsSolarSweep) { "Connect a writable OnStep equatorial mount." }
-        OnStepMotionStatus.decode(sendCommand(":GU#", 750))
+        return sendCommand(":GU#", 750)
     }
 
-    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus {
-        val status = readOnStepMotionStatus()
-        if (rate != null) {
-            check(status.manualRate == rate.index && status.faultFree &&
-                if (isOnStepX) status.pulseRate in 0..2 else status.pulseRate == rate.index
-            ) {
-                "OnStep must confirm the selected RA rate and report no mount error. Use shared pulse and manual rates."
+    internal suspend fun readOnStepMotionStatus(): OnStepMotionStatus = withContext(Dispatchers.IO) {
+        OnStepMotionStatus.decode(readOnStepStatusReply())
+    }
+
+    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus = withContext(Dispatchers.IO) {
+        val status = readOnStepStatusReply()
+        try {
+            solarMountStatus(status, rate, isOnStepX).also {
+                if (rate == null) FileLogger.i(TAG, "Solar mount=$mountModel GU=$status")
             }
+        } catch (failure: SolarSweepFailure) {
+            FileLogger.w(TAG, "Solar mount=$mountModel expectedRate=${rate?.index} GU=${status.take(64)}")
+            throw failure
         }
-        return SolarMountStatus(status.pier, status.still)
     }
 
     internal suspend fun readSolarCoordinates(): MountCoordinates = withContext(Dispatchers.IO) {

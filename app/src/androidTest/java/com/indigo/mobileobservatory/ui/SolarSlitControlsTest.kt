@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.solar.SolarScanDirection
 import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
@@ -30,9 +32,11 @@ import com.indigo.mobileobservatory.solar.SolarSlitReport
 import com.indigo.mobileobservatory.solar.SolarSlitStatus
 import com.indigo.mobileobservatory.ui.screens.SolarSlitControls
 import com.indigo.mobileobservatory.ui.screens.SolarSlitRunMode
+import com.indigo.mobileobservatory.ui.screens.SolarTrialActions
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import java.io.File
 import org.junit.Rule
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -40,6 +44,35 @@ import org.junit.runner.RunWith
 class SolarSlitControlsTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun trialActionsExplainDisabledCameraAndKeepTheFailureBesideBothRetryDirections() {
+        val directions = mutableListOf<MountDirection>()
+        var blocker by mutableStateOf<Int?>(R.string.solar_trial_camera_required)
+        var failure by mutableStateOf<String?>(null)
+        var manualStarts = 0
+        compose.setContent {
+            Column {
+                SolarTrialActions(blocker, failure, offerManual = failure != null, manualReady = blocker == null,
+                    onTrial = { directions += it; failure = "Rate mismatch" }, onManual = { manualStarts++ })
+            }
+        }
+        val west = compose.onNodeWithText(context.getString(R.string.solar_hardware_west))
+        val east = compose.onNodeWithText(context.getString(R.string.solar_hardware_east))
+        val manual = compose.onNodeWithText(context.getString(R.string.solar_trial_record_ser))
+        west.assertIsNotEnabled()
+        east.assertIsNotEnabled()
+        manual.assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.solar_trial_camera_required)).assertIsDisplayed()
+        compose.runOnIdle { blocker = null }
+        west.performClick()
+        compose.onNodeWithText("Rate mismatch").assertIsDisplayed()
+        east.performClick()
+        manual.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(MountDirection.WEST, MountDirection.EAST), directions)
+            assertEquals(1, manualStarts)
+        }
+    }
 
     @Test fun downgradeShowsActualModeAndKeepsItsReasonAfterLaterMeasurements() {
         val record = SolarSlitModeRecord(SolarSlitMode.AUTO, SolarSlitMode.MONITOR, 2,

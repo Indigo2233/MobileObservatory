@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="solar_manual_trial_saved">Manual scan saved · %1$s</string>
+    <string name="solar_manual_trial_unreadable">Could not read the recorded SER. Check %1$s.</string>
+</resources>

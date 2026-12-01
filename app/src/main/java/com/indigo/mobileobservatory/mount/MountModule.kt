@@ -976,7 +976,7 @@ class MountModule(
                         checkMount()
                         verifyTracking()
                         controller.setMoveRate(selectedRate)
-                        check(isStill()) { "Wait for the mount to stop moving." }
+                        check(awaitSolarRateChange { isStill() }) { "Wait for the mount to stop moving." }
                     },
                     read = {
                         checkMount()
@@ -995,7 +995,7 @@ class MountModule(
                         try {
                             controller.setMoveRate(centeringRate)
                             expectedRate = centeringRate
-                            check(isStill()) { "OnStep did not confirm the centering rate at rest." }
+                            check(awaitSolarRateChange { isStill() }) { "OnStep did not confirm the centering rate at rest." }
                             center()
                         } finally {
                             expectedRate = selectedRate
@@ -1010,7 +1010,7 @@ class MountModule(
                                 }
                             }
                         }
-                        check(isStill()) { "OnStep did not restore the scan rate." }
+                        check(awaitSolarRateChange { isStill() }) { "OnStep did not restore the scan rate." }
                     },
                     startDeclination = { direction, durationMs ->
                         checkMount()
@@ -1387,13 +1387,14 @@ class MountModule(
             refreshMountTracking()
         }
     }
-    fun startMountManualMove(direction: MountDirection) {
+    fun startMountManualMove(direction: MountDirection, ownerToken: String? = null) {
         if (!controller.isConnected) return
         val started = motionRunner.start(
             state = MountMotionState(
                 MountMotionType.MANUAL,
                 "Manual ${direction.name.lowercase(java.util.Locale.US)}",
-                manualDirection = direction
+                manualDirection = direction,
+                ownerToken = ownerToken
             ),
             onError = { error ->
                 _mountConnectionState.value =
@@ -1415,8 +1416,18 @@ class MountModule(
     }
 
     fun stopMountManualMove(direction: MountDirection? = null) {
-        if (motionState.value.permitsManualRelease(direction)) {
+        val motion = motionState.value
+        if (motion.ownerToken == null && motion.permitsManualRelease(direction)) {
             stopMountMotion()
+        }
+    }
+
+    internal fun releaseManualHold(ownerToken: String) {
+        scope.launch {
+            if (motionRunner.stop(ownerToken) && !motionState.value.isActive) {
+                _mountMoveStatus.value = "Mount stopped"
+                _statusMessage.value = _mountMoveStatus.value
+            }
         }
     }
 

@@ -20,6 +20,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MountMotionRunnerTest {
+    @Test fun lateSolarArrowReleaseCannotStopANewerHoldInTheSameDirection() = runTest {
+        var aborts = 0
+        val runner = MountMotionRunner(this) { aborts++ }
+        fun press(token: String) = runner.start(
+            MountMotionState(MountMotionType.MANUAL, manualDirection = MountDirection.EAST, ownerToken = token)
+        ) { awaitCancellation() }
+        assertTrue(press("first"))
+        runCurrent()
+        assertTrue(runner.stop("first"))
+        assertTrue(press("second"))
+        runCurrent()
+        assertFalse(runner.stop("first"))
+        assertEquals("second", runner.state.value.ownerToken)
+        assertEquals(1, aborts)
+        assertTrue(runner.stop("second"))
+        assertEquals(2, aborts)
+    }
+
     @Test
     fun stopCancelsActiveMotionAndAbortsMountExactlyOnce() = runTest {
         var abortCount = 0
