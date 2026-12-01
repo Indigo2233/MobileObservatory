@@ -1125,7 +1125,8 @@
     <string name="solar_trial_mount_required">Connect an OnStep mount with motion control enabled.</string>
     <string name="solar_trial_rate_required">Select Find (R6) or Fast (R7).</string>
     <string name="solar_trial_record_ser">Record SER manually</string>
-    <string name="solar_trial_handset_hint">During recording, sweep with the on-screen arrows or the hand controller.</string>
+    <string name="solar_trial_handset_hint">Sweep with the hand controller, or use the on-screen arrows when the mount is ready.</string>
+    <string name="solar_trial_handset_only">Sweep with the hand controller. End recording when the spectrum goes dark.</string>
     <string name="solar_trial_ra_hint">Hold an east or west arrow, or sweep with the hand controller. End recording when the spectrum goes dark.</string>
     <string name="solar_trial_finish_recording">End recording</string>
     <string name="solar_trial_reconstruct_recording">Reconstruct this SER</string>

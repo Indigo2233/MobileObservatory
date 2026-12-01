@@ -221,13 +221,13 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun startManualTrial(camera: CameraViewModel) {
-        if (_state.value.busy || operation?.isCompleted == false || repository == null) return
+        if (!_state.value.solarRateFallback || _state.value.busy || operation?.isCompleted == false || repository == null) return
         val finish = CompletableDeferred<Unit>()
         trialFinish = finish
         launchHardware(1, manualTrial = true) { _, _ ->
             currentCoroutineContext().ensureActive()
             val key = camera.solarCaptureKey()
-            val recording = camera.startSolarSer(key)
+            val recording = camera.startSolarSer(key, measureTiming = false)
             awaitManualSolarTrial(finish,
                 onReady = { _state.update { it.copy(manualTrialRecording = true) } },
                 checkRecording = { camera.checkSolarSer(recording, key) },

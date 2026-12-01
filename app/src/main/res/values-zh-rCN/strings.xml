@@ -1125,7 +1125,8 @@
     <string name="solar_trial_mount_required">请连接 OnStep 赤道仪并开启运动控制。</string>
     <string name="solar_trial_rate_required">请选择寻星档（R6）或快速档（R7）。</string>
     <string name="solar_trial_record_ser">手动录制 SER</string>
-    <string name="solar_trial_handset_hint">录制时可用本页方向键或手控器扫过日面。</string>
+    <string name="solar_trial_handset_hint">用手控器扫过日面，赤道仪就绪时也可用本页方向键。</string>
+    <string name="solar_trial_handset_only">用手控器扫过日面，光谱变暗后结束录制。</string>
     <string name="solar_trial_ra_hint">按住东、西方向键或用手控器扫过日面，光谱变暗后结束录制。</string>
     <string name="solar_trial_finish_recording">结束录制</string>
     <string name="solar_trial_reconstruct_recording">重建这段 SER</string>

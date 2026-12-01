@@ -5,5 +5,5 @@
     <string name="solar_trial_pier_unknown">The mount did not confirm the pier side. Check its position and retry.</string>
     <string name="solar_trial_rate_not_applied">Selected R%1$d, but the mount still reports manual rate R%2$d. Check its rate and retry.</string>
     <string name="solar_trial_separate_rates">Manual rate is R%1$d and timed pulses use R%2$d. Use a manual trial with this setup.</string>
-    <string name="solar_trial_slow">Stopped because timed pulses did not reach the required sweep speed at R%1$d. A manual trial is available.</string>
+    <string name="solar_trial_slow">Stopped the timed sweep at R%1$d. The mount moved only %3$.0f″ in %2$.1f s. A manual trial is available.</string>
 </resources>

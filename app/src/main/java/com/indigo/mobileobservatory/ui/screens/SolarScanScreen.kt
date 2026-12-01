@@ -264,7 +264,8 @@ private fun HardwareScanTab(
                 }
             }
             if (state.manualTrialRecording) {
-                Text(stringResource(if (mountAvailable) R.string.solar_trial_ra_hint else R.string.solar_trial_handset_hint),
+                Text(stringResource(if (mountAvailable && solarTracking && supportedRate) R.string.solar_trial_ra_hint
+                    else R.string.solar_trial_handset_only),
                     style = MaterialTheme.typography.bodySmall)
                 if (mountAvailable) key(mountRevision.connection) {
                     val holds = remember { mutableMapOf<MountDirection, String>() }

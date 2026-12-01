@@ -5,5 +5,5 @@
     <string name="solar_trial_pier_unknown">赤道仪尚未确认镜筒所在侧。请检查位置后重试。</string>
     <string name="solar_trial_rate_not_applied">已选 R%1$d，赤道仪仍报告手动档 R%2$d。请确认架台档位后重试。</string>
     <string name="solar_trial_separate_rates">手动档为 R%1$d，定时脉冲为 R%2$d。这个配置可使用手动试扫。</string>
-    <string name="solar_trial_slow">定时脉冲未达到 R%1$d 扫描所需速度，已停止。可使用手动试扫。</string>
+    <string name="solar_trial_slow">R%1$d 定时试扫已停止：%2$.1f 秒内仅移动 %3$.0f″。可使用手动试扫。</string>
 </resources>

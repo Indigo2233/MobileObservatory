@@ -4557,12 +4557,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         internal val droppedAtStop: AtomicLong = AtomicLong()
     )
 
-    internal fun startSolarSer(expected: StackSessionKey): SolarSerRecording = synchronized(recordingLifecycleLock) {
+    internal fun startSolarSer(expected: StackSessionKey, measureTiming: Boolean = true): SolarSerRecording = synchronized(recordingLifecycleLock) {
         check(recordingWriteSession == null && currentRecordingFile == null && !_isRecording.value) {
             "Finish the current recording first."
         }
         check(solarCaptureKey() == expected) { "Camera settings changed. Repeat calibration." }
-        val cadence = SolarFrameCadence()
+        val cadence = SolarFrameCadence(measureTiming)
         startRecording(cadence)
         val file = checkNotNull(currentRecordingFile) { _statusMessage.value.ifBlank { "Could not start SER recording." } }
         SolarSerRecording(file, checkNotNull(recordingWriteSession), cadence)

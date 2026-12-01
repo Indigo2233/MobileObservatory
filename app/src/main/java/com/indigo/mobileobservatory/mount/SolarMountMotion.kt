@@ -57,7 +57,7 @@ internal enum class SolarSweepRate(val mountRate: MountSlewRate, val minimumTrav
 
     fun checkTravel(elapsedMs: Long, arcsec: Double) {
         if (elapsedMs >= 2_000 && !(arcsec >= minimumTravelArcsec))
-            throw SolarSweepFailure(R.string.solar_trial_slow, true, mountRate.index)
+            throw SolarSweepFailure(R.string.solar_trial_slow, true, mountRate.index, elapsedMs / 1000.0, arcsec)
     }
 }
 
