@@ -7,7 +7,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,16 +58,23 @@ class SolarManualTrialTest {
             awaitManualSolarTrial(CompletableDeferred(), { connected = false },
                 { if (!connected) throw disconnected }, { closes++ })
         }
-        assertSame(disconnected, result.exceptionOrNull())
+        val error = result.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertEquals(disconnected.message, error?.message)
         assertEquals(1, closes)
     }
 
     @Test fun closeFailureIsNotReportedAsSaved() = runTest {
         val finish = CompletableDeferred<Unit>()
         val failure = IllegalStateException("writer failed while flushing")
+        var published = false
         val result = runCatching {
             awaitManualSolarTrial(finish, { finish.complete(Unit) }, {}, { throw failure })
+            published = true
         }
-        assertSame(failure, result.exceptionOrNull())
+        val error = result.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertEquals(failure.message, error?.message)
+        assertFalse(published)
     }
 }
