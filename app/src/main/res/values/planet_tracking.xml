@@ -1,0 +1,28 @@
+<resources>
+    <string name="planet_track_full">Full</string>
+    <string name="planet_track_title">Planet tracking</string>
+    <string name="planet_track_off">Off</string>
+    <string name="planet_track_soft">Software ROI</string>
+    <string name="planet_track_continuous">Keep centered</string>
+    <string name="planet_track_edge">Return at the edge</string>
+    <string name="planet_track_search">Looking for a planet</string>
+    <string name="planet_track_too_large">Enlarge the recording window</string>
+    <string name="planet_track_following">Following with ROI</string>
+    <string name="planet_track_needs_calibration">Ready to calibrate</string>
+    <string name="planet_track_calibrating">Measuring both mount axes…</string>
+    <string name="planet_track_ready">Tracking planet</string>
+    <string name="planet_track_returning">Returning to the opposite side…</string>
+    <string name="planet_track_failed">Tracking interrupted · check framing</string>
+    <string name="planet_track_paused">Recording paused · %1$s</string>
+    <string name="planet_track_soft_hint">The recording window follows a bright planet in the camera frame.</string>
+    <string name="planet_track_continuous_hint">The mount makes small corrections while recording continues.</string>
+    <string name="planet_track_edge_hint">At the edge, pause writing and move across. Resume the same recording after settling.</string>
+    <string name="planet_track_mount_required">Connect an available equatorial OnStep mount with timed pulses and enable tracking.</string>
+    <string name="planet_track_arm">Calibrate and track</string>
+    <string name="planet_track_window">Recording window</string>
+    <string name="planet_track_dimensions">%1$d × %2$d px · (%3$d, %4$d)</string>
+    <string name="planet_track_done">Done</string>
+    <string name="planet_track_axis">Calibration · %1$s · step %2$d</string>
+    <string name="planet_track_destination">Aim · (%1$.0f, %2$.0f) px</string>
+    <string name="planet_track_residual">Pulses %1$d · error %2$.1f → %3$.1f px</string>
+</resources>

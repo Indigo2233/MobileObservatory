@@ -608,27 +608,32 @@ internal fun MountMotionStopBanner(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Button(
-                    onClick = onStop,
-                    enabled = !state.isStopping,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    if (state.isStopping) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onError
-                        )
-                    } else {
-                        Icon(Icons.Default.Stop, contentDescription = null)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (state.isStopping) "STOPPING" else "STOP")
-                }
+                MountStopButton(state, onStop)
             }
         }
+    }
+}
+
+@Composable
+internal fun MountStopButton(state: MountMotionState, onStop: () -> Unit) {
+    Button(
+        onClick = onStop,
+        enabled = !state.isStopping,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError
+        )
+    ) {
+        if (state.isStopping) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onError
+            )
+        } else {
+            Icon(Icons.Default.Stop, contentDescription = null)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(if (state.isStopping) "STOPPING" else "STOP")
     }
 }

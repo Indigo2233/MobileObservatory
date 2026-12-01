@@ -93,11 +93,34 @@ class OnStepGuidePulseTest {
             val controller = Lx200MountController { 100 }
             try {
                 controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                assertThrows(IllegalStateException::class.java) { runBlocking {
+                    controller.startPlanetPulse(MountDirection.NORTH, 500)
+                } }
+                assertFalse(endpoint.commands.any { it == ":Mn#" })
                 controller.startGuidePulse(MountDirection.EAST, 500)
                 controller.stopGuidePulse(MountDirection.EAST)
                 controller.readCoordinates()
                 assertTrue(endpoint.commands.contains(":Me#"))
                 assertFalse(endpoint.commands.any { it.startsWith(":MG") })
+            } finally { controller.disconnect() }
+        }
+    }
+
+    @Test fun planetaryCommandBoundsBothAxesAndConsumesAcknowledgements(): Unit = runBlocking {
+        Endpoint().use { endpoint ->
+            val controller = Lx200MountController { 100 }
+            try {
+                controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                for (ms in listOf(19, 5001)) assertThrows(IllegalArgumentException::class.java) {
+                    runBlocking { controller.startPlanetPulse(MountDirection.WEST, ms) }
+                }
+                controller.startPlanetPulse(MountDirection.NORTH, 20)
+                controller.stopSolarPulse(MountDirection.NORTH)
+                controller.startPlanetPulse(MountDirection.WEST, 5000)
+                controller.stopSolarPulse(MountDirection.WEST)
+                assertEquals(5.0, controller.readCoordinates().raHours, 0.0)
+                assertEquals(listOf(":MGn20#", ":Qn#", ":MGw5000#", ":Qw#"),
+                    endpoint.commands.filter { it.startsWith(":MG") || it in listOf(":Qn#", ":Qw#", ":Mn#", ":Mw#") })
             } finally { controller.disconnect() }
         }
     }

@@ -1420,12 +1420,18 @@ class MountModule(
         }
     }
 
+    private val captureOwnsMountSettings: Boolean
+        get() = when (motionState.value.type) {
+            MountMotionType.SOLAR_SWEEP, MountMotionType.PLANET_TRACKING -> true
+            else -> false
+        }
+
     private fun startMountCoordinatePolling() {
         mountCoordinatePollingJob?.cancel()
         mountCoordinatePollingJob = scope.launch {
             var trackingPoll = 0
             while (controller.isConnected) {
-                if (motionState.value.type != MountMotionType.SOLAR_SWEEP) {
+                if (!captureOwnsMountSettings) {
                     refreshMountCoordinatesAfterCommand()
                     runCatching { controller.refreshTracking() }
                     if (trackingPoll++ % 4 == 0 && !motionState.value.isActive) refreshMountTracking()
@@ -1441,14 +1447,14 @@ class MountModule(
     }
 
     fun setMountSlewRate(rate: MountSlewRate) {
-        if (motionState.value.type == MountMotionType.SOLAR_SWEEP) return
+        if (captureOwnsMountSettings) return
         if (!controller.isConnected) {
             _mountSlewRate.value = rate
             prefs.edit().putString("mount_slew_rate", rate.name).apply()
             return
         }
         scope.launch {
-            if (motionState.value.type == MountMotionType.SOLAR_SWEEP) return@launch
+            if (captureOwnsMountSettings) return@launch
             try {
                 controller.setMoveRate(rate)
                 _mountSlewRate.value = rate
@@ -1467,14 +1473,14 @@ class MountModule(
     }
 
     fun setMountTrackingRate(rate: MountTrackingRate) {
-        if (motionState.value.type == MountMotionType.SOLAR_SWEEP) return
+        if (captureOwnsMountSettings) return
         if (!controller.isConnected) return
         scope.launch {
-            if (motionState.value.type == MountMotionType.SOLAR_SWEEP) return@launch
+            if (captureOwnsMountSettings) return@launch
             _mountBusy.value = true
             try {
                 trackingLock.withLock {
-                    if (motionState.value.type == MountMotionType.SOLAR_SWEEP) return@launch
+                    if (captureOwnsMountSettings) return@launch
                     applyTrackingRateLocked(rate)
                 }
                 _mountMoveStatus.value = if (rate.tracks) {
@@ -1674,6 +1680,41 @@ class MountModule(
     val isConnected: Boolean get() = controller.isConnected
     val virtualObservatory get() = controller.virtualSession?.observatory
 
+    internal val canPlanetTrack: Boolean
+        get() = pointingCapabilities.value.manualMove && (controller.supportsSolarSweep || controller.virtualSession != null)
+
+    internal suspend fun runPlanetTracking(
+        guideBusy: () -> Boolean,
+        operation: suspend (PlanetTrackingMount) -> Unit
+    ) {
+        check(canPlanetTrack && !guideBusy() && !motionState.value.isActive) {
+            "Connect a pulse-capable equatorial mount and stop other motion."
+        }
+        // Decline an existing hand-controller slew before claiming the runner (which aborts
+        // on failure). Check the device again inside ownership before sending a command.
+        val preflight = controller.virtualSession?.motionStatus() ?: controller.readOnStepMotionStatus()
+        check(preflight.still && preflight.faultFree) { "Wait for the mount to finish moving." }
+        runOwnedMotion(MountMotionType.PLANET_TRACKING, application.getString(R.string.planet_mount_tracking_task)) { owner ->
+            val revision = modelRevision.value
+            val virtual = controller.virtualSession
+            val sameConnection = { canPlanetTrack && modelRevision.value.connection == revision.connection }
+            withPlanetTrackingMount(
+                read = { virtual?.motionStatus() ?: controller.readOnStepMotionStatus() },
+                setRate = controller::setMoveRate,
+                start = controller::startPlanetPulse,
+                stop = { direction ->
+                    if (virtual != null) controller.stopGuidePulse(direction) else controller.stopSolarPulse(direction)
+                },
+                sameConnection = sameConnection,
+                checkOwner = {
+                    check(sameConnection() && modelRevision.value == revision && motionState.value.ownerToken == owner &&
+                        !motionState.value.isStopping && !guideBusy()) { "Planet tracking lost mount ownership." }
+                },
+                operation = operation
+            )
+        }
+    }
+
     suspend fun connectVirtual(session: com.indigo.mobileobservatory.simulation.VirtualMountSession) = transportLock.withLock {
         check(!controller.isConnected && mountConnectJob?.isActive != true && !pendingMountUsbConnect && !_mountBusy.value) {
             "Disconnect the mount before starting simulation"
@@ -1694,18 +1735,26 @@ class MountModule(
      * requested travel by the same sidereal multiplier, so both sides must agree.
      */
     suspend fun setGuideRate(rate: MountSlewRate = MountSlewRate.GUIDE) {
+        check(motionState.value.type != MountMotionType.PLANET_TRACKING) { "Planet tracking owns the mount." }
         controller.setMoveRate(rate)
     }
 
     suspend fun startGuidePulse(direction: MountDirection, durationMs: Int) {
+        check(motionState.value.type != MountMotionType.PLANET_TRACKING) { "Planet tracking owns the mount." }
         controller.startGuidePulse(direction, durationMs)
     }
 
     suspend fun stopGuidePulse(direction: MountDirection) {
+        if (motionState.value.type == MountMotionType.PLANET_TRACKING) return
         controller.stopGuidePulse(direction)
     }
 
     suspend fun stopAllMotion() {
+        val state = motionState.value
+        if (state.type == MountMotionType.PLANET_TRACKING) {
+            motionRunner.stop(checkNotNull(state.ownerToken))
+            return
+        }
         controller.stopMove()
     }
 

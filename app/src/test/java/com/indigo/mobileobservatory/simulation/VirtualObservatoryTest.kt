@@ -4,6 +4,10 @@ import com.indigo.mobileobservatory.astro.RefractionParameters
 import com.indigo.mobileobservatory.camera.*
 import com.indigo.mobileobservatory.guide.*
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.withPlanetTrackingMount
+import com.indigo.mobileobservatory.planet.PlanetFraming
+import com.indigo.mobileobservatory.planet.PlanetTracker
+import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.polar.*
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -71,6 +75,53 @@ class VirtualObservatoryTest {
         assertTrue(model.consumeSolveFailure()); assertTrue(model.consumeSolveFailure()); assertFalse(model.consumeSolveFailure())
         model.starsVisible = false; assertTrue(model.consumeSolveFailure())
         model.starsVisible = true; assertFalse(model.consumeSolveFailure())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun mainPlanetFramesCalibrateAndReachTheOppositeSideWithTimedVirtualPulses() = runTest {
+        val model = VirtualObservatory { time + testScheduler.currentTime }
+        val w = VirtualObservatory.WIDTH
+        val h = VirtualObservatory.HEIGHT
+        val blank = ByteArray(w * h) { 20 }
+        val pixels = ByteArray(w * h)
+        val camera = VirtualCamera(model, blank, "main").apply { showTrackingPlanet = true }
+        val guideCamera = VirtualCamera(model, blank, "guide")
+        val telescope = VirtualMountSession(model)
+        val detector = PlanetTracker()
+        var frameId = 0L
+        fun observe() = (1..3).map {
+            camera.render(model.snapshot(), pixels)
+            detector.measure(FrameData(pixels, w, h, PixelFormat.MONO8, ++frameId, frameId))
+        }.last()!!
+        try {
+            withPlanetTrackingMount(telescope::motionStatus, telescope::setMoveRate,
+                telescope::startGuidePulse, telescope::stopMove, sameConnection = { true }, checkOwner = {}) { session ->
+                val cal = session.calibrate(measure = {
+                    // Five successive frames at the virtual camera's default 500 ms exposure.
+                    kotlinx.coroutines.delay(2500)
+                    val disk = observe()
+                    GuideVector(disk.x.toFloat(), disk.y.toFloat())
+                })
+                var disk = observe()
+                val cutout = PlanetFraming.crop(w, h, w / 2, h / 2, disk)
+                val target = checkNotNull(PlanetFraming.correction(PlanetTrackingMode.EDGE, w, h, disk, cutout))
+                assertTrue(disk.y > h / 2 && target.y < h / 2)
+                var steps = 0
+                while (kotlin.math.hypot(disk.x - target.x, disk.y - target.y) > 6 && steps++ < 16) {
+                    assertTrue(session.correct(cal, (disk.x - target.x).toFloat(), (disk.y - target.y).toFloat(), true))
+                    disk = observe()
+                }
+                assertTrue("steps=$steps position=$disk aim=$target",
+                    kotlin.math.hypot(disk.x - target.x, disk.y - target.y) <= 6)
+            }
+            assertFalse(camera.recordsLiveViewAsScience)
+            assertTrue(guideCamera.render(model.snapshot()).all { it == 20.toByte() })
+            camera.showTrackingPlanet = false
+            assertTrue(camera.render(model.snapshot()).all { it == 20.toByte() })
+        } finally {
+            camera.close()
+            guideCamera.close()
+        }
     }
 
     @Test fun recordedImageAndVirtualMountCompleteRealCalibration() = runTest {

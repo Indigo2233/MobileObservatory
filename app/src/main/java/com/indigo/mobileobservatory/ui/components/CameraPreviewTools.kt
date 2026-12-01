@@ -91,7 +91,8 @@ fun CameraPreviewTools(
     onActualPixels: () -> Unit = {},
     actualPixelsAvailable: Boolean = false,
     onFindSolarRoi: (() -> Unit)? = null,
-    findingSolarRoi: Boolean = false
+    findingSolarRoi: Boolean = false,
+    onPlanetTracking: (() -> Unit)? = null
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
@@ -179,6 +180,10 @@ fun CameraPreviewTools(
                     modifier = Modifier.testTag("capture-mount-pad-toggle")
                 )
                 if (connected) {
+                    if (onPlanetTracking != null) DropdownMenuItem(
+                        text = { Text(stringResource(R.string.planet_track_title)) },
+                        onClick = { menu = null; onPlanetTracking() }
+                    )
                     DropdownMenuItem(text = { Text(stringResource(R.string.camera_cfa_title)) },
                         onClick = { menu = null; onCfaSettings() })
                     DropdownMenuItem(

@@ -32,6 +32,12 @@ class VirtualCamera(val observatory: VirtualObservatory, private val sky: ByteAr
     private val epoch = AtomicLong()
     private val sequence = AtomicLong()
     val framesEmitted get() = sequence.get()
+    @Volatile private var planetOrigin: VirtualSkySnapshot? = null
+    var showTrackingPlanet: Boolean
+        get() = planetOrigin != null
+        @Synchronized set(enabled) {
+            if (enabled != showTrackingPlanet) planetOrigin = if (enabled) observatory.snapshot() else null
+        }
     private var job: Job? = null
     @Volatile private var captureError: String? = null
     override val lastCaptureError get() = captureError
@@ -69,10 +75,30 @@ class VirtualCamera(val observatory: VirtualObservatory, private val sky: ByteAr
     fun render(snapshot: VirtualSkySnapshot, data: ByteArray = ByteArray(sky.size)): ByteArray {
         if (!observatory.starsVisible) { data.fill(20); return data }
         val w = currentRoi.width; val h = currentRoi.height
+        val brightness = sqrt(currentExposureUs / 500_000.0) * 2.0.pow((currentGain - 100) / 100.0)
+        planetOrigin?.let { origin ->
+            // Magnified planet field, anchored in the sky. A timed axis movement moves the disk
+            // oppositely in the image. Start near one edge so edge-return is testable immediately.
+            val cx = w * .5 - (snapshot.x - origin.x) * 1.75
+            val cy = h * .79 - (snapshot.y - origin.y) * 1.75
+            val radius = 24
+            data.fill(15)
+            for (y in maxOf(0, floor(cy - radius).toInt())..minOf(h - 1, ceil(cy + radius).toInt())) {
+                for (x in maxOf(0, floor(cx - radius).toInt())..minOf(w - 1, ceil(cx + radius).toInt())) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    val r2 = (dx * dx + dy * dy) / (radius * radius)
+                    if (r2 < 1) {
+                        val radiance = 100 + 75 * sqrt(1 - r2) + 12 * cos(dy * .42)
+                        data[y * w + x] = (15 + radiance * brightness).roundToInt().coerceIn(0, 255).toByte()
+                    }
+                }
+            }
+            return data
+        }
         val dx = snapshot.x.mod(w.toDouble()); val dy = snapshot.y.mod(h.toDouble())
         val ix = floor(dx).toInt(); val iy = floor(dy).toInt()
         val fx = dx - ix; val fy = dy - iy
-        val brightness = sqrt(currentExposureUs / 500_000.0) * 2.0.pow((currentGain - 100) / 100.0)
         for (y in 0 until h) {
             val sy = (y + iy) % h; val ny = (sy + 1) % h
             for (x in 0 until w) {

@@ -39,6 +39,20 @@ class SimulatedCamera(displayName: String) : Camera {
     private val buffers = ArrayBlockingQueue<ByteArray>(3).apply { repeat(3) { offer(ByteArray(WIDTH * HEIGHT * 3)) } }
     private val leased = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ByteArray, Boolean>())
     private val sky = makeSky()
+    @Volatile var showTrackingPlanet = false
+    private val planetScene by lazy {
+        val scene = ByteArray(WIDTH * HEIGHT * 3) { i -> ((sky[i].toInt() and 255) / 12).toByte() }
+        for (y in -22..22) for (x in -22..22) {
+            val r2 = (x * x + y * y) / 484.0
+            if (r2 >= 1.0) continue
+            val light = (120 + 90 * sqrt(1 - r2) + 18 * cos(y * 0.55)).toInt()
+            val i = ((HEIGHT / 2 + y) * WIDTH + WIDTH / 2 + x) * 3
+            scene[i] = light.toByte()
+            scene[i + 1] = (light * .88).toInt().toByte()
+            scene[i + 2] = (light * .72).toInt().toByte()
+        }
+        scene
+    }
 
     @Synchronized override fun startCapture(callback: FrameCallback) {
         check(open.value)
@@ -53,13 +67,16 @@ class SimulatedCamera(displayName: String) : Camera {
                     val roi = currentRoi
                     val format = currentPixelFormat
                     val brightness = (sqrt(currentExposureUs / 1_000_000.0) * 2.0.pow((currentGain - 100) / 100.0)).coerceIn(.03, 12.0)
-                    val drift = (frames.get() / 8 % 5).toInt() - 2
+                    val planet = showTrackingPlanet
+                    val scene = if (planet) planetScene else sky
+                    val drift = if (planet) (sin(frames.get() * .014) * WIDTH * .32).roundToInt()
+                        else (frames.get() / 8 % 5).toInt() - 2
                     var out = 0
                     for (y in 0 until roi.height) for (x in 0 until roi.width) {
                         val sx = (roi.x + x + drift).coerceIn(0, WIDTH - 1)
                         val sy = roi.y + y
                         val index = (sy * WIDTH + sx) * 3
-                        fun channel(c: Int) = ((sky[index + c].toInt() and 255) * brightness).roundToInt().coerceIn(0, 255)
+                        fun channel(c: Int) = ((scene[index + c].toInt() and 255) * brightness).roundToInt().coerceIn(0, 255)
                         when (format) {
                             PixelFormat.RGB24 -> { data[out++] = channel(0).toByte(); data[out++] = channel(1).toByte(); data[out++] = channel(2).toByte() }
                             PixelFormat.BAYER_RG8 -> data[out++] = channel(if (sy % 2 == 0) { if ((roi.x + x) % 2 == 0) 0 else 1 }

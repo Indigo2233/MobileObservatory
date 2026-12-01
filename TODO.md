@@ -1,5 +1,9 @@
 # Mobile Observatory TODO
 
+## 行星拍摄追踪
+
+- [~] 软件裁框和两种赤道仪追踪模式已接入拍摄。待实拍同一行星，核对回移前后帧、帧率和全局 STOP。[现场检查](docs/PLANET_CAPTURE_TRACKING.md#现场检查)
+
 ## 太阳线扫第一实施批次（2026-11-27）
 
 - [~] 狭缝方向纠偏已接入「关闭」「只检测」「自动回正」。待使用同源实拍 SER 和真实 OnStep 检查赤纬方向、双向回差、调整后残差和 STOP。[使用与排错](docs/SOLAR_SCAN_IMPLEMENTATION.md#狭缝方向纠偏)

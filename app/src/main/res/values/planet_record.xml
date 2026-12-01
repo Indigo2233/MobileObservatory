@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="planet_record_wait_lock">Wait for a planet lock and finish mount calibration if selected.</string>
+</resources>

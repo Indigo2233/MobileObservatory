@@ -38,6 +38,7 @@ class VirtualObservatory(private val clock: () -> Long = System::currentTimeMill
     private var guideRateMultiplier = 1.0
     private var tracking = true
     val isTracking: Boolean @Synchronized get() = tracking
+    internal val isMotionIdle: Boolean @Synchronized get() { advance(); return moving == null }
     private var previousDec: MountDirection? = null
     private var slackMs = 0.0
     private var pulseDeadline: Long? = null

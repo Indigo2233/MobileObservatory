@@ -76,7 +76,7 @@ class PSERWriter(private val file: File) {
 
     private var upscaleBuf: ByteArray? = null
 
-    fun writeFrame(frame: FrameData) {
+    fun writeFrame(frame: FrameData, readoutUtc: Instant? = null) {
         val r = raf ?: return
         val buf = packBuffer ?: return
         require(frame.width == width && frame.height == height && !frame.pixelFormat.isRgb) { "PSER frame layout changed while recording" }
@@ -114,7 +114,7 @@ class PSERWriter(private val file: File) {
             r.write(buf, 0, packedFrameSize)
         }
 
-        timestamps.add(instantToFileTime(Instant.now()))
+        timestamps.add(instantToFileTime(readoutUtc ?: Instant.now()))
         frameCount++
         totalBytesWritten += packedFrameSize
         updateFrameCount(r)
