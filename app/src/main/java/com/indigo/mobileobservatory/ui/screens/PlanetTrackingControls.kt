@@ -12,11 +12,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.guide.GuideCalibrationPhase
 import com.indigo.mobileobservatory.planet.PlanetFraming
@@ -63,54 +66,82 @@ internal fun PlanetTrackingDialog(
     val mountSelected = ui.mode == PlanetTrackingMode.CONTINUOUS
     val driving = ui.phase == PlanetPhase.CALIBRATING || ui.phase == PlanetPhase.READY
     var advanced by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = close, title = { Text(stringResource(R.string.planet_track_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TrackingSwitch(stringResource(R.string.planet_track_soft), enabled, !settingsLocked) { follow ->
-                    select(if (follow) PlanetTrackingMode.SOFTWARE else PlanetTrackingMode.OFF, ui.fraction, ui.detectionIntervalMs)
-                }
-                Text(stringResource(R.string.planet_track_soft_hint), style = MaterialTheme.typography.bodySmall)
-                if (enabled) {
-                    Text(stringResource(ui.phase.label(recording)), style = MaterialTheme.typography.labelLarge,
-                        color = if (ui.phase == PlanetPhase.FAILED || ui.phase == PlanetPhase.TOO_LARGE)
-                            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                    if (ui.width > 0 && ui.height > 0) {
-                        val size = PlanetFraming.size(ui.width, ui.height, ui.fraction, ui.outputBin)
-                        Text(stringResource(R.string.planet_track_sizes, ui.width, ui.height,
-                            size.width / ui.outputBin, size.height / ui.outputBin),
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    Divider(Modifier.padding(vertical = 4.dp))
-                    TrackingSwitch(stringResource(R.string.planet_track_continuous), mountSelected, !settingsLocked) { center ->
-                        select(if (center) PlanetTrackingMode.CONTINUOUS else PlanetTrackingMode.SOFTWARE,
-                            ui.fraction, ui.detectionIntervalMs)
-                    }
-                    if (mountSelected && !driving) {
-                        if (!mountAvailable) {
-                            Text(stringResource(R.string.planet_track_mount_required), color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall)
-                        } else if (!settingsLocked && (ui.phase == PlanetPhase.ARM || ui.phase == PlanetPhase.FAILED)) {
-                            if (!ui.hasFreshMountTarget) {
-                                Text(stringResource(R.string.planet_track_mount_wait), style = MaterialTheme.typography.bodySmall)
-                            }
-                            OutlinedButton(onClick = arm, enabled = ui.hasFreshMountTarget) {
-                                Text(stringResource(R.string.planet_track_arm))
-                            }
-                        }
-                    }
-                    val disclosureState = stringResource(if (advanced) R.string.wfc_expanded else R.string.wfc_collapsed)
-                    TextButton(onClick = { advanced = !advanced }, modifier = Modifier.semantics { stateDescription = disclosureState }) {
-                        Text(stringResource(R.string.wfc_advanced))
-                        Icon(if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                    }
-                    if (advanced) {
-                        if (!settingsLocked && driving) Text(stringResource(R.string.planet_track_motion_locked),
-                            style = MaterialTheme.typography.bodySmall)
-                        PlanetTrackingSettings(ui, !settingsLocked && !driving, select, editReadout)
-                    }
-                }
-                if (settingsLocked) Text(stringResource(R.string.planet_track_record_locked),
+    val screen = LocalConfiguration.current
+    val wide = screen.screenWidthDp >= 600 && screen.screenWidthDp > screen.screenHeightDp
+    val disclosure: @Composable () -> Unit = {
+        val state = stringResource(if (advanced) R.string.wfc_expanded else R.string.wfc_collapsed)
+        TextButton(onClick = { advanced = !advanced }, modifier = Modifier.semantics { stateDescription = state }) {
+            Text(stringResource(R.string.wfc_advanced))
+            Icon(if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+        }
+    }
+    val settings: @Composable () -> Unit = {
+        if (!settingsLocked && driving) Text(stringResource(R.string.planet_track_motion_locked),
+            style = MaterialTheme.typography.bodySmall)
+        PlanetTrackingSettings(ui, !settingsLocked && !driving, select, editReadout)
+    }
+    val mainControls: @Composable () -> Unit = {
+        TrackingSwitch(stringResource(R.string.planet_track_soft), enabled, !settingsLocked) { follow ->
+            select(if (follow) PlanetTrackingMode.SOFTWARE else PlanetTrackingMode.OFF, ui.fraction, ui.detectionIntervalMs)
+        }
+        if (!enabled) {
+            Text(stringResource(R.string.planet_track_soft_hint), style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(stringResource(ui.phase.label(recording)), style = MaterialTheme.typography.labelLarge,
+                color = if (ui.phase == PlanetPhase.FAILED || ui.phase == PlanetPhase.TOO_LARGE)
+                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            if (ui.width > 0 && ui.height > 0) {
+                val size = PlanetFraming.size(ui.width, ui.height, ui.fraction, ui.outputBin)
+                Text(stringResource(R.string.planet_track_sizes, ui.width, ui.height,
+                    size.width / ui.outputBin, size.height / ui.outputBin),
                     style = MaterialTheme.typography.bodySmall)
+            }
+            Divider(Modifier.padding(vertical = 4.dp))
+            TrackingSwitch(stringResource(R.string.planet_track_continuous), mountSelected, !settingsLocked) { center ->
+                select(if (center) PlanetTrackingMode.CONTINUOUS else PlanetTrackingMode.SOFTWARE,
+                    ui.fraction, ui.detectionIntervalMs)
+            }
+            if (mountSelected && !driving) {
+                if (!mountAvailable) {
+                    Text(stringResource(R.string.planet_track_mount_required), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                } else if (!settingsLocked && (ui.phase == PlanetPhase.ARM || ui.phase == PlanetPhase.FAILED)) {
+                    if (!ui.hasFreshMountTarget) {
+                        Text(stringResource(R.string.planet_track_mount_wait), style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(onClick = arm, enabled = ui.hasFreshMountTarget) {
+                        Text(stringResource(R.string.planet_track_arm))
+                    }
+                }
+            }
+            if (!wide) {
+                disclosure()
+                if (advanced) settings()
+            }
+        }
+        if (settingsLocked) Text(stringResource(R.string.planet_track_record_locked),
+            style = MaterialTheme.typography.bodySmall)
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        modifier = if (wide) Modifier.width(minOf(screen.screenWidthDp - 48, if (enabled && advanced) 720 else 500).dp)
+            else Modifier,
+        properties = DialogProperties(usePlatformDefaultWidth = !wide),
+        title = {
+            if (wide && enabled) Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.planet_track_title), Modifier.weight(1f))
+                disclosure()
+            } else Text(stringResource(R.string.planet_track_title))
+        },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) { mainControls() }
+                if (wide && enabled && advanced) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) { settings() }
+                }
             }
         },
         dismissButton = motionStopButton,
@@ -147,8 +178,9 @@ private fun PlanetTrackingSettings(ui: PlanetCaptureUi, editable: Boolean,
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(100, 200, 500).forEach { interval ->
             FilterChip(selected = ui.detectionIntervalMs == interval, enabled = editable,
+                modifier = Modifier.testTag("planet-interval-$interval"),
                 onClick = { select(ui.mode, ui.fraction, interval) },
-                label = { Text(stringResource(R.string.planet_track_interval, interval)) })
+                label = { Text(interval.toString()) })
         }
     }
     Text(stringResource(R.string.planet_track_interval_hint), style = MaterialTheme.typography.bodySmall)

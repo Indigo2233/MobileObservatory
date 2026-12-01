@@ -21,8 +21,7 @@
     <string name="planet_track_window_hint">A smaller recording saves space. A smaller camera ROI can raise the capture frame rate.</string>
     <string name="planet_track_full">Full</string>
     <string name="planet_track_readout">Adjust camera ROI</string>
-    <string name="planet_track_detection">Position update interval</string>
-    <string name="planet_track_interval">%1$d ms</string>
+    <string name="planet_track_detection">Position update interval (ms)</string>
     <string name="planet_track_interval_hint">Longer intervals reduce processing. Frames between updates are still recorded.</string>
     <string name="planet_track_record_locked">Settings unlock when recording finishes.</string>
     <string name="planet_track_done">Back to camera</string>

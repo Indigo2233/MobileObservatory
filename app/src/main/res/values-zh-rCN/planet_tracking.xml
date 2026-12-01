@@ -21,8 +21,7 @@
     <string name="planet_track_window_hint">缩小录像框可节省空间。要提高采集帧率，可在开拍前缩小相机采集范围。</string>
     <string name="planet_track_full">整框</string>
     <string name="planet_track_readout">调整相机采集范围（ROI）</string>
-    <string name="planet_track_detection">行星定位间隔</string>
-    <string name="planet_track_interval">%1$d 毫秒</string>
+    <string name="planet_track_detection">行星定位间隔（毫秒）</string>
     <string name="planet_track_interval_hint">间隔越长，定位计算越少。间隔内仍逐帧录像。</string>
     <string name="planet_track_record_locked">结束录像后可更改设置。</string>
     <string name="planet_track_done">返回拍摄</string>

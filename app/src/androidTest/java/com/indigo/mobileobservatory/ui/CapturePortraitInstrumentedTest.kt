@@ -156,7 +156,7 @@ class CapturePortraitInstrumentedTest {
         val follow = compose.onNodeWithText(app.getString(R.string.planet_track_soft))
         val advanced = compose.onNodeWithText(app.getString(R.string.wfc_advanced))
         val mount = compose.onNodeWithText(app.getString(R.string.planet_track_continuous))
-        val interval = compose.onNodeWithText(app.getString(R.string.planet_track_interval, 500))
+        val interval = compose.onNodeWithTag("planet-interval-500")
         follow.assertIsOff().performClick().assertIsOn()
         compose.waitUntil(12_000) { vm.planetTracking.ui.value.crop != null }
         val framing = vm.planetTracking.ui.value
