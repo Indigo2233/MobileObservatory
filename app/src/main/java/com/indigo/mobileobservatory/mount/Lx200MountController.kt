@@ -277,13 +277,17 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
     }
 
-    internal suspend fun startSolarSlitPulse(direction: MountDirection, durationMs: Int): Unit = withContext(Dispatchers.IO) {
+    internal suspend fun startSolarSlitPulse(direction: MountDirection, durationMs: Int,
+        checkOwner: () -> Unit = {}): Unit = withContext(Dispatchers.IO) {
         pointingAccess.requireWritable()
         check(supportsSolarSweep)
         require(direction == MountDirection.NORTH || direction == MountDirection.SOUTH)
         require(durationMs in SOLAR_SLIT_PULSE_MS)
         val context = coroutineContext
-        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+        sendSolarPulse(direction.timedPulse(durationMs)) {
+            context.ensureActive()
+            checkOwner() // Recheck inside the wire lock shared with global STOP.
+        }
         Unit
     }
 

@@ -1015,7 +1015,7 @@ class MountModule(
                     startDeclination = { direction, durationMs ->
                         checkMount()
                         check(expectedRate == MountSlewRate.RATE_4X)
-                        controller.startSolarSlitPulse(direction, durationMs)
+                        controller.startSolarSlitPulse(direction, durationMs, checkMount)
                     },
                     stop = controller::stopSolarPulse,
                     abort = controller::abortMotion,

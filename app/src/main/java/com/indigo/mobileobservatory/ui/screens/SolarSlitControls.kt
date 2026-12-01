@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.solar.SolarScanDirection
 import com.indigo.mobileobservatory.solar.SolarSlitMode
+import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
 import com.indigo.mobileobservatory.solar.SolarSlitReport
 import com.indigo.mobileobservatory.solar.SolarSlitStatus
 import kotlin.math.abs
@@ -47,6 +48,7 @@ internal fun SolarSlitControls(
     history: List<SolarSlitReport>,
     busy: Boolean,
     scanning: Boolean,
+    tracking: SolarSlitModeRecord? = null,
     onSelect: (SolarSlitMode) -> Unit
 ) {
     if (scanning && mode == SolarSlitMode.OFF) return
@@ -54,7 +56,7 @@ internal fun SolarSlitControls(
     val label = stringResource(R.string.solar_slit_selector, stringResource(mode.label()))
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (scanning) {
-            Text(label, style = MaterialTheme.typography.titleSmall)
+            SolarSlitRunMode(tracking ?: SolarSlitModeRecord(mode), history.lastOrNull()?.status)
         } else {
             Box {
                 OutlinedButton(
@@ -75,10 +77,11 @@ internal fun SolarSlitControls(
             }
         }
         if (mode != SolarSlitMode.OFF) {
-            if (history.isEmpty() || !scanning && mode == SolarSlitMode.AUTO) {
+            if (history.isEmpty()) {
                 Text(stringResource(if (mode == SolarSlitMode.AUTO) R.string.solar_slit_auto_hint
                     else R.string.solar_slit_monitor_hint), style = MaterialTheme.typography.bodySmall)
             }
+            if (!scanning && tracking != null) SolarSlitDowngrade(tracking, history.lastOrNull()?.status)
             SolarSlitDiagnostics(history)
         }
     }
@@ -88,6 +91,29 @@ private fun SolarSlitMode.label(): Int = when (this) {
     SolarSlitMode.OFF -> R.string.solar_slit_off
     SolarSlitMode.MONITOR -> R.string.solar_slit_monitor
     SolarSlitMode.AUTO -> R.string.solar_slit_auto
+}
+
+@Composable
+internal fun SolarSlitRunMode(tracking: SolarSlitModeRecord, latestStatus: SolarSlitStatus?) {
+    if (tracking.requested == SolarSlitMode.OFF) return
+    val mode = tracking.effective
+    val title = if (mode == null) stringResource(R.string.solar_slit_mode_unrecorded,
+        stringResource(tracking.requested.label()))
+    else stringResource(R.string.solar_slit_selector, stringResource(mode.label()))
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    SolarSlitDowngrade(tracking, latestStatus)
+}
+
+@Composable
+private fun SolarSlitDowngrade(tracking: SolarSlitModeRecord, latestStatus: SolarSlitStatus?) {
+    tracking.downgradedAtLeg?.let { leg ->
+        val transition = if (leg == 0) stringResource(R.string.solar_slit_monitor_from_probe)
+            else stringResource(R.string.solar_slit_monitor_after_leg, leg)
+        Text(transition, style = MaterialTheme.typography.bodySmall)
+        tracking.downgradeReason?.takeIf { it != latestStatus }?.let {
+            Text(stringResource(it.label()), style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 @Composable

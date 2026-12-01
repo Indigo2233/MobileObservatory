@@ -11,11 +11,13 @@ import com.indigo.mobileobservatory.solar.SolarTrialMotion
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class SolarSlitProbe<T>(val sample: T, val northArcsec: Double, val pulseMs: Int)
@@ -23,7 +25,11 @@ internal data class SolarSlitProbe<T>(val sample: T, val northArcsec: Double, va
 internal class SolarSlitMotionFailure(val reason: Int) : IllegalStateException("Solar slit motion check failed ($reason)")
 
 /** DEC motion is allowed only at a stationary off-disk endpoint, inside the existing solar owner. */
-internal class SolarSlitMotion(private val mount: SolarMountMotion, private val checkCamera: () -> Unit) {
+internal class SolarSlitMotion(
+    private val mount: SolarMountMotion,
+    private val onProbePositionUncertain: (Boolean) -> Unit = {},
+    private val checkCamera: () -> Unit
+) {
     suspend fun <T> probe(trial: SolarTrialMotion, collectShifted: suspend () -> T): SolarSlitProbe<T> {
         val before = atEndpoint(trial.start)
         val expectedReturn = trial.end.north + before.north - trial.start.north
@@ -31,19 +37,47 @@ internal class SolarSlitMotion(private val mount: SolarMountMotion, private val 
             maxOf(before.north, expectedReturn) + 18.0 > 600.0)
             throw SolarSlitMotionFailure(R.string.solar_slit_motion_start)
         val pulseMs = SOLAR_SLIT_PULSE_MS.last
-        val shifted = pulse(before, pulseMs)
+        val shifted = pulse(before, pulseMs) { onProbePositionUncertain(true) }
         val northArcsec = shifted.north - before.north
         if (northArcsec !in 4.0..18.0) throw SolarSlitMotionFailure(R.string.solar_slit_motion_response)
-        val sample = collectShifted()
-        // A failed sweep or global STOP must never start another motor command in cleanup.
-        val far = atEndpoint(trial.end)
-        if (abs(far.north - expectedReturn - northArcsec) > RETURN_TOLERANCE)
-            throw SolarSlitMotionFailure(R.string.solar_slit_motion_endpoint)
-        val returned = pulse(far, -pulseMs)
-        if (returned.north >= far.north || abs(returned.north - far.north + northArcsec) > RETURN_TOLERANCE ||
-            abs(returned.north - expectedReturn) > RETURN_TOLERANCE)
-            throw SolarSlitMotionFailure(R.string.solar_slit_motion_return)
+        val sample: T
+        val far: SolarPoint
+        try {
+            sample = collectShifted()
+            far = atEndpoint(trial.end)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // An acquisition failure may occur before the RA sweep starts or after it finishes.
+            // Re-read both axes under the original mount lease. STOP must still cancel a return.
+            try {
+                withTimeout(10_000) {
+                    val point = readStationaryPoint()
+                    val target = when {
+                        atEndpoint(point, trial.start) -> before.north
+                        atEndpoint(point, trial.end) -> expectedReturn
+                        else -> throw SolarSlitMotionFailure(R.string.solar_slit_motion_endpoint)
+                    }
+                    returnAndVerify(point, target, northArcsec, pulseMs)
+                }
+            } catch (recoveryFailure: Exception) {
+                if (recoveryFailure !== failure) failure.addSuppressed(recoveryFailure)
+            }
+            throw failure
+        }
+        // Outside the recovery handler: never replay a south pulse with an uncertain acknowledgement.
+        returnAndVerify(far, expectedReturn, northArcsec, pulseMs)
         return SolarSlitProbe(sample, northArcsec, pulseMs)
+    }
+
+    private suspend fun returnAndVerify(from: SolarPoint, targetNorth: Double, northArcsec: Double, pulseMs: Int) {
+        if (abs(from.north - targetNorth - northArcsec) > RETURN_TOLERANCE)
+            throw SolarSlitMotionFailure(R.string.solar_slit_motion_endpoint)
+        val returned = pulse(from, -pulseMs)
+        if (returned.north >= from.north || abs(returned.north - from.north + northArcsec) > RETURN_TOLERANCE ||
+            abs(returned.north - targetNorth) > RETURN_TOLERANCE)
+            throw SolarSlitMotionFailure(R.string.solar_slit_motion_return)
+        onProbePositionUncertain(false)
     }
 
     suspend fun correct(signedMs: Int, anchor: SolarPoint, expectedArcsec: Double): Double {
@@ -61,20 +95,27 @@ internal class SolarSlitMotion(private val mount: SolarMountMotion, private val 
         return measured
     }
 
-    private suspend fun atEndpoint(anchor: SolarPoint): SolarPoint {
+    private suspend fun readStationaryPoint(): SolarPoint {
         currentCoroutineContext().ensureActive()
         checkCamera()
         mount.prepare()
-        val point = readPoint()
-        val atExpectedPosition = abs(point.west - anchor.west) <= SOLAR_ENDPOINT_TOLERANCE &&
+        return readPoint()
+    }
+
+    private fun atEndpoint(point: SolarPoint, anchor: SolarPoint): Boolean =
+        abs(point.west) in SOLAR_EAST_OR_WEST_START && abs(point.north) <= 600.0 &&
+            abs(point.west - anchor.west) <= SOLAR_ENDPOINT_TOLERANCE &&
             abs(point.north - anchor.north) <= MAX_ENDPOINT_OFFSET
-        if (abs(point.west) !in SOLAR_EAST_OR_WEST_START || abs(point.north) > 600.0 || !atExpectedPosition)
+
+    private suspend fun atEndpoint(anchor: SolarPoint): SolarPoint {
+        val point = readStationaryPoint()
+        if (!atEndpoint(point, anchor))
             throw SolarSlitMotionFailure(R.string.solar_slit_motion_endpoint)
         return point
     }
 
-    private suspend fun pulse(before: SolarPoint, signedMs: Int): SolarPoint {
-        mount.withCenteringRate { moveDeclination(signedMs) }
+    private suspend fun pulse(before: SolarPoint, signedMs: Int, onStarting: () -> Unit = {}): SolarPoint {
+        mount.withCenteringRate { moveDeclination(signedMs, onStarting) }
         checkCamera()
         return readPoint().also {
             if (!(abs(it.west - before.west) <= 6.0 && abs(it.north - before.north) <= 18.0))
@@ -82,10 +123,11 @@ internal class SolarSlitMotion(private val mount: SolarMountMotion, private val 
         }
     }
 
-    private suspend fun moveDeclination(signedMs: Int) {
+    private suspend fun moveDeclination(signedMs: Int, onStarting: () -> Unit) {
         val direction = if (signedMs > 0) MountDirection.NORTH else MountDirection.SOUTH
         checkCamera()
         currentCoroutineContext().ensureActive()
+        onStarting()
         try {
             mount.startDeclination(direction, abs(signedMs))
             delay(abs(signedMs).toLong()) // firmware owns this deadline even if acknowledgement is lost

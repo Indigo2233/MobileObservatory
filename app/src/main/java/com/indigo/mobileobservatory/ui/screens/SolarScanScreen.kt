@@ -236,7 +236,8 @@ private fun HardwareScanTab(
             )
         }
         state.message?.let { Text(it) }
-        SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive, viewModel::setSlitMode)
+        SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
+            state.slitTracking, viewModel::setSlitMode)
         if (state.hardwareActive) return@Column
         if (mountAvailable) {
             val rateLabel = when (trackingRate) {
@@ -524,6 +525,7 @@ private fun RecentHardwareBatch(group: List<SolarScanTaskRecord>, onOpenResult: 
                         Column {
                             Text(run.title, style = MaterialTheme.typography.titleSmall)
                             run.legs.forEach { leg ->
+                                SolarSlitRunMode(leg.slitTracking, leg.slitReports.lastOrNull()?.status)
                                 SolarSlitDiagnostics(leg.slitReports)
                                 SolarResultProducts(leg) { file ->
                                     showResults = false

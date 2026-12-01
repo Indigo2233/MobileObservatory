@@ -43,6 +43,11 @@ class OnStepGuidePulseTest {
                 }
                 controller.startSolarSlitPulse(MountDirection.NORTH, 50)
                 controller.stopSolarPulse(MountDirection.NORTH)
+                val stopped = IllegalStateException("Lease stopped while waiting for the wire")
+                val rejected = runCatching {
+                    controller.startSolarSlitPulse(MountDirection.SOUTH, 180) { throw stopped }
+                }
+                assertEquals(stopped.message, rejected.exceptionOrNull()?.message)
                 controller.startSolarSlitPulse(MountDirection.SOUTH, 20)
                 controller.stopSolarPulse(MountDirection.SOUTH)
                 controller.readCoordinates()

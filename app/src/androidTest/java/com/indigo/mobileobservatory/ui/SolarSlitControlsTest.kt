@@ -25,9 +25,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.solar.SolarScanDirection
 import com.indigo.mobileobservatory.solar.SolarSlitMode
+import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
 import com.indigo.mobileobservatory.solar.SolarSlitReport
 import com.indigo.mobileobservatory.solar.SolarSlitStatus
 import com.indigo.mobileobservatory.ui.screens.SolarSlitControls
+import com.indigo.mobileobservatory.ui.screens.SolarSlitRunMode
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import java.io.File
 import org.junit.Rule
@@ -38,6 +40,26 @@ import org.junit.runner.RunWith
 class SolarSlitControlsTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun downgradeShowsActualModeAndKeepsItsReasonAfterLaterMeasurements() {
+        val record = SolarSlitModeRecord(SolarSlitMode.AUTO, SolarSlitMode.MONITOR, 2,
+            SolarSlitStatus.NO_IMPROVEMENT)
+        compose.setContent {
+            SolarSlitControls(SolarSlitMode.AUTO,
+                listOf(SolarSlitReport(3, SolarScanDirection.A_TO_B, SolarSlitStatus.MONITORING)),
+                busy = true, scanning = true, tracking = record) {}
+        }
+        val heading = context.getString(R.string.solar_slit_selector, context.getString(R.string.solar_slit_monitor))
+        compose.onNodeWithText(heading).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.solar_slit_monitor_after_leg, 2)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.solar_slit_no_improvement)).assertIsDisplayed()
+    }
+
+    @Test fun oldResultShowsTheSelectionWhenActualModeIsUnknown() {
+        compose.setContent { SolarSlitRunMode(SolarSlitModeRecord(SolarSlitMode.AUTO, null), null) }
+        val requested = context.getString(R.string.solar_slit_auto)
+        compose.onNodeWithText(context.getString(R.string.solar_slit_mode_unrecorded, requested)).assertIsDisplayed()
+    }
 
     @Test fun diagnosticsRemainAvailableDuringScanningAndExplainMissingMeasurements() {
         var mode by mutableStateOf(SolarSlitMode.OFF)

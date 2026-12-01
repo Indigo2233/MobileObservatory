@@ -6,6 +6,8 @@ import com.indigo.mobileobservatory.solar.SolarNativeObserver
 import com.indigo.mobileobservatory.solar.SolarScanDirection
 import com.indigo.mobileobservatory.solar.SolarScanNative
 import com.indigo.mobileobservatory.solar.SolarSlitIssue
+import com.indigo.mobileobservatory.solar.SolarSlitMode
+import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
 import com.indigo.mobileobservatory.solar.SolarSlitProfile
 import com.indigo.mobileobservatory.solar.SolarSlitReport
 import com.indigo.mobileobservatory.solar.SolarSlitStatus
@@ -49,50 +51,56 @@ internal fun MountDirection.scanDirection(): SolarScanDirection = when (this) {
     else -> error("Solar sweeps use the RA axis.")
 }
 
-/** Optical gate for a single batch. An unreliable return/check disables further pulses until a new probe. */
-internal class SolarSlitFeedback {
+internal data class SolarSlitLegDecision(val report: SolarSlitReport, val tracking: SolarSlitModeRecord)
+
+/** Optical gate for one batch. A downgrade stays in effect until the next batch qualifies. */
+internal class SolarSlitFeedback(requested: SolarSlitMode) {
     private var calibration: SolarSlitProbe<Double>? = null
     private var awaitingReturn = false
     private var firstSameDirection = false
     private var previousCorrection: Double? = null
-    private var disabledReason: SolarSlitStatus? = null
+    var tracking = SolarSlitModeRecord(requested)
+        private set
 
-    fun disable(reason: SolarSlitStatus) {
+    fun downgrade(measurement: SolarSlitReport, reason: SolarSlitStatus): SolarSlitReport {
         calibration = null
-        disabledReason = reason
+        tracking = tracking.copy(effective = SolarSlitMode.MONITOR, downgradeReason = reason, downgradedAtLeg = measurement.leg)
+        return if (measurement.offsetPx == null) measurement else measurement.copy(status = reason)
     }
 
-    fun measuredProbe(response: SolarSlitProbe<Double>): Boolean {
-        if (!response.sample.isFinite() || abs(response.sample) < 4.0) return false
-        calibration = response
+    fun measuredProbe(measurement: SolarSlitReport, northArcsec: Double, pulseMs: Int): SolarSlitReport {
+        val shift = measurement.offsetPx ?: return downgrade(measurement, measurement.status)
+        if (!shift.isFinite() || abs(shift) < 4.0) return downgrade(measurement, SolarSlitStatus.RESPONSE_UNCERTAIN)
+        calibration = SolarSlitProbe(shift, northArcsec, pulseMs)
         awaitingReturn = true
-        return true
+        return measurement
     }
-
-    private fun disabledReport(measurement: SolarSlitReport): SolarSlitReport =
-        if (measurement.offsetPx != null && disabledReason != null)
-            measurement.copy(status = checkNotNull(disabledReason))
-        else measurement
 
     fun verifyReturn(measurement: SolarSlitReport): SolarSlitReport {
-        if (!awaitingReturn) return disabledReport(measurement)
+        if (!awaitingReturn) return measurement
         awaitingReturn = false
         val error = measurement.offsetPx
         if (error == null || abs(error) > 1.0) {
-            disable(SolarSlitStatus.RETURN_UNCONFIRMED)
-            return disabledReport(measurement)
+            return downgrade(measurement, SolarSlitStatus.RETURN_UNCONFIRMED)
         }
         firstSameDirection = true
         return measurement.copy(status = SolarSlitStatus.CALIBRATED)
     }
 
     suspend fun evaluate(measurement: SolarSlitReport, finalLeg: Boolean,
+        correct: suspend (Int, Double) -> Double): SolarSlitLegDecision {
+        // The assessment runs after capture. A downgrade here takes effect on the next exposure.
+        val duringCapture = tracking.effective
+        val report = assess(measurement, finalLeg, correct)
+        return SolarSlitLegDecision(report, tracking.copy(effective = duringCapture))
+    }
+
+    private suspend fun assess(measurement: SolarSlitReport, finalLeg: Boolean,
         correct: suspend (Int, Double) -> Double): SolarSlitReport {
-        val probe = calibration ?: return disabledReport(measurement)
+        val probe = calibration ?: return measurement
         val error = measurement.offsetPx
         if (awaitingReturn || error == null) {
-            disable(if (awaitingReturn) SolarSlitStatus.RETURN_UNCONFIRMED else SolarSlitStatus.TRACK_LOST)
-            return disabledReport(measurement)
+            return downgrade(measurement, if (awaitingReturn) SolarSlitStatus.RETURN_UNCONFIRMED else SolarSlitStatus.TRACK_LOST)
         }
         // Bracket the probe with two observations in its own direction. Remove
         // the measured zero-point error before converting pixels to pulse time.
@@ -101,23 +109,20 @@ internal class SolarSlitFeedback {
             firstSameDirection = false
             responsePx -= error
             if (abs(error) > abs(probe.sample) * 0.4 || abs(responsePx) < 4.0) {
-                disable(SolarSlitStatus.RESPONSE_UNCERTAIN)
-                return measurement.copy(status = SolarSlitStatus.RESPONSE_UNCERTAIN)
+                return downgrade(measurement, SolarSlitStatus.RESPONSE_UNCERTAIN)
             }
             calibration = probe.copy(sample = responsePx)
         }
         previousCorrection?.let { before ->
             previousCorrection = null
             if (abs(error) > maxOf(1.0, abs(before) * 0.65)) {
-                disable(SolarSlitStatus.NO_IMPROVEMENT)
-                return measurement.copy(status = SolarSlitStatus.NO_IMPROVEMENT)
+                return downgrade(measurement, SolarSlitStatus.NO_IMPROVEMENT)
             }
         }
         if (finalLeg) return measurement.copy(status = SolarSlitStatus.FINAL)
         val ms = SolarSlitMotion.planCorrection(error, responsePx, probe.pulseMs)
         if (ms == null) {
-            disable(SolarSlitStatus.LIMIT)
-            return measurement.copy(status = SolarSlitStatus.LIMIT)
+            return downgrade(measurement, SolarSlitStatus.LIMIT)
         }
         if (ms == 0) return measurement.copy(status = SolarSlitStatus.IN_DEADBAND)
         val travel = correct(ms, probe.northArcsec * ms / probe.pulseMs)
@@ -127,19 +132,22 @@ internal class SolarSlitFeedback {
 }
 
 internal class SolarSlitSession(
+    requested: SolarSlitMode,
     private val references: Map<MountDirection, SolarSlitProfile>,
     private val motion: SolarSlitMotion,
     private val observer: SolarNativeObserver,
-    private val publish: (SolarSlitReport) -> Unit
+    private val onReport: (SolarSlitReport, SolarSlitModeRecord) -> Unit
 ) {
-    private val feedback = SolarSlitFeedback()
+    private val feedback = SolarSlitFeedback(requested)
+
+    private fun publish(report: SolarSlitReport) = onReport(report, feedback.tracking)
 
     suspend fun qualify(direction: MountDirection, trial: SolarCapturedSweep,
         capture: suspend (MountDirection) -> SolarCapturedSweep) {
         val invalid = references.entries.firstOrNull { (_, profile) -> profile.compare(profile).issue != null }
         if (invalid != null) {
-            feedback.disable(SolarSlitStatus.RESPONSE_UNCERTAIN)
-            publish(invalid.value.report(0, invalid.key, invalid.value, SolarSlitStatus.REFERENCE))
+            val report = invalid.value.report(0, invalid.key, invalid.value, SolarSlitStatus.REFERENCE)
+            publish(feedback.downgrade(report, report.status))
             return
         }
         publish(SolarSlitReport(0, direction.scanDirection(), SolarSlitStatus.PROBING))
@@ -147,11 +155,8 @@ internal class SolarSlitSession(
         currentCoroutineContext().ensureActive()
         val check = probe.sample.slitProfile(observer).report(0, direction, references.getValue(direction),
             SolarSlitStatus.PROBING)
-        val offset = check.offsetPx
-        val usable = offset != null && feedback.measuredProbe(SolarSlitProbe(offset, probe.northArcsec, probe.pulseMs))
-        if (!usable) feedback.disable(SolarSlitStatus.RESPONSE_UNCERTAIN)
-        publish(check.copy(status = if (offset != null && !usable) SolarSlitStatus.RESPONSE_UNCERTAIN else check.status,
-            northArcsec = probe.northArcsec, sourceName = probe.sample.file.name))
+        publish(feedback.measuredProbe(check, probe.northArcsec, probe.pulseMs)
+            .copy(northArcsec = probe.northArcsec, sourceName = probe.sample.file.name))
         // Finish at the original endpoint and verify the optical return, even
         // when the displacement was too weak for automatic correction.
         val reverse = direction.reverseSolar()
@@ -162,15 +167,17 @@ internal class SolarSlitSession(
         publish(feedback.verifyReturn(restored))
     }
 
-    suspend fun finishLeg(number: Int, sweep: SolarCapturedSweep, trial: SolarCapturedSweep, finalLeg: Boolean) {
+    suspend fun finishLeg(number: Int, sweep: SolarCapturedSweep, trial: SolarCapturedSweep, finalLeg: Boolean): SolarSlitModeRecord {
         val direction = sweep.motion.direction
         val report = sweep.slitProfile(observer).report(number, direction, references.getValue(direction),
             SolarSlitStatus.MONITORING).copy(sourceName = sweep.file.name)
         currentCoroutineContext().ensureActive()
         try {
-            publish(feedback.evaluate(report, finalLeg) { ms, expectedArcsec ->
+            val decision = feedback.evaluate(report, finalLeg) { ms, expectedArcsec ->
                 motion.correct(ms, trial.motion.end, expectedArcsec)
-            })
+            }
+            publish(decision.report)
+            return decision.tracking
         } catch (failure: SolarSlitMotionFailure) {
             publish(report.copy(status = SolarSlitStatus.RETURN_UNCONFIRMED))
             throw failure

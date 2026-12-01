@@ -102,7 +102,7 @@ data class SolarScanLegRecord(
     val sourceMissing: Boolean = false,
     val lineSeed: SolarLineSeed? = null,
     val slitReports: List<SolarSlitReport> = emptyList(),
-    val slitMode: SolarSlitMode = SolarSlitMode.OFF
+    val slitTracking: SolarSlitModeRecord = SolarSlitModeRecord()
 )
 
 data class SolarScanTaskRecord(
@@ -727,7 +727,7 @@ class SolarScanRepository(
                     put("failure", leg.failure)
                     leg.analysis?.let { put("analysis", analysisJson(it)) }
                     if (leg.slitReports.isNotEmpty()) put("slitReports", JSONArray(leg.slitReports.map { it.json() }))
-                    if (leg.slitMode != SolarSlitMode.OFF) put("slitMode", leg.slitMode.name)
+                    leg.slitTracking.writeTo(this)
                     leg.lineSeed?.let { seed ->
                         put("lineSeed", JSONObject().put("column", seed.column).put("row", seed.row))
                     }
@@ -896,7 +896,7 @@ class SolarScanRepository(
                             reports.optJSONObject(i)?.let(SolarSlitReport::fromJson)
                         }
                     }.orEmpty(),
-                    slitMode = SolarSlitMode.entries.find { it.name == leg.optString("slitMode") } ?: SolarSlitMode.OFF,
+                    slitTracking = SolarSlitModeRecord.fromLeg(leg),
                     lineSeed = leg.optJSONObject("lineSeed")?.let {
                         SolarLineSeed(it.getInt("column"), it.getInt("row"))
                     },
