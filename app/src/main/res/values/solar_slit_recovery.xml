@@ -1,0 +1,3 @@
+<resources>
+    <string name="solar_slit_check_position_hint">Check the mount’s declination before the next scan.</string>
+</resources>

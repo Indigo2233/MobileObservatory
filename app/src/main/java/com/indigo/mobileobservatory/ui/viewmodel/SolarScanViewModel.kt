@@ -27,6 +27,10 @@ import com.indigo.mobileobservatory.solar.SolarScanPhase
 import com.indigo.mobileobservatory.solar.SolarScanRepository
 import com.indigo.mobileobservatory.solar.SolarScanTaskRecord
 import com.indigo.mobileobservatory.solar.SolarScanNative
+import com.indigo.mobileobservatory.solar.SolarSlitMode
+import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
+import com.indigo.mobileobservatory.solar.SolarSlitReport
+import com.indigo.mobileobservatory.solar.SolarSlitStatus
 import com.indigo.mobileobservatory.solar.SolarSourceDispositionState
 import com.indigo.mobileobservatory.solar.SolarSourceIdentity
 import com.indigo.mobileobservatory.solar.SolarSpectrumAnalysis
@@ -42,6 +46,7 @@ import com.indigo.mobileobservatory.solar.reverseSolar
 import com.indigo.mobileobservatory.util.FileLogger
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -79,8 +84,17 @@ data class SolarScanUiState(
     val completedLegs: Int = 0,
     val hardwareActive: Boolean = false,
     val trialMoving: Boolean = false,
+    val slitMode: SolarSlitMode = SolarSlitMode.OFF,
+    val slitTracking: SolarSlitModeRecord? = null,
+    val slitHistory: List<SolarSlitReport> = emptyList(),
     val message: String? = null,
     val lastReconstruction: SolarScanTaskRecord? = null
+)
+
+private data class RecordedSolarLeg(
+    val sweep: SolarCapturedSweep,
+    val slitTracking: SolarSlitModeRecord,
+    val slitReports: List<SolarSlitReport>
 )
 
 internal fun isCurrentSolarPreview(
@@ -152,11 +166,22 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     private val _trials = MutableStateFlow<List<SolarCapturedSweep>>(emptyList())
     internal val trials = _trials.asStateFlow()
 
+    fun setSlitMode(mode: SolarSlitMode) {
+        _state.update {
+            if (it.busy || it.slitMode == mode) it
+            else it.copy(slitMode = mode, slitTracking = null, slitHistory = emptyList())
+        }
+    }
+
+    private fun publishSlit(report: SolarSlitReport, tracking: SolarSlitModeRecord? = null) {
+        _state.update { it.copy(slitTracking = tracking, slitHistory = it.slitHistory + report) }
+    }
+
     internal fun startTrial(camera: CameraViewModel, direction: MountDirection) {
         if (_state.value.busy || operation?.isCompleted == false || repository == null) return
         val finish = CompletableDeferred<Unit>()
         trialFinish = finish
-        launchHardware(1) {
+        launchHardware(1) { observer, _ ->
             _state.update { it.copy(currentDirection = direction.scanDirection()) }
             val key = camera.solarCaptureKey()
             _trials.update { trials -> trials.filter { it.motion.direction != direction } }
@@ -171,6 +196,11 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } }
                 )
                 currentCoroutineContext().ensureActive()
+                if (_state.value.slitMode != SolarSlitMode.OFF) {
+                    val profile = result.slitProfile(observer)
+                    publishSlit(profile.report(0, direction, profile, SolarSlitStatus.REFERENCE)
+                        .copy(sourceName = result.file.name))
+                }
                 _trials.update { it + result }
                 _state.update { it.copy(completedLegs = 1) }
             }
@@ -195,9 +225,9 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         val repository = repository ?: return
         val settings = current.reconstructionSettings
         val baseConfiguration = current.configuration
-        launchHardware(count) { observer ->
+        launchHardware(count) { observer, probePositionUncertain ->
             val key = camera.solarCaptureKey()
-            val captures = mutableListOf<SolarCapturedSweep>()
+            val captures = mutableListOf<RecordedSolarLeg>()
             camera.withSolarMount { mount ->
                 check(setup == SolarCaptureSetup(key, mount.revision, mount.rate, mount.pier)) {
                     "The capture or mount configuration changed. Repeat both trials."
@@ -211,20 +241,42 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 check(reserve > 0 && pair.all { it.file.isFile }) {
                     "Both calibration SER recordings must still be available."
                 }
-                check(checkNotNull(recordingsDir).usableSpace / reserve / 2 >= count) {
+                val extraSweeps = if (current.slitMode == SolarSlitMode.AUTO) 2 else 0
+                check(checkNotNull(recordingsDir).usableSpace / reserve / 2 >= count + extraSweeps) {
                     "Insufficient space for the requested SER recordings."
+                }
+                suspend fun record(direction: MountDirection): SolarCapturedSweep {
+                    val motion = pair.first { it.motion.direction == direction }.motion
+                    _state.update { it.copy(phase = SolarScanPhase.RECORDING, currentDirection = direction.scanDirection()) }
+                    return capture.capture(direction, motion, null, onMoving = {},
+                        onSettling = { _state.update { it.copy(phase = SolarScanPhase.SETTLING) } },
+                        onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } })
+                }
+                val pendingReports = mutableListOf<SolarSlitReport>()
+                val slit = if (current.slitMode == SolarSlitMode.OFF) null else SolarSlitSession(
+                    current.slitMode,
+                    pair.associate { it.motion.direction to it.slitProfile(observer) },
+                    SolarSlitMotion(mount, onProbePositionUncertain = probePositionUncertain::set) {
+                        check(camera.solarCaptureKey() == key)
+                    },
+                    observer
+                ) { report, tracking ->
+                    pendingReports += report
+                    publishSlit(report, tracking)
+                }
+                if (current.slitMode == SolarSlitMode.AUTO) {
+                    _state.update { it.copy(currentLeg = 0) } // The qualification pair is outside the requested count.
+                    checkNotNull(slit).qualify(next, pair.first { it.motion.direction == next }, ::record)
                 }
                 repeat(count) { index ->
                     val trial = pair.first { it.motion.direction == next }
-                    _state.update {
-                        it.copy(phase = SolarScanPhase.RECORDING, currentLeg = index + 1,
-                            currentDirection = next.scanDirection())
-                    }
-                    captures += capture.capture(next, trial.motion, null,
-                        onMoving = {},
-                        onSettling = { _state.update { it.copy(phase = SolarScanPhase.SETTLING) } },
-                        onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } }
-                    )
+                    _state.update { it.copy(currentLeg = index + 1) }
+                    val sweep = record(next)
+                    val tracking = slit?.finishLeg(index + 1, sweep, trial, finalLeg = index + 1 == count)
+                        ?: SolarSlitModeRecord()
+                    // Qualification reports belong to the first formal sweep.
+                    captures += RecordedSolarLeg(sweep, tracking, pendingReports.toList())
+                    pendingReports.clear()
                     _state.update { it.copy(completedLegs = captures.size) }
                     next = next.reverseSolar()
                 }
@@ -241,7 +293,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             val app = getApplication<Application>()
             val batchId = repository.newTaskId()
             reconstructionSettingsSession.markUsed(settings)
-            captures.forEachIndexed { index, sweep ->
+            captures.forEachIndexed { index, (sweep, slitTracking, slitReports) ->
                 currentCoroutineContext().ensureActive()
                 val number = index + 1
                 val direction = sweep.motion.direction.scanDirection()
@@ -265,7 +317,8 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                             })
                         SolarScanLegRecord(number, direction, identity, sweep.coverage.frames, 0,
                             native.toDomain(sweep.file, legSettings, memoryTrace.summary()),
-                            SolarSourceDispositionState.KEPT, analysis = sweep.analysis, reconstructionSettings = legSettings)
+                            SolarSourceDispositionState.KEPT, analysis = sweep.analysis, reconstructionSettings = legSettings,
+                            slitReports = slitReports, slitTracking = slitTracking)
                     }
                     val motion = sweep.motion
                     val coverage = sweep.coverage
@@ -302,34 +355,36 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun MountDirection.scanDirection(): SolarScanDirection =
-        if (this == MountDirection.WEST) SolarScanDirection.A_TO_B else SolarScanDirection.B_TO_A
-
     private fun inspectSweepSpectrum(file: File, observer: SolarNativeObserver): SolarSpectrumAnalysis =
         SolarScanNative.analyze(file, observer).toDomain().also {
             check(it.confidence > 0.0) { "Could not confirm the spectral line in the SER recording." }
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun launchHardware(count: Int, run: suspend (SolarNativeObserver) -> String) {
+    private fun launchHardware(count: Int, run: suspend (SolarNativeObserver, AtomicBoolean) -> String) {
         if (_state.value.busy || operation?.isCompleted == false || repository == null) return
         _state.update { it.copy(busy = true, hardwareActive = true, message = null, progress = 0f,
             phase = SolarScanPhase.RECORDING, currentLeg = 1, totalLegs = count, completedLegs = 0,
-            currentDirection = null) }
+            currentDirection = null, slitTracking = null, slitHistory = emptyList()) }
         operation = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val job = checkNotNull(coroutineContext[Job])
             val app = getApplication<Application>()
+            // STOP may cancel the mount owner and the observer through separate jobs.
+            val probePositionUncertain = AtomicBoolean(false)
+            fun failureMessage(message: String) = if (probePositionUncertain.get())
+                "$message\n${app.getString(R.string.solar_slit_check_position_hint)}" else message
             try {
                 startupMaintenance.join()
-                val message = run(operationObserver(job) { })
+                val message = run(operationObserver(job) { }, probePositionUncertain)
                 _state.update { it.copy(phase = SolarScanPhase.COMPLETED, message = message, progress = 1f) }
             } catch (_: CancellationException) {
                 _state.update { it.copy(phase = SolarScanPhase.CANCELLED,
-                    message = app.getString(R.string.solar_hardware_cancelled)) }
+                    message = failureMessage(app.getString(R.string.solar_hardware_cancelled))) }
             } catch (error: Exception) {
                 FileLogger.e("SolarScan", "Hardware scan failed", error)
                 _state.update { it.copy(phase = if (job.isActive) SolarScanPhase.FAILED else SolarScanPhase.CANCELLED,
-                    message = app.getString(R.string.solar_hardware_failed, error.message.orEmpty())) }
+                    message = failureMessage(app.getString(R.string.solar_hardware_failed,
+                        if (error is SolarSlitMotionFailure) app.getString(error.reason) else error.message.orEmpty()))) }
             } finally {
                 try {
                     runCatching { refreshInternal() }

@@ -1,5 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod slit;
+
 use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -993,6 +995,53 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
             Ok(array) => array.into_raw(),
             Err(error) => throw_java(&mut env, error.to_string()),
         },
+        Err(error) => throw_java(&mut env, error.to_string()),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge_slitProfile(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    first: i32,
+    end: i32,
+    observer: JObject,
+) -> jobject {
+    let path = match env.get_string(&source) {
+        Ok(value) => PathBuf::from(String::from(value)),
+        Err(error) => return throw_java(&mut env, error.to_string()),
+    };
+    let (cancel, progress) = match observer_methods(&mut env, &observer) {
+        Ok(value) => value,
+        Err(error) => return throw_java(&mut env, error),
+    };
+    let result = File::open(path)
+        .map_err(mjsolex::Error::Io)
+        .and_then(|file| {
+            slit::profile(
+                SerReader::open(file)?,
+                first as u32,
+                end as u32,
+                observer_callback(&env, &observer, cancel, progress),
+            )
+        });
+    let samples = match result {
+        Ok(samples) => samples,
+        Err(error) => return throw_java(&mut env, error.to_string()),
+    };
+    let values: Vec<_> = samples
+        .into_iter()
+        .flat_map(|sample| match sample {
+            Ok((left, right)) => [0., left, right],
+            Err(reason) => [reason as u32 as f64, 0., 0.],
+        })
+        .collect();
+    match env.new_double_array(values.len() as i32).and_then(|array| {
+        env.set_double_array_region(&array, 0, &values)?;
+        Ok(array)
+    }) {
+        Ok(array) => array.into_raw(),
         Err(error) => throw_java(&mut env, error.to_string()),
     }
 }

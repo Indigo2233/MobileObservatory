@@ -103,11 +103,13 @@ enum class SkyWatcherMountMode {
     ALTAZ
 }
 
-enum class MountDirection(val command: String, val stopCommand: String) {
-    NORTH(":Mn#", ":Qn#"),
-    SOUTH(":Ms#", ":Qs#"),
-    EAST(":Me#", ":Qe#"),
-    WEST(":Mw#", ":Qw#")
+enum class MountDirection(val command: String, val stopCommand: String, private val axis: Char) {
+    NORTH(":Mn#", ":Qn#", 'n'),
+    SOUTH(":Ms#", ":Qs#", 's'),
+    EAST(":Me#", ":Qe#", 'e'),
+    WEST(":Mw#", ":Qw#", 'w');
+
+    internal fun timedPulse(durationMs: Int) = ":MG$axis$durationMs#"
 }
 
 /**
@@ -270,13 +272,23 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         pointingAccess.requireWritable()
         require(durationMs in 1..15_000)
         check(supportsSolarSweep)
-        val axis = when (direction) {
-            MountDirection.EAST -> 'e'
-            MountDirection.WEST -> 'w'
-            else -> error("Solar sweeps use only the RA axis.")
-        }
+        require(direction == MountDirection.EAST || direction == MountDirection.WEST)
         val context = coroutineContext
-        sendSolarPulse(":MG$axis$durationMs#") { context.ensureActive() }
+        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+    }
+
+    internal suspend fun startSolarSlitPulse(direction: MountDirection, durationMs: Int,
+        checkOwner: () -> Unit = {}): Unit = withContext(Dispatchers.IO) {
+        pointingAccess.requireWritable()
+        check(supportsSolarSweep)
+        require(direction == MountDirection.NORTH || direction == MountDirection.SOUTH)
+        require(durationMs in SOLAR_SLIT_PULSE_MS)
+        val context = coroutineContext
+        sendSolarPulse(direction.timedPulse(durationMs)) {
+            context.ensureActive()
+            checkOwner() // Recheck inside the wire lock shared with global STOP.
+        }
+        Unit
     }
 
     @Synchronized
@@ -932,14 +944,8 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         pointingAccess.requireWritable()
         skyWatcherAdapter?.let { it.startGuidePulse(direction, durationMs); return@withContext }
         if (isOnStepFirmware) {
-            val axis = when (direction) {
-                MountDirection.NORTH -> 'n'
-                MountDirection.SOUTH -> 's'
-                MountDirection.EAST -> 'e'
-                MountDirection.WEST -> 'w'
-            }
             FileLogger.i(TAG, "Mount timed guide ${direction.name} durationMs=$durationMs")
-            check(sendBooleanCommand(":MG$axis$durationMs#")) { "OnStep rejected the timed guide pulse." }
+            check(sendBooleanCommand(direction.timedPulse(durationMs))) { "OnStep rejected the timed guide pulse." }
         } else {
             startMove(direction)
         }

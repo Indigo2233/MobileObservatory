@@ -97,6 +97,60 @@ class SolarScanFeatureTest {
     }
 
     @Test
+    fun slitModeDowngradesSurviveReopeningEachLeg() = directory { root ->
+        val recordings = File(root, "recordings")
+        val captures = File(root, "captures")
+        val repository = SolarScanRepository(recordings, captures)
+        val automatic = SolarSlitModeRecord(SolarSlitMode.AUTO)
+        val atSecondLeg = automatic.copy(downgradedAtLeg = 2, downgradeReason = SolarSlitStatus.NO_IMPROVEMENT)
+        val cases = listOf(
+            listOf(automatic, atSecondLeg, atSecondLeg.copy(effective = SolarSlitMode.MONITOR)),
+            listOf(automatic.copy(effective = SolarSlitMode.MONITOR, downgradedAtLeg = 0,
+                downgradeReason = SolarSlitStatus.RETURN_UNCONFIRMED))
+        )
+        for (modes in cases) {
+            val batch = repository.newTaskId()
+            modes.forEachIndexed { i, mode ->
+                val saved = repository.publishSlitLeg(i + 1, batch, mode)
+                val json = JSONObject(saved.manifest.readText()).getJSONArray("legs").getJSONObject(0)
+                assertEquals(mode.effective?.name, json.getString("slitMode"))
+                assertEquals("AUTO", json.getString("slitRequestedMode"))
+            }
+            val reopened = SolarScanRepository(recordings, captures).listTasks()
+                .filter { it.batchId == batch }.map { it.legs.single() }.sortedBy { it.number }
+            assertEquals(modes, reopened.map { it.slitTracking })
+        }
+    }
+
+    @Test
+    fun legacySlitModesSurviveAReadAndManifestRewrite() = directory { root ->
+        val repository = SolarScanRepository(File(root, "recordings"), File(root, "captures"))
+        for (mode in SolarSlitMode.entries) {
+            val saved = repository.publishSlitLeg(1, repository.newTaskId(), SolarSlitModeRecord(mode))
+            val oldManifest = JSONObject(saved.manifest.readText())
+            oldManifest.getJSONArray("legs").getJSONObject(0).remove("slitRequestedMode")
+            saved.manifest.writeText(oldManifest.toString())
+
+            val expected = SolarSlitModeRecord(mode, mode.takeUnless { it == SolarSlitMode.AUTO })
+            val restored = checkNotNull(repository.readTask(saved.resultDirectory))
+            assertEquals(expected, restored.legs.single().slitTracking)
+            repository.updateManifest(restored)
+            assertEquals(expected, repository.readTask(saved.resultDirectory)?.legs?.single()?.slitTracking)
+        }
+    }
+
+    private fun SolarScanRepository.publishSlitLeg(number: Int, batch: String, tracking: SolarSlitModeRecord):
+        SolarManifestWriteResult {
+        val id = newTaskId()
+        val staging = createStaging(id)
+        val date = Instant.now().toString()
+        val leg = SolarScanLegRecord(number, SolarScanDirection.A_TO_B, null, 1, 0, null,
+            SolarSourceDispositionState.KEPT, slitTracking = tracking)
+        return commit(staging, id, SolarScanTaskRecord(id, date, date, "Scan", configuration(), null,
+            SolarReconstructionSettings(), listOf(leg), SolarSourcePolicy.KEEP, emptyList(), staging, batch))
+    }
+
+    @Test
     fun trialTimingUsesTheAcceptedFrameIntervals() {
         val cadence = SolarFrameCadence()
         repeat(20) { cadence.observe(it * 100_000_000L) }

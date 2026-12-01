@@ -1,0 +1,7 @@
+<resources>
+    <string name="solar_slit_motion_start">请先将赤纬调回试扫位置，再测量纠偏方向。</string>
+    <string name="solar_slit_motion_response">赤道仪位移与预期不符。请重新居中并试扫。</string>
+    <string name="solar_slit_motion_endpoint">超出纠偏范围，请返回已标定的扫描端点。</string>
+    <string name="solar_slit_motion_return">赤纬未回到原位。请重新居中并试扫。</string>
+    <string name="solar_slit_motion_stop">微动后未确认停稳，请检查赤道仪。</string>
+</resources>

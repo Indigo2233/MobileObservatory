@@ -104,6 +104,28 @@ internal object SolarScanNative {
         return SolarTrialCoverage(values[0], values[1], values[2], values[3], values[4], values[5])
     }
 
+    fun slitProfile(source: File, coverage: SolarTrialCoverage, observer: SolarNativeObserver): SolarSlitProfile {
+        check(loaded) { "Solar Rust library is unavailable." }
+        val values = checkNotNull(NativeSolarBridge.slitProfile(
+            source.absolutePath, coverage.firstDiskFrame, coverage.endDiskFrame, observer
+        ))
+        check(values.size == 7 * 3)
+        val phases = List(7) { index ->
+            val offset = 3 * index
+            val issue = when (values[offset].toInt()) {
+                0 -> null
+                1 -> SolarSlitIssue.CLIPPED
+                2 -> SolarSlitIssue.LOW_SIGNAL
+                3 -> SolarSlitIssue.UNSTABLE
+                4 -> SolarSlitIssue.TOO_FEW
+                else -> error("Unknown solar slit measurement status.")
+            }
+            if (issue == null) SolarSlitSample(values[offset + 1], values[offset + 2], null)
+            else SolarSlitSample(null, null, issue)
+        }
+        return SolarSlitProfile(phases, coverage.width)
+    }
+
     fun reconstruct(
         source: File,
         outputDirectory: File,
@@ -157,6 +179,7 @@ private object NativeSolarBridge {
     external fun preview(sourcePath: String, observer: SolarNativeObserver): NativeSolarPreview?
     external fun analyze(sourcePath: String, column: Int, row: Int, observer: SolarNativeObserver): NativeSolarAnalysis?
     external fun trialCoverage(sourcePath: String, observer: SolarNativeObserver): IntArray?
+    external fun slitProfile(sourcePath: String, first: Int, end: Int, observer: SolarNativeObserver): DoubleArray?
     external fun reconstruct(
         sourcePath: String,
         outputDirectory: String,
