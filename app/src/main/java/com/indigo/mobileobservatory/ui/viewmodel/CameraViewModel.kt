@@ -54,6 +54,7 @@ import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceMosaicPlan
 import com.indigo.mobileobservatory.sequence.SequenceEphemeris
+import com.indigo.mobileobservatory.sequence.SequenceCaptureService
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.sequence.SequenceSettings
 import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
@@ -866,6 +867,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             sessionsDir = File(files.getExternalFilesDir("captures"), "Sequences"),
             scope = viewModelScope,
             hardware = virtualSequenceHardware ?: CameraSequenceHardware(this),
+            runLifetime = { work ->
+                if (SequenceFeature.ENABLED && virtualSequenceHardware == null && sequenceRuntime.runRequiresEquipment()) {
+                    SequenceCaptureService.protect(files, sequenceRuntime.state, sequenceRuntime::stop, work)
+                } else work()
+            },
             world = virtualSequenceHardware ?: object : SequenceWorld {
                 override fun altitudeDeg(target: Pair<Double, Double>?): Double? = sequenceTargetAltitude(target)
                 override fun altitudeRising(target: Pair<Double, Double>?): Boolean? {

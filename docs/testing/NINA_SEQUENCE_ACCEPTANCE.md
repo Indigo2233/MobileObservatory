@@ -1,5 +1,12 @@
 # NINA sequence compatibility acceptance
 
+## 2026-12-01 手机序列回归
+
+- Android 14 模拟器的强制停止测试使用 12 张虚拟曝光。系统结束应用进程时，2 张 FITS 已落盘，第 3 张已派发。重启进入序列后，页面提示核查第 3 张，并生成 9 张补拍草稿。准备草稿到再次按开始之间，没有产生新会话或图像。
+- 前台服务仪器测试覆盖 Activity 进入后台、本次通知停止本次会话、旧通知无法停止新的会话，以及结束时移除通知。运行环境为 API 34，长期锁屏耗电和厂商后台策略留待实机验证。
+- 从 [N.I.N.A. 的 v3.2 回归序列](https://github.com/isbeorn/nina/blob/5160395/NINA.Test/Sequencer/Serialization/LegacySequences/v3.2/master-3.2-all-sequence-entities.sequence.json) 导入并导出，逐项比较 JSON 值、对象字段、数组顺序与引用均相同。这个用例验证文件读写，设备指令执行仍有能力边界。
+
+
 本清单用于记录桌面 NINA、Android 真机与手机竖屏之间的序列兼容性证据。每次验收记录以下信息：
 
 - 应用提交、APK SHA-256、签名证书指纹；

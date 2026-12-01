@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.sequence
 
+import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.SupportLevel
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -19,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal class SequenceRunInterrupted(message: String) : IllegalStateException(message)
 
 enum class SequenceEditorMode { Simple, Advanced }
 
@@ -57,7 +61,8 @@ data class SessionFrame(
     val filter: String?,
     val exposureSeconds: Double,
     val hfr: Double?,
-    val starCount: Int? = null
+    val starCount: Int? = null,
+    val instructionId: String? = null
 )
 
 data class AutofocusRun(
@@ -113,10 +118,16 @@ class SequenceRuntime(
     private val sessionsDir: File,
     private val scope: CoroutineScope,
     private val hardware: SequenceHardware,
-    private val world: SequenceWorld = SequenceWorld.System
+    private val world: SequenceWorld = SequenceWorld.System,
+    private val runLifetime: suspend (suspend () -> Unit) -> Unit = { it() }
 ) : SequenceDevicePort {
     private var sessionDir: File? = null
     private var runRoot: NinaNode? = null
+    private var exposureLedger: ExposureDispatchLedger? = null
+    private val _remainingDraft = MutableStateFlow<SimpleSequenceDraft?>(null)
+    val remainingDraft: StateFlow<SimpleSequenceDraft?> = _remainingDraft.asStateFlow()
+    private val _unconfirmedExposure = MutableStateFlow(false)
+    val unconfirmedExposure: StateFlow<Boolean> = _unconfirmedExposure.asStateFlow()
     private val manifestMutex = Mutex()
     private val opticalPathMutex = Mutex()
     private var runSettings = SequenceSettings()
@@ -130,6 +141,7 @@ class SequenceRuntime(
             SimpleExposureRow(filterName = null, exposureSeconds = 30.0, gain = -1, offset = -1, count = 1)
         ))
     )
+    private val initialDraft = _draft.value
     val draft: StateFlow<SimpleSequenceDraft> = _draft.asStateFlow()
     private val _document = MutableStateFlow<NinaNode?>(null)
     val document: StateFlow<NinaNode?> = _document.asStateFlow()
@@ -341,8 +353,11 @@ class SequenceRuntime(
         _generation.value = _generation.value + 1
     }
 
-    fun start(settings: SequenceSettings = SequenceSettings()) {
-        if (running()) return
+    fun start(settings: SequenceSettings = SequenceSettings(), confirmRestart: Boolean = false) {
+        if (running() || (_state.value.phase == SequencePhase.Interrupted && !confirmRestart)) return
+        val trackDispatch = _mode.value == SequenceEditorMode.Simple && _draft.value.targets.isEmpty()
+        _remainingDraft.value = null
+        _unconfirmedExposure.value = false
         val root = currentDocument()
         runRoot = root
         sessionDir = null
@@ -367,16 +382,49 @@ class SequenceRuntime(
                     val prefix = sequenceFileStem(root.textField("Name") ?: "sequence")
                     Files.createTempDirectory(sessionsDir.toPath(), "$prefix-${System.currentTimeMillis()}-").toFile()
                 }
+                if (trackDispatch) exposureLedger = ExposureDispatchLedger(checkNotNull(sessionDir)).also { it.create() }
                 writeSession(root, SequencePhase.Running)
-                val result = engine.runPrepared(root, runSettings).copy(framesDone = _frames.value.size)
-                writeSession(root, result.phase, result.message)
-                _state.value = result
+                var result: SequenceRunState? = null
+                runLifetime {
+                    result = engine.runPrepared(root, runSettings).copy(framesDone = _frames.value.size)
+                }
+                val finished = checkNotNull(result) { "Sequence session ended before execution" }
+                writeSession(root, finished.phase, finished.message)
+                _state.value = finished
             } catch (cancelled: CancellationException) {
-                _state.value = _state.value.copy(phase = SequencePhase.Stopped)
+                // Leave the last committed checkpoint available for read-only recovery.
+                _state.value = _state.value.copy(phase = SequencePhase.Interrupted, framesDone = _frames.value.size)
                 throw cancelled
+            } catch (interrupted: SequenceRunInterrupted) {
+                val phase = if (control.isStopped) SequencePhase.Stopped else SequencePhase.Interrupted
+                val interruptedState = _state.value.copy(phase = phase, framesDone = _frames.value.size, message = interrupted.message)
+                try {
+                    writeSession(root, phase, interrupted.message)
+                } catch (storage: SequenceStorageFailure) {
+                    interrupted.addSuppressed(storage)
+                }
+                if (phase == SequencePhase.Interrupted) {
+                    val recovered = try {
+                        withContext(Dispatchers.IO) { sessionDir?.let { readInterruptedManifest(File(it, "session.json")) } }
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: Exception) {
+                        interrupted.addSuppressed(failure)
+                        null
+                    }
+                    if (recovered != null) showInterruptedSession(recovered)
+                    else _state.value = interruptedState
+                } else _state.value = interruptedState
             } catch (failure: Exception) {
-                _state.value = _state.value.copy(phase = SequencePhase.Failed, framesDone = _frames.value.size, message = failure.message)
+                val failed = _state.value.copy(phase = SequencePhase.Failed, framesDone = _frames.value.size, message = failure.message)
+                try {
+                    writeSession(root, failed.phase, failed.message)
+                } catch (storage: SequenceStorageFailure) {
+                    failure.addSuppressed(storage)
+                }
+                _state.value = failed
             } finally {
+                exposureLedger = null
                 runRoot = null
                 _locked.value = wasLocked
             }
@@ -385,31 +433,66 @@ class SequenceRuntime(
 
     /** Restore the last interrupted run for inspection. Device actions require a new Start. */
     suspend fun restoreInterruptedSession(): Boolean {
-        if (_state.value.phase != SequencePhase.Idle || _generation.value != 0 || _document.value != null) return false
-        val initialDraft = _draft.value
+        if (!canRestoreAutomatically()) return false
         val saved = withContext(Dispatchers.IO) {
             val latest = sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
                 ?.map { File(it, "session.json") }?.filter { it.isFile }?.maxByOrNull { it.lastModified() }
                 ?: return@withContext null
-            val json = JSONObject(latest.readText())
-            if (json.optString("phase") !in setOf("Running", "Paused")) return@withContext null
-            val root = parseNinaSequence(json.getJSONObject("sequence").toString())
-            val frames = recoverSessionFrames(checkNotNull(latest.parentFile), json.getJSONArray("frames"))
-            val focus = json.getJSONArray("autofocus").objects().map {
-                AutofocusRun(it.getLong("atMillis"), it.optDouble("temperatureC").takeIf(Double::isFinite),
-                    it.optionalString("filter"), it.getInt("position"), it.getDouble("hfr"),
-                    it.getJSONArray("curve").objects().map { p -> p.getInt("position") to p.getDouble("hfr") })
-            }
-            Triple(root, frames, focus)
+            readInterruptedManifest(latest)
         } ?: return false
-        if (_state.value.phase != SequencePhase.Idle || _generation.value != 0 || _document.value != null ||
-            initialDraft !== _draft.value) return false
-        _document.value = saved.first
+        if (!canRestoreAutomatically()) return false
+        showInterruptedSession(saved)
+        return true
+    }
+
+    private fun canRestoreAutomatically(): Boolean = _state.value.phase == SequencePhase.Idle &&
+        _generation.value == 0 && _document.value == null && _draft.value === initialDraft
+
+    private fun readInterruptedManifest(latest: File): InterruptedSession? {
+        val json = JSONObject(latest.readText())
+        if (json.optString("phase") !in setOf("Running", "Paused", "Interrupted")) return null
+        val root = parseNinaSequence(json.getJSONObject("sequence").toString())
+        val frames = recoverSessionFrames(checkNotNull(latest.parentFile), json.getJSONArray("frames"))
+        val focus = json.getJSONArray("autofocus").objects().map {
+            AutofocusRun(it.getLong("atMillis"), it.optDouble("temperatureC").takeIf(Double::isFinite),
+                it.optionalString("filter"), it.getInt("position"), it.getDouble("hfr"),
+                it.getJSONArray("curve").objects().map { p -> p.getInt("position") to p.getDouble("hfr") })
+        }
+        val remaining = ExposureDispatchLedger.recover(checkNotNull(latest.parentFile), root, frames, json.getJSONArray("frames").length())
+        return InterruptedSession(root, frames, focus, remaining, json.optionalString("message"))
+    }
+
+    private fun showInterruptedSession(saved: InterruptedSession) {
+        _document.value = saved.root
         _mode.value = SequenceEditorMode.Advanced
-        _frames.value = saved.second
-        _autofocus.value = saved.third
+        _frames.value = saved.frames
+        _autofocus.value = saved.focus
+        _remainingDraft.value = saved.remaining?.draft
+        _unconfirmedExposure.value = saved.remaining?.unconfirmed == true
         _generation.value++
-        _state.value = SequenceRunState(SequencePhase.Interrupted, framesDone = saved.second.size)
+        _state.value = SequenceRunState(SequencePhase.Interrupted, framesDone = saved.frames.size, message = saved.message)
+    }
+
+    private data class InterruptedSession(
+        val root: NinaNode, val frames: List<SessionFrame>, val focus: List<AutofocusRun>,
+        val remaining: RemainingExposures?, val message: String?
+    )
+
+    /** Prepare a new imaging-only draft. This action never dispatches equipment commands. */
+    fun prepareRemainingDraft(): Boolean {
+        val remaining = _remainingDraft.value ?: return false
+        if (_state.value.phase != SequencePhase.Interrupted) return false
+        _draft.value = remaining
+        _document.value = null
+        _mode.value = SequenceEditorMode.Simple
+        _remainingDraft.value = null
+        _unconfirmedExposure.value = false
+        history.clear()
+        publishHistory()
+        _frames.value = emptyList()
+        _autofocus.value = emptyList()
+        _generation.value++
+        _state.value = SequenceRunState(SequencePhase.Idle)
         return true
     }
 
@@ -419,8 +502,22 @@ class SequenceRuntime(
 
     fun running(): Boolean = _state.value.phase == SequencePhase.Running || _state.value.phase == SequencePhase.Paused
 
+    internal fun runRequiresEquipment(): Boolean {
+        fun requiresEquipment(node: NinaNode): Boolean {
+            if (sequenceNodeDisabled(node)) return false
+            val spec = SequenceCatalog.specByClass(node.className) ?: return false
+            if (spec.level != SupportLevel.Execute) return false
+            if (spec.device != null) return true
+            for (field in listOf("Items", "Conditions", "Triggers")) {
+                if (node.collectionNodes(field).any(::requiresEquipment)) return true
+            }
+            return (node.fields["TriggerRunner"] as? NinaValue.Obj)?.node?.let(::requiresEquipment) ?: false
+        }
+        return runRoot?.let(::requiresEquipment) ?: false
+    }
+
     fun observingTarget(): Pair<Double, Double> =
-        targetCoordinates() ?: (_draft.value.raHours to _draft.value.decDegrees)
+        validatedDsoCoordinates(targetContainer(null)) ?: (_draft.value.raHours to _draft.value.decDegrees)
 
     fun plannedFrameCount(): Int? {
         runRoot?.let { return it.plannedFrames() }
@@ -461,17 +558,20 @@ class SequenceRuntime(
             executeHardware(instruction, className)
             return
         }
+        withOpticalPath(instruction) { executeHardware(instruction, className) }
+    }
+
+    private suspend fun <T> withOpticalPath(instruction: NinaNode, operation: suspend () -> T): T {
         while (true) {
             control.checkpoint()
             opticalPathMutex.withLock {
                 currentCoroutineContext().ensureActive()
                 if (control.beginOpticalInstruction(instruction)) {
                     try {
-                        executeHardware(instruction, className)
+                        return operation()
                     } finally {
                         control.endOpticalInstruction()
                     }
-                    return
                 }
             }
         }
@@ -485,7 +585,9 @@ class SequenceRuntime(
     }
 
     private suspend fun executeHardware(instruction: NinaNode, className: String) {
-        val target = instructionCoordinates(instruction)
+        val trigger = currentCoroutineContext()[SequenceTriggerTarget]
+        val dso = if (trigger != null) trigger.dso else targetContainer(instruction)
+        val target = instructionCoordinates(instruction, dso)
         when (className) {
             "TakeExposure" -> {
                 val bin = (instruction.fields["Binning"] as? NinaValue.Obj)?.node
@@ -496,6 +598,11 @@ class SequenceRuntime(
                 hardware.awaitExposureReady()
                 awaitDispatch(instruction)
                 if (guidingWanted && !hardware.guidingLocked()) throw GuideLost()
+                exposureLedger?.let { ledger ->
+                    ledger.record(checkNotNull(instruction.id))
+                    awaitDispatch(instruction)
+                    if (guidingWanted && !hardware.guidingLocked()) throw GuideLost()
+                }
                 val frame = hardware.takeExposure(
                     seconds = expressionNumber(instruction, "ExposureTime") ?: 1.0,
                     gain = (expressionNumber(instruction, "Gain") ?: -1.0).toInt(),
@@ -505,7 +612,7 @@ class SequenceRuntime(
                     imageType = instruction.textField("ImageType")?.ifBlank { "LIGHT" } ?: "LIGHT"
                 )
                 withContext(NonCancellable) {
-                    _frames.value = _frames.value + frame
+                    _frames.value = _frames.value + frame.copy(instructionId = instruction.id)
                     runRoot?.let { writeSession(it, SequencePhase.Running) }
                 }
             }
@@ -545,7 +652,7 @@ class SequenceRuntime(
             "CenterAndRotate" -> {
                 val coordinates = target ?: throw DeviceUnavailable("target coordinates")
                 hardware.center(coordinates.first, coordinates.second)
-                rotateIfAvailable(instructionPositionAngle(instruction))
+                rotateIfAvailable(instructionPositionAngle(instruction, dso))
             }
             "SolveAndSync" -> {
                 val solved = hardware.plateSolve()
@@ -553,7 +660,7 @@ class SequenceRuntime(
             }
             "SolveAndRotate" -> {
                 hardware.plateSolve()
-                rotateIfAvailable(instructionPositionAngle(instruction))
+                rotateIfAvailable(instructionPositionAngle(instruction, dso))
             }
             "MoveRotatorMechanical" -> rotateIfAvailable(
                 expressionNumber(instruction, "MechanicalAngle") ?: 0.0
@@ -816,8 +923,8 @@ class SequenceRuntime(
         _document.value = root
     }
 
-    override suspend fun measurePointing(): Pair<Double, Double>? = try {
-        hardware.plateSolve()
+    override suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? = try {
+        withOpticalPath(trigger) { hardware.plateSolve() }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -833,13 +940,12 @@ class SequenceRuntime(
         }
     }
 
-    private fun instructionPositionAngle(instruction: NinaNode): Double {
+    private fun instructionPositionAngle(instruction: NinaNode, dso: NinaNode?): Double {
         val inherited = (instruction.fields["Inherited"] as? NinaValue.Bool)?.value == true
         if (!inherited) {
             expressionNumber(instruction, "PositionAngle")?.let { return it }
             instruction.doubleField("PositionAngle")?.let { return it }
         }
-        val dso = targetContainer(instruction)
         return dsoPositionAngle(dso ?: instruction) ?: expressionNumber(instruction, "PositionAngle") ?: 0.0
     }
 
@@ -881,22 +987,17 @@ class SequenceRuntime(
         SequenceEditorMode.Advanced -> _document.value ?: _draft.value.toNinaSequence()
     }
 
-    private fun instructionCoordinates(node: NinaNode): Pair<Double, Double>? {
+    private fun instructionCoordinates(node: NinaNode, dso: NinaNode?): Pair<Double, Double>? {
         val inherited = (node.fields["Inherited"] as? NinaValue.Bool)?.value == true
         val coordinates = (node.fields["Coordinates"] as? NinaValue.Obj)?.node
         val target = when {
-            inherited -> targetCoordinates(node)
+            inherited -> validatedDsoCoordinates(dso)
             coordinates != null -> coordinateRaHours(coordinates)?.let { ra -> coordinateDecDegrees(coordinates)?.let { ra to it } }
             node.fields.containsKey("RAHours") || node.fields.containsKey("DecDegrees") ->
                 node.doubleField("RAHours")?.let { ra -> node.doubleField("DecDegrees")?.let { ra to it } }
-            else -> targetCoordinates(node)
+            else -> validatedDsoCoordinates(dso)
         }
         return target?.takeIf { (ra, dec) -> ra in 0.0..24.0 && dec in -90.0..90.0 }
-    }
-
-    private fun targetCoordinates(instruction: NinaNode? = null): Pair<Double, Double>? {
-        val target = targetContainer(instruction) ?: return null
-        return (dsoRaHours(target) ?: return null) to (dsoDecDegrees(target) ?: return null)
     }
 
     private fun targetContainer(instruction: NinaNode?): NinaNode? {
@@ -931,7 +1032,8 @@ class SequenceRuntime(
                 .put("filter", frame.filter ?: JSONObject.NULL)
                 .put("exposureSeconds", frame.exposureSeconds)
                 .put("hfr", frame.hfr ?: JSONObject.NULL)
-                .put("starCount", frame.starCount ?: JSONObject.NULL))
+                .put("starCount", frame.starCount ?: JSONObject.NULL)
+                .put("instructionId", frame.instructionId))
         }
         val focus = JSONArray()
         savedFocus.forEach { run ->
@@ -1097,7 +1199,7 @@ private val opticalInstructions = setOf(
     "ToggleLight", "SetBrightness", "Dither", "SetTracking", "StartGuiding", "StopGuiding"
 )
 
-private fun File.writeSequenceJson(json: String) {
+internal fun File.writeSequenceJson(json: String) {
     val temporary = Files.createTempFile(requireNotNull(parentFile).toPath(), ".sequence-", ".tmp")
     try {
         temporary.toFile().writeText(json)
@@ -1135,7 +1237,8 @@ private fun recoverSessionFrames(directory: File, manifest: JSONArray): List<Ses
         val name = it.getString("name")
         if (byName.remove(name) == null) return@mapNotNullTo null
         SessionFrame(name, it.optionalString("filter"), it.getDouble("exposureSeconds"),
-            it.optDouble("hfr").takeIf(Double::isFinite), it.optInt("starCount", -1).takeIf { n -> n >= 0 })
+            it.optDouble("hfr").takeIf(Double::isFinite), it.optInt("starCount", -1).takeIf { n -> n >= 0 },
+            it.optionalString("instructionId"))
     }
     // A process can exit between renaming the completed FITS and replacing session.json.
     for (file in byName.values.sortedBy { it.lastModified() }) {

@@ -35,6 +35,7 @@ import com.indigo.mobileobservatory.camera.CameraInfo
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.GainCapability
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.indigo.mobileobservatory.sequence.toJson
 import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.stacking.StackTarget
 import com.indigo.mobileobservatory.ui.screens.CameraScreen
@@ -556,7 +557,9 @@ class ObservatoryWorkflowInstrumentedTest {
         }
         selectWorkspace("TOOLS")
         compose.onNodeWithTag("tool-sequence").performScrollTo().performClick()
-        compose.onNodeWithText(app.getString(R.string.sequence_start)).performScrollTo().performClick()
+        val start = hasText(app.getString(R.string.sequence_start)) and isEnabled()
+        compose.waitUntil(10_000) { compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(start).assertIsDisplayed().performClick()
         compose.waitUntil(30_000) { runtime.state.value.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Completed }
         org.junit.Assert.assertEquals(2, runtime.state.value.framesDone)
         assertNull(runtime.state.value.message)
@@ -581,6 +584,34 @@ class ObservatoryWorkflowInstrumentedTest {
         }
         systemBack()
         workspace("TOOLS").assertIsSelected()
+    }
+
+    @Test fun restoredSequenceRequiresConfirmationBeforeRepeatingEquipmentActions() {
+        org.junit.Assume.assumeTrue(BuildConfig.EMULATOR_TEST && BuildConfig.SEQUENCE_ENABLED)
+        val runtime = vm.sequenceRuntime
+        val sessions = File(app.getExternalFilesDir("captures"), "Sequences").apply { mkdirs() }
+        val checkpoint = java.nio.file.Files.createTempDirectory(sessions.toPath(), "ui-interrupted-").toFile()
+        try {
+            val root = com.indigo.mobileobservatory.sequence.emptyAdvancedSequence("Interrupted UI run")
+            val manifest = org.json.JSONObject().put("phase", "Running")
+                .put("sequence", org.json.JSONObject(root.toJson()))
+                .put("frames", org.json.JSONArray()).put("autofocus", org.json.JSONArray())
+            File(checkpoint, "session.json").writeText(manifest.toString())
+            selectWorkspace("TOOLS")
+            compose.onNodeWithTag("tool-sequence").performScrollTo().performClick()
+            compose.waitUntil(10_000) { runtime.state.value.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Interrupted }
+            compose.onNodeWithText(app.getString(R.string.sequence_interrupted)).assertIsDisplayed()
+            compose.onNodeWithText(app.getString(R.string.sequence_edit)).performClick()
+            compose.onNodeWithTag("sequence_start_plan").assertIsDisplayed().performClick()
+            compose.onNodeWithText(app.getString(R.string.seq_restart_title)).assertIsDisplayed()
+            compose.onNodeWithText(app.getString(R.string.cancel)).performClick()
+            compose.runOnIdle {
+                assertFalse(runtime.running())
+                org.junit.Assert.assertEquals(com.indigo.mobileobservatory.sequence.SequencePhase.Interrupted, runtime.state.value.phase)
+            }
+        } finally {
+            checkpoint.deleteRecursively()
+        }
     }
 
     @Test fun sequenceAdapterRejectsPreviewOnlyCameraAndAwaitsVirtualMount() {

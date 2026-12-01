@@ -1,0 +1,10 @@
+<resources>
+    <string name="sequence_bg_channel">Sequence capture</string>
+    <string name="sequence_bg_running">Sequence running</string>
+    <string name="sequence_bg_paused">Sequence paused</string>
+    <string name="sequence_bg_saved">%1$d frames saved</string>
+    <string name="sequence_bg_busy">Another capture sequence is active.</string>
+    <string name="sequence_bg_unavailable">Open the app and start again to enable background capture.</string>
+    <string name="sequence_bg_lost">Background capture was interrupted. Check the devices and saved frames.</string>
+    <string name="sequence_bg_enable_notifications">Show capture progress in notifications</string>
+</resources>

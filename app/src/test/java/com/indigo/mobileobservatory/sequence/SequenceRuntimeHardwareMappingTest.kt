@@ -102,6 +102,106 @@ class SequenceRuntimeHardwareMappingTest {
     }
 
     @Test
+    fun driftSolveWaitsForTheExposureAndRechecksPauseBeforeTouchingTheCamera() = runTest {
+        val finish = CompletableDeferred<Unit>()
+        val recording = RecordingSequenceHardware()
+        val hardware = object : SequenceHardware by recording {
+            override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File,
+                binning: Int, imageType: String): SessionFrame {
+                finish.await()
+                return SessionFrame("test.fits", null, seconds, null)
+            }
+        }
+        val directory = Files.createTempDirectory("sequence-drift-queue").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            val capture = launch(start = CoroutineStart.UNDISPATCHED) {
+                runtime.execute(SequenceCatalog.create("TakeExposure"), "TakeExposure")
+            }
+            val solve = launch(start = CoroutineStart.UNDISPATCHED) {
+                runtime.measurePointing(SequenceCatalog.create("CenterAfterDriftTrigger"))
+            }
+            assertEquals(0, recording.plateSolveCalls)
+            runtime.pause()
+            finish.complete(Unit)
+            capture.join()
+            testScheduler.runCurrent()
+            assertEquals(0, recording.plateSolveCalls)
+            runtime.resume()
+            solve.join()
+            assertEquals(1, recording.plateSolveCalls)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootDriftAndFlipUseTheActiveDsoForMeasurementAndMountCommands() = runTest {
+        val a = 1.0 to 2.0
+        val b = 4.0 to -18.0
+        val root = SimpleSequenceDraft("Night", a.first, a.second,
+            listOf(SimpleExposureRow(null, 1.0, -1, -1, 2)),
+            targets = listOf(SimpleSequenceTarget("A", a.first, a.second), SimpleSequenceTarget("B", b.first, b.second))
+        ).toNinaSequence()
+        val triggers = listOf("CenterAfterDriftTrigger", "MeridianFlipTrigger").map(SequenceCatalog::create)
+        root.fields["Triggers"] = (root.fields.getValue("Triggers") as NinaValue.Collection)
+            .copy(values = triggers.map { NinaValue.Obj(it) })
+        val world = object : SequenceWorld {
+            override fun minutesToMeridian(target: Pair<Double, Double>?) = if (target == b) -1.0 else 10.0
+        }
+        val calls = mutableListOf<Pair<String, Pair<Double, Double>>>()
+        var measurements = 0
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override suspend fun plateSolve(): Pair<Double, Double> {
+                measurements++
+                return b // Off target A. Already centered on B.
+            }
+            override suspend fun slew(raHours: Double, decDeg: Double) { calls += "slew" to (raHours to decDeg) }
+            override suspend fun center(raHours: Double, decDeg: Double) { calls += "center" to (raHours to decDeg) }
+        }
+        val directory = Files.createTempDirectory("sequence-root-triggers").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware, world)
+            runtime.importJson("night", root.toJson())
+            runtime.start()
+            val state = runtime.state.first { it.phase == SequencePhase.Completed || it.phase == SequencePhase.Failed }
+            assertEquals(SequencePhase.Completed, state.phase)
+            assertEquals(4, state.framesDone)
+            assertEquals(2, measurements)
+            assertEquals(listOf("center" to a, "slew" to b, "center" to b), calls)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootMountTriggersWithoutADsoNeverProbeOrMoveEvenIfMeridianIsDue() = runTest {
+        val root = emptyAdvancedSequence("No target")
+        val start = root.childItems().first()
+        repeat(2) { assertTrue(addSequenceNode(root, checkNotNull(start.id), "TakeExposure")) }
+        val triggers = listOf("CenterAfterDriftTrigger", "MeridianFlipTrigger").map(SequenceCatalog::create)
+        root.fields["Triggers"] = (root.fields.getValue("Triggers") as NinaValue.Collection)
+            .copy(values = triggers.map { NinaValue.Obj(it) })
+        val hardware = RecordingSequenceHardware()
+        val world = object : SequenceWorld {
+            override fun minutesToMeridian(target: Pair<Double, Double>?) = -1.0
+        }
+        val directory = Files.createTempDirectory("sequence-no-target").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware, world)
+            runtime.importJson("no-target", root.toJson())
+            runtime.start()
+            val state = runtime.state.first { it.phase == SequencePhase.Completed || it.phase == SequencePhase.Failed }
+            assertEquals(SequencePhase.Completed, state.phase)
+            assertEquals(0, hardware.plateSolveCalls)
+            assertEquals(0, hardware.centerCalls)
+            assertTrue(hardware.guideEnabled == null)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun exposureRechecksPauseAndGuideLockAfterSettling() = runTest {
         val settled = CompletableDeferred<Unit>()
         val recording = RecordingSequenceHardware()
@@ -226,6 +326,11 @@ class SequenceRuntimeHardwareMappingTest {
                 .put("exposureSeconds", 30.0))).put("autofocus", org.json.JSONArray())
         dir.resolve("session.json").writeText(json.toString())
         dir.resolve("first.fits").createNewFile()
+        val edited = SequenceRuntime(sessions.resolve("templates"), sessions, this, RecordingSequenceHardware())
+        edited.addTarget("M31", 0.71, 41.3)
+        assertEquals(false, edited.restoreInterruptedSession())
+        assertEquals("M31", edited.draft.value.title)
+        assertEquals(SequencePhase.Idle, edited.state.value.phase)
         assertTrue(runtime.restoreInterruptedSession())
         assertEquals(SequencePhase.Interrupted, runtime.state.value.phase)
         assertEquals("Saved run", runtime.document.value?.textField("Name"))

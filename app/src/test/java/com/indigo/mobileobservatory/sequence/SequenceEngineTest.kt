@@ -530,6 +530,57 @@ class SequenceEngineTest {
     }
 
     @Test
+    fun frameIntervalsCountOnlyCompletedLightsAndStartAtTheirTarget() = runTest {
+        val rows = listOf(
+            SimpleExposureRow(null, 2.0, 10, 0, 1, imageType = "DARK"),
+            SimpleExposureRow(null, 2.0, 10, 0, 4)
+        )
+        val root = SimpleSequenceDraft("Mosaic", 1.0, 2.0, rows, ditherEvery = 2,
+            targets = listOf(SimpleSequenceTarget("A", 1.0, 2.0), SimpleSequenceTarget("B", 2.0, 2.0))
+        ).toNinaSequence()
+        for (target in root.find("DeepSkyObjectContainer")) {
+            val af = SequenceCatalog.create("AutofocusAfterExposures")
+            putExpression(af.fields, "AfterExposures", 2.0)
+            val list = target.fields.getValue("Triggers") as NinaValue.Collection
+            target.fields["Triggers"] = list.copy(values = list.values + NinaValue.Obj(af))
+        }
+        val port = RecordingPort(failExposure = 3)
+        val result = SequenceEngine(port).run(root)
+        assertEquals(9, result.framesDone)
+        assertEquals(listOf(
+            "TakeExposure", "TakeExposure", "TakeExposure", "TakeExposure",
+            "Dither", "RunAutofocus", "TakeExposure",
+            "TakeExposure", "TakeExposure", "TakeExposure",
+            "Dither", "RunAutofocus", "TakeExposure", "TakeExposure"
+        ), port.calls)
+    }
+
+    @Test
+    fun driftChecksKeepTheirIntervalEvenIfNoCorrectionIsNeededOrSolveFails() = runTest {
+        for (pointing in listOf(1.0 to 2.0, null, 1.0 to 100.0)) {
+            val port = RecordingPort().apply { this.pointing = pointing }
+            val result = SequenceEngine(port).run(driftedExposures(count = 7, every = 2))
+            assertEquals(3, port.measurements)
+            assertEquals(0, port.calls.count { it == "Center" })
+            assertEquals(7, result.framesDone)
+            if (pointing == null) assertTrue(result.message.orEmpty().contains("Plate solve"))
+        }
+    }
+
+    @Test
+    fun stopCancelsAnInFlightDriftSolveBeforeAnyMountMovement() = runTest {
+        val port = RecordingPort().apply { holdPointing = true }
+        val engine = SequenceEngine(port)
+        val job = launch { engine.run(driftedExposures()) }
+        testScheduler.runCurrent()
+        assertEquals(1, port.measurements)
+        engine.control.stop()
+        job.join()
+        assertEquals(SequencePhase.Stopped, engine.state.phase)
+        assertEquals(listOf("TakeExposure"), port.calls)
+    }
+
+    @Test
     fun `solve and sync is a known instruction`() = runTest {
         val root = emptyAdvancedSequence("Solve")
         val startId = checkNotNull(root.childItems()[0].id)
@@ -647,7 +698,14 @@ private class RecordingPort(
     var pointing: Pair<Double, Double>? = null
     private var exposureStarts = 0
 
-    override suspend fun measurePointing(): Pair<Double, Double>? = pointing
+    var measurements = 0
+    var holdPointing = false
+
+    override suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? {
+        measurements++
+        if (holdPointing) awaitCancellation()
+        return pointing
+    }
 
     override suspend fun execute(instruction: NinaNode, className: String) {
         calls += className
@@ -765,15 +823,16 @@ private fun ditheredExposures(): NinaNode {
     return root
 }
 
-private fun driftedExposures(): NinaNode {
+private fun driftedExposures(count: Int = 2, every: Int = 1): NinaNode {
     val root = SimpleSequenceDraft(
         title = "Drift",
         raHours = 1.0,
         decDegrees = 2.0,
-        rows = listOf(SimpleExposureRow(null, 4.0, 0, 0, count = 2))
+        rows = listOf(SimpleExposureRow(null, 4.0, 0, 0, count = count))
     ).toNinaSequence()
     val target = root.childItems()[1].childItems().single()
     val trigger = SequenceCatalog.create("CenterAfterDriftTrigger")
+    putExpression(trigger.fields, "AfterExposures", every.toDouble())
     trigger.fields["Parent"] = NinaValue.Ref(checkNotNull(target.id))
     val existing = target.fields.getValue("Triggers") as NinaValue.Collection
     target.fields["Triggers"] = existing.copy(values = listOf(NinaValue.Obj(trigger)))

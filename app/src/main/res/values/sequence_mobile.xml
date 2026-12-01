@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seq_file">File</string>
+    <string name="seq_planned_frames">%1$d frames planned</string>
+    <string name="seq_prepare_remaining">Prepare %1$d remaining frames</string>
+    <string name="seq_unconfirmed_exposure">Check the last exposure before repeating it. The remaining plan excludes this frame.</string>
+    <string name="seq_restart_title">Restart the entire sequence?</string>
+    <string name="seq_restart_full">Start from beginning</string>
+    <string name="seq_restart_detail">All exposures and equipment actions in the editor will run again. Previously saved images are kept.</string>
+    <string name="seq_idle">Ready</string>
+    <string name="seq_paused">Paused</string>
+    <string name="seq_completed">Completed</string>
+    <string name="seq_stopped">Stopped</string>
+    <string name="seq_failed">Failed</string>
+    <string name="seq_expand">Expand</string>
+    <string name="seq_collapse">Collapse</string>
+    <string name="seq_coordinates">Target coordinates</string>
+    <string name="seq_exposure_options">Exposure group %1$d settings</string>
+    <string name="seq_before">Before capture</string>
+    <string name="seq_while">During capture</string>
+    <string name="seq_finish">Finishing actions</string>
+    <string name="seq_every_frames">Dither every %1$d frames</string>
+    <string name="seq_observing_details">Equipment and observing conditions</string>
+    <string name="seq_earlier">Earlier</string>
+    <string name="seq_newer">Newer</string>
+    <string name="seq_frame_range">%1$d–%2$d / %3$d</string>
+    <string name="seq_stars">%1$d stars</string>
+    <string name="seq_check_last_run">Checking the last run…</string>
+    <string name="seq_session_hfr">HFR across the session</string>
+</resources>
