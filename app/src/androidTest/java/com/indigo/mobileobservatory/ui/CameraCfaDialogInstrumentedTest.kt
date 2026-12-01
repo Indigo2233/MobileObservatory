@@ -35,7 +35,7 @@ class CameraCfaDialogInstrumentedTest {
                     onTogglePanel={}, onToggleOverlay={}, onToggleFocusAssist={}, onToggleCenterMarker={},
                     onToggleLp750={}, onSolveCurrentFrame={}, onChooseTarget={}, onCfaSettings={ open=true })
                 if (open) CameraCfaDialog(SerCfaInterpretation.AUTO, true, false, false, { null },
-                    onApply={ value, _ -> applied=value; open=false }, onDismiss={ open=false })
+                    onApply={ value, _, _ -> applied=value; open=false }, onDismiss={ open=false })
             }
         }
         compose.onNodeWithContentDescription(context.getString(R.string.camera_preview_tools)).performClick()
@@ -84,7 +84,7 @@ class CameraCfaDialogInstrumentedTest {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 MaterialTheme { CameraCfaDialog(SerCfaInterpretation.AUTO, true, true, false, { null },
-                    onApply={ value, reset -> result=value to reset }, onDismiss={}) }
+                    onApply={ value, reset, _ -> result=value to reset }, onDismiss={}) }
             }
         }
         compose.onNodeWithTag("camera-cfa-GBRG").performScrollTo().performClick()
@@ -96,10 +96,21 @@ class CameraCfaDialogInstrumentedTest {
     @Test fun unappliedDraftSurvivesSavedStateRestoration() {
         val restoration = StateRestorationTester(compose)
         restoration.setContent { MaterialTheme {
-            CameraCfaDialog(SerCfaInterpretation.AUTO, true, false, false, { null }, onApply={ _, _ -> }, onDismiss={})
+            CameraCfaDialog(SerCfaInterpretation.AUTO, true, false, false, { null }, onApply={ _, _, _ -> }, onDismiss={})
         } }
         compose.onNodeWithTag("camera-cfa-GRBG").performScrollTo().performClick()
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("camera-cfa-radio-GRBG", useUnmergedTree=true).assertIsSelected()
+    }
+
+    @Test fun enablingGpuPreviewDoesNotRequireResettingAnActiveStack() {
+        var choice: Pair<Boolean, Boolean>? = null
+        compose.setContent { MaterialTheme {
+            CameraCfaDialog(SerCfaInterpretation.AUTO, true, true, false, { null },
+                onApply = { _, reset, gpu -> choice = reset to gpu }, onDismiss = {}, supportsVulkan = true)
+        } }
+        compose.onNodeWithTag("camera-cfa-vulkan").performScrollTo().performClick()
+        compose.onNodeWithTag("camera-cfa-apply").performClick()
+        assertEquals(false to true, choice)
     }
 }

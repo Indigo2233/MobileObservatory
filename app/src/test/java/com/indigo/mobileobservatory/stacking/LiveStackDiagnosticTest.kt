@@ -15,7 +15,8 @@ class LiveStackDiagnosticTest {
         val key = StackSessionKey("585 diagnostic", width, height, format,
             Roi(0, 0, width, height), 1, 1, 2_500_000.0, 255f, "none", "HCG",
             pixelTraits = requireNotNull(CameraScienceLayouts.fullContainer(format)))
-        val available = 250L shl 20
+        // Exercise a real shortfall on both the Rust and the managed backend.
+        val available = LiveStackAdmission.workingBytes(key, 0, false) * 3 / 4
         val failure = LiveInputDiagnostic("", key, available,
             LiveStackAdmission.workingBytes(key, 0, false), 0, false)
         assertTrue(failure.workingBytes > failure.budgetBytes)

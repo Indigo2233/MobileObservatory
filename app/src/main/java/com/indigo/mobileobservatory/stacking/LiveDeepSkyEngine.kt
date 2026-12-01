@@ -5,6 +5,8 @@ class LiveDeepSkyEngine(memoryBudgetBytes: Long, previewMaxSide: Int? = null) : 
     private val algorithm = DeepSkyStacker(DeepSkyConfig(memoryBudgetBytes = memoryBudgetBytes),
         livePreviewMaxSide = previewMaxSide)
 
+    override fun close() = algorithm.reset()
+
     override fun add(image: LinearImage, exposureSeconds: Double, cancelled: () -> Boolean): LiveFrameOutcome =
         add(image as LinearSamples, exposureSeconds, cancelled)
 

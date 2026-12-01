@@ -7,14 +7,12 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Instant
-import java.time.ZoneOffset
 
 class SERWriter(private val file: File) {
 
     companion object {
         private const val HEADER_SIZE = 178
         private const val FILE_ID = "LUCAM-RECORDER"
-        private const val TIMESTAMP_SIZE = 8
 
         private const val COLOR_MONO = 0
         private const val COLOR_BAYER_RGGB = 8
@@ -31,7 +29,7 @@ class SERWriter(private val file: File) {
     private var pixelDepth = 0
     private var colorId = COLOR_MONO
     private var bytesPerFrame = 0
-    private val timestamps = mutableListOf<Long>()
+    private val frameIndex = SerFrameIndex()
     private var cameraName: String? = null
     private var filterName: String? = null
 
@@ -58,7 +56,7 @@ class SERWriter(private val file: File) {
         bytesPerFrame = w * h * bpp * if (colorId == 100) 3 else 1
         frameCount = 0
         totalBytesWritten = 0
-        timestamps.clear()
+        frameIndex.clear()
 
         raf = RandomAccessFile(file, "rw")
         raf!!.setLength(0)
@@ -108,18 +106,18 @@ class SERWriter(private val file: File) {
                 r.write(frame.data, 0, bytesPerFrame)
             }
         }
-        timestamps.add(instantToFileTime(readoutUtc ?: Instant.now()))
+        frameIndex.add(readoutUtc)
         frameCount++
         totalBytesWritten += bytesPerFrame
-        updateFrameCount(r)
+        frameIndex.writeCount(r, frameCount)
     }
 
     fun close() {
         val r = raf ?: return
         raf = null
         r.use {
-            writeTimestampTrailer(it)
-            updateFrameCount(it)
+            frameIndex.writeTrailer(it, HEADER_SIZE.toLong() + bytesPerFrame.toLong() * frameCount)
+            frameIndex.writeCount(it, frameCount)
         }
     }
 
@@ -154,7 +152,7 @@ class SERWriter(private val file: File) {
         buf.put(telBytes, 0, telBytes.size.coerceAtMost(40))
 
         buf.position(162)
-        val now = instantToFileTime(Instant.now())
+        val now = SerFrameIndex.fileTime(null)
         buf.putLong(now) // DateTime
         buf.putLong(now) // DateTimeUTC
 
@@ -162,30 +160,4 @@ class SERWriter(private val file: File) {
         r.write(buf.array())
     }
 
-    private fun writeTimestampTrailer(r: RandomAccessFile) {
-        val pos = HEADER_SIZE.toLong() + bytesPerFrame.toLong() * frameCount
-        r.seek(pos)
-        val buf = ByteBuffer.allocate(TIMESTAMP_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        for (ts in timestamps) {
-            buf.clear()
-            buf.putLong(ts)
-            r.write(buf.array())
-        }
-    }
-
-    private fun updateFrameCount(r: RandomAccessFile) {
-        val position = r.filePointer
-        r.seek(38)
-        val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(frameCount)
-        r.write(buf.array())
-        r.seek(position)
-    }
-
-    private fun instantToFileTime(instant: Instant): Long {
-        val epochTicks = 621355968000000000L
-        val utc = instant.atOffset(ZoneOffset.UTC)
-        val ticks = utc.toInstant().toEpochMilli() * 10000L + epochTicks
-        return ticks
-    }
 }

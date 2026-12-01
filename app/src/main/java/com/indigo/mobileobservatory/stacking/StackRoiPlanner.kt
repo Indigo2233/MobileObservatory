@@ -22,11 +22,13 @@ data class StackRoiContext(
     val minHeight: Int = 8,
     val widthStep: Int = 8,
     val heightStep: Int = 8,
-    val blockedReason: String? = null
+    val blockedReason: String? = null,
+    val systemBudgetBytes: Long = Long.MAX_VALUE
 ) {
     val layoutIdentity: String get() = "${key.camera}|${key.roi}|${key.format}|${key.hardwareBin}|${key.softwareBin}|${key.pixelTraits}|${key.target}|${key.demosaicAlgorithm}|$sensorWidth|$sensorHeight"
     fun withRoi(roi: Roi) = key.copy(width = roi.width, height = roi.height, roi = roi)
-    fun issue(roi: Roi = key.roi): String? = LiveStackAdmission.issue(withRoi(roi), budgetBytes, calibrationBytes, calibrated)
+    fun issue(roi: Roi = key.roi): String? = LiveStackAdmission.issue(withRoi(roi), budgetBytes, calibrationBytes, calibrated, systemBudgetBytes)
+    fun estimatedTotalBytes(roi: Roi = key.roi) = LiveStackMemory.workingSet(withRoi(roi), calibrationBytes, calibrated).totalBytes
     fun estimatedBytes(roi: Roi = key.roi): Long = LiveStackAdmission.workingBytes(withRoi(roi), calibrationBytes, calibrated)
 }
 

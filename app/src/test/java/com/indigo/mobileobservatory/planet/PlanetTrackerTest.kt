@@ -8,7 +8,6 @@ import com.indigo.mobileobservatory.stacking.SampleAlignment
 import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
-import kotlin.math.abs
 
 class PlanetTrackerTest {
     private fun positioned(width: Int, height: Int, fraction: Double, p: PlanetObservation, bin: Int = 1): Roi {
@@ -51,6 +50,49 @@ class PlanetTrackerTest {
             assertEquals(47.0, found.y, .75)
             assertTrue(found.radius in 11.0..14.0)
         }
+    }
+
+    @Test fun followsTheMovingDiskNotItsOffsetDiffuseHalo() {
+        val w = 384
+        val h = 256
+        val diskRadius = 18
+        val tracker = PlanetTracker()
+        for (i in 0..48) {
+            val cx = 84 + 3 * i
+            val cy = 128
+            val pixels = ByteArray(w * h) { index ->
+                val x = index % w - cx
+                val y = index / w - cy
+                // The low-level glow is brighter on the right side of the planet.
+                val halo = (13 - ((x - 20) * (x - 20) + (y - 10) * (y - 10)) / 240).coerceAtLeast(0)
+                val signal = if (x * x + y * y <= diskRadius * diskRadius) 184 else 0
+                (4 + halo + signal).toByte()
+            }
+            val disk = tracker.measure(FrameData(pixels, w, h, PixelFormat.BAYER_RG8, i.toLong(), i * 200L),
+                sinceMeasurementMs = 200)
+            if (i < 2) { assertNull(disk); continue }
+            requireNotNull(disk) { "lost at frame $i" }
+            assertEquals(cx.toDouble(), disk.x, .75)
+            assertEquals(cy.toDouble(), disk.y, .75)
+            assertEquals(diskRadius.toDouble(), disk.radius, 1.5)
+        }
+    }
+
+    @Test fun weakDiskSurvivesMultipleSaturatedDefectsInTheThresholdSample() {
+        val w = 120
+        val h = 80
+        val data = ByteArray(w * h) { i ->
+            val dx = i % w - 78
+            val dy = i / w - 43
+            (10 + (i % 3) + if (dx * dx + dy * dy <= 7 * 7) 12 else 0).toByte()
+        }
+        for (i in 34..114 step 8) data[i * data.size / 1024] = 255.toByte()
+        val tracker = PlanetTracker()
+        val disk = (1L..3L).map { tracker.measure(FrameData(data, w, h, PixelFormat.BAYER_RG8, it, it)) }.last()
+        requireNotNull(disk)
+        assertEquals(78.0, disk.x, 1.0)
+        assertEquals(43.0, disk.y, 1.0)
+        assertEquals(7.0, disk.radius, 1.5)
     }
 
     @Test fun acquisitionRejectsTwoEqualDisksClippedDiskNoiseAndPointOnly() {
@@ -208,44 +250,10 @@ class PlanetTrackerTest {
         assertEquals(0, PlanetFraming.size(7, 64, .5, outputBin = 4).width)
     }
 
-    @Test fun edgeMovesToTheOppositeSafeSideAndContinuousUsesDeadband() {
-        val width = 256
-        val height = 128
-        val crop = PlanetFraming.size(width, height, .5)
+    @Test fun centeringUsesTheHardwareReadoutAndIgnoresSmallDrift() {
         val center = PlanetObservation(127.5, 63.5, 10.0)
-        fun aim(mode: PlanetTrackingMode, p: PlanetObservation) =
-            PlanetFraming.correction(mode, width, height, p, positioned(width, height, .5, p))
-        assertNull(aim(PlanetTrackingMode.CONTINUOUS, center.copy(x = 132.0)))
-        assertNull(aim(PlanetTrackingMode.EDGE, center.copy(x = 150.0)))
-        for (sign in listOf(-1, 1)) {
-            val edge = center.copy(x = center.x + sign * 60.0, y = center.y + sign * 30.0)
-            val target = requireNotNull(aim(PlanetTrackingMode.EDGE, edge))
-            assertTrue((target.x - center.x) * sign < 0 && (target.y - center.y) * sign < 0)
-            assertTrue(target.x > crop.width / 2 && target.x < width - crop.width / 2)
-            assertTrue(target.y > crop.height / 2 && target.y < height - crop.height / 2)
-            assertNull(aim(PlanetTrackingMode.EDGE, center.copy(x = target.x, y = target.y)))
-            assertEquals(PlanetAim(center.x, center.y), aim(PlanetTrackingMode.CONTINUOUS, edge))
-            assertNull(aim(PlanetTrackingMode.SOFTWARE, edge))
-            assertNull(aim(PlanetTrackingMode.OFF, edge))
-        }
-        val east = requireNotNull(aim(PlanetTrackingMode.EDGE, center.copy(x = 190.0)))
-        assertTrue(abs(east.y - center.y) < .01)
-    }
-
-    @Test fun fullHardwareReadoutCanReturnThePlanetWithoutAMovingSoftwareWindow() {
-        val w = 128
-        val h = 64
-        val center = PlanetObservation(63.5, 31.5, 9.0)
-        for (fraction in listOf(.97, 1.0)) {
-            fun aim(p: PlanetObservation) = PlanetFraming.correction(PlanetTrackingMode.EDGE,
-                w, h, p, positioned(w, h, fraction, p))
-            assertNull(aim(center))
-            val left = center.copy(x = 16.0)
-            val target = requireNotNull(aim(left))
-            assertTrue(target.x > center.x && target.x + left.radius + 2 < w)
-            assertEquals(left.y, target.y, .001)
-            assertNull(aim(center.copy(x = target.x)))
-            assertNull(aim(center.copy(x = 6.0)))
-        }
+        assertNull(PlanetFraming.correction(256, 128, center.copy(x = 132.0)))
+        assertEquals(PlanetAim(center.x, center.y), PlanetFraming.correction(256, 128, center.copy(y = 80.0)))
+        assertEquals(PlanetAim(center.x, center.y), PlanetFraming.correction(256, 128, center.copy(x = 50.0)))
     }
 }

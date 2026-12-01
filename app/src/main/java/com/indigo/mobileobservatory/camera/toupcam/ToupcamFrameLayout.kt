@@ -6,6 +6,11 @@ data class ToupcamFrameLayout(val width: Int, val height: Int, val payloadBytes:
         require(sdkScratch.size >= payloadBytes && destination.size == payloadBytes)
         System.arraycopy(sdkScratch, 0, destination, 0, payloadBytes)
     }
+    fun copyPayloadInto(sdkScratch: java.nio.ByteBuffer, destination: ByteArray) {
+        require(sdkScratch.isDirect && sdkScratch.capacity() >= payloadBytes && destination.size == payloadBytes)
+        sdkScratch.clear()
+        sdkScratch.get(destination, 0, payloadBytes)
+    }
     companion object {
         fun validate(baseWidth: Int, baseHeight: Int, pulledWidth: Int, pulledHeight: Int,
             finalWidth: Int, finalHeight: Int, bytesPerPixel: Int, capacityBytes: Long): ToupcamFrameLayout? {

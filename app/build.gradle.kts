@@ -627,6 +627,19 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (releaseSigningConfigured) signingConfigs.getByName("release") else null
         }
+        if (providers.gradleProperty("performanceTest").orNull == "true") {
+            require(!emulatorTest && !phoneSequenceTest && !sequenceEnabled)
+            create("performance") {
+                initWith(getByName("release"))
+                matchingFallbacks += "release"
+                isDebuggable = false
+                isJniDebuggable = false
+                applicationIdSuffix = ".perftest"
+                versionNameSuffix = "-perf"
+                manifestPlaceholders["observatoryAppLabel"] = "Indigo Observatory Perf"
+                signingConfig = signingConfigs.getByName("debug")
+            }
+        }
     }
 
     compileOptions {

@@ -16,9 +16,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlin.math.hypot
 
-internal data class PlanetCaptureFrame(val crop: Roi? = null, val pause: Boolean = false)
+internal data class PlanetCaptureFrame(val crop: Roi? = null, val pause: Boolean = false) {
+    companion object {
+        val UNTRACKED = PlanetCaptureFrame()
+        val HOLD = PlanetCaptureFrame(pause = true)
+    }
+}
 
-internal enum class PlanetPhase { OFF, SEARCH, TOO_LARGE, SOFTWARE, ARM, CALIBRATING, READY, RETURNING, FAILED }
+internal enum class PlanetPhase { OFF, SEARCH, TOO_LARGE, SOFTWARE, ARM, CALIBRATING, READY, FAILED }
 
 internal data class PlanetDiagnostics(
     val axis: GuideCalibrationPhase? = null, val step: Int = 0,
@@ -32,7 +37,8 @@ internal data class PlanetCaptureUi(
     val phase: PlanetPhase = PlanetPhase.OFF,
     val width: Int = 0, val height: Int = 0,
     val target: PlanetObservation? = null, val crop: Roi? = null,
-    val detail: String = "", val diagnostics: PlanetDiagnostics = PlanetDiagnostics()
+    val detail: String = "", val diagnostics: PlanetDiagnostics = PlanetDiagnostics(),
+    val detectionIntervalMs: Int = 200, val outputBin: Int = 1, val hasFreshMountTarget: Boolean = false
 )
 
 private data class PlanetSample(
@@ -76,7 +82,7 @@ internal class PlanetCaptureCoordinator(
         scope, { mount.canPlanetTrack && canMove() }, mount::runPlanetTracking,
         SystemClock::elapsedRealtime, Dispatchers.Default
     )
-    private val detector = PlanetTracker()
+    private var detector: PlanetTracker? = null
     private val mutableUi = MutableStateFlow(PlanetCaptureUi())
     val ui = mutableUi.asStateFlow()
     private val samples = MutableStateFlow(PlanetSample())
@@ -89,49 +95,101 @@ internal class PlanetCaptureCoordinator(
     private var diagnostics = PlanetDiagnostics()
     private var epoch = 0L
     private var job: Job? = null
-    private var admission = PlanetCaptureFrame()
-    private var aim: PlanetAim? = null
-    private var lastUiMs = 0L
+    private var admission = PlanetCaptureFrame.UNTRACKED
+    private var heldFrame = PlanetCaptureFrame.HOLD
+    private var fixedForRecording = false
+    private var recordingLayoutChanged = false
+    private var intervalMs = 200
     private var lastSeen = 0L
     private var layout: PixelTraits? = null
     private var lastOutputBin = 1
     private var format: PixelFormat? = null
     private var generation: Long? = null
 
-    @Synchronized fun configure(next: PlanetTrackingMode, size: Double) {
-        if (mode == next && size == fraction) return
+    @Synchronized fun configure(next: PlanetTrackingMode, size: Double, intervalMs: Int = this.intervalMs) {
+        require(intervalMs in 100..500)
+        if (mode == next && size == fraction) {
+            this.intervalMs = intervalMs
+            mutableUi.value = mutableUi.value.copy(detectionIntervalMs = intervalMs)
+            return
+        }
         reset()
+        this.intervalMs = intervalMs
         fraction = size.coerceIn(1.0 / 3, 1.0)
         mode = next
         admission = PlanetCaptureFrame(pause = enabled)
-        mutableUi.value = PlanetCaptureUi(mode, fraction, if (enabled) PlanetPhase.SEARCH else PlanetPhase.OFF)
+        mutableUi.value = PlanetCaptureUi(mode, fraction, if (enabled) PlanetPhase.SEARCH else PlanetPhase.OFF,
+            detectionIntervalMs = intervalMs)
     }
 
-    @Synchronized fun reset() {
+    private fun disarmMount() {
         epoch++
         job?.cancel()
         job = null
-        mode = PlanetTrackingMode.OFF
         drive = PlanetPhase.ARM
         detail = ""
         diagnostics = PlanetDiagnostics()
-        aim = null
-        lastSeen = 0
-        detector.reset()
-        samples.value = PlanetSample(number = samples.value.number + 1)
-        admission = PlanetCaptureFrame()
-        mutableUi.value = PlanetCaptureUi(fraction = fraction)
     }
 
-    /** Releasing the recording/page cancels its mount lease, including any pending edge return. */
-    @Synchronized fun recordingStopped() {
-        if (mode == PlanetTrackingMode.CONTINUOUS || mode == PlanetTrackingMode.EDGE) {
-            configure(PlanetTrackingMode.SOFTWARE, fraction)
+    @Synchronized fun reset(keepSoftwareTracking: Boolean = false) {
+        // A camera setting can finish restarting just after the user selected mount assist.
+        // Preserve an unarmed choice. Active calibration and pulses belong to the old readout.
+        val nextMode = when {
+            !keepSoftwareTracking || !enabled -> PlanetTrackingMode.OFF
+            drive == PlanetPhase.ARM && job == null -> mode
+            else -> PlanetTrackingMode.SOFTWARE
         }
+        disarmMount()
+        mode = nextMode
+        layout = null
+        format = null
+        generation = null
+        lastOutputBin = 1
+        heldFrame = PlanetCaptureFrame.HOLD
+        fixedForRecording = false
+        recordingLayoutChanged = false
+        lastSeen = 0
+        if (enabled) detector?.reset() else detector = null
+        samples.value = PlanetSample(number = samples.value.number + 1)
+        admission = PlanetCaptureFrame(pause = enabled)
+        mutableUi.value = PlanetCaptureUi(mode, fraction, if (enabled) PlanetPhase.SEARCH else PlanetPhase.OFF,
+            detectionIntervalMs = intervalMs)
     }
 
+    /** The open writer keeps its dimensions and last valid sensor position until this clip ends. */
+    @Synchronized fun stopFollowingForRecording() {
+        if (!enabled) return
+        disarmMount()
+        mode = PlanetTrackingMode.OFF
+        detector = null
+        admission = PlanetCaptureFrame.UNTRACKED
+        fixedForRecording = true
+        mutableUi.value = mutableUi.value.copy(mode = mode, phase = PlanetPhase.OFF,
+            target = null, crop = heldFrame.crop, hasFreshMountTarget = false, detail = "", diagnostics = diagnostics)
+    }
+
+    /** Finishing a clip releases its mount lease and leaves software tracking available if selected. */
+    @Synchronized fun recordingStopped() {
+        if (fixedForRecording) { reset(); return }
+        recordingLayoutChanged = false
+        leaveCapture()
+    }
+
+    /** STOP or leaving capture cancels mount motion without changing the current writer's crop. */
     @Synchronized fun leaveCapture() {
-        if (job != null) fail("")
+        if (mode != PlanetTrackingMode.CONTINUOUS) return
+        disarmMount()
+        mode = PlanetTrackingMode.SOFTWARE
+        val current = mutableUi.value
+        val crop = admission.crop
+        val target = current.target
+        val phase = when {
+            target == null -> PlanetPhase.SEARCH
+            crop == null || !PlanetFraming.fits(crop, target) -> PlanetPhase.TOO_LARGE
+            else -> PlanetPhase.SOFTWARE
+        }
+        admission = PlanetCaptureFrame(crop, phase != PlanetPhase.SOFTWARE)
+        mutableUi.value = current.copy(mode = mode, phase = phase, detail = "", diagnostics = diagnostics)
     }
 
     @Synchronized fun recordingFrame(outputBin: Int? = null): PlanetCaptureFrame {
@@ -143,72 +201,81 @@ internal class PlanetCaptureCoordinator(
 
     @Synchronized fun onFrame(frame: FrameData, traits: PixelTraits?, recording: Boolean, exposureUs: Long,
         readoutAgeMs: Long = 0, outputBin: Int = 1): PlanetCaptureFrame {
-        if (!enabled) return admission
-        val now = clock()
+        if (!enabled && !(recording && fixedForRecording)) return PlanetCaptureFrame.UNTRACKED
         val previous = samples.value
-        if (previous.width > 0 && (previous.width != frame.width || previous.height != frame.height ||
-                layout != traits || format != frame.pixelFormat || generation != frame.captureGeneration)) {
-            detector.reset()
+        if (recording && recordingLayoutChanged) return PlanetCaptureFrame.HOLD
+        val changed = previous.width != frame.width || previous.height != frame.height ||
+            layout != traits || format != frame.pixelFormat || generation != frame.captureGeneration || lastOutputBin != outputBin
+        if (fixedForRecording) {
+            if (changed) recordingLayoutChanged = true
+            return if (changed) PlanetCaptureFrame.HOLD else heldFrame
+        }
+        val now = clock()
+        if (changed) {
+            detector?.reset()
+            heldFrame = PlanetCaptureFrame.HOLD
+            admission = heldFrame
+            // A new generation can retain its dimensions but use a different physical ROI or CFA.
+            // Never append it to the existing writer even after a new target is acquired.
+            if (recording && previous.width > 0) recordingLayoutChanged = true
             if (job != null) fail("Camera ROI changed")
         }
+        if (recording && recordingLayoutChanged) return heldFrame
+        if (!changed && now - previous.receivedMs < intervalMs) {
+            // Only fresh measurements wake the mount; the recorder still receives each frame.
+            return if (recording) heldFrame else admission
+        }
+
         layout = traits
         lastOutputBin = outputBin
         format = frame.pixelFormat
         generation = frame.captureGeneration
-        val measured = detector.measure(frame, traits)
-        val target = measured.takeIf { mode == PlanetTrackingMode.SOFTWARE || readoutAgeMs <= 500 }
+        val tracker = detector ?: PlanetTracker().also { detector = it }
+        val target = tracker.measure(frame, traits, now - previous.receivedMs)
         val output = PlanetFraming.size(frame.width, frame.height, fraction, outputBin)
         val crop = target?.takeIf { output.width > 0 && output.height > 0 }?.let {
             PlanetFraming.crop(frame.width, frame.height, output.width, output.height, it, outputBin)
         }
         val fits = target != null && crop != null && PlanetFraming.fits(crop, target)
-        if (fits) lastSeen = now
+        if (fits) heldFrame = PlanetCaptureFrame(crop)
+        val freshTarget = target?.takeIf { fits && readoutAgeMs <= 500 }
+        if (freshTarget != null) lastSeen = now
         val sample = PlanetSample(previous.number + 1, now, now - readoutAgeMs.coerceIn(0L, now),
-            (exposureUs / 1000).coerceAtLeast(0),
-            target?.takeIf { fits }, frame.width, frame.height)
-        if (drive == PlanetPhase.READY && !fits && now - lastSeen > maxOf(500L, 2 * sample.exposureMs)) fail("")
-        if (drive == PlanetPhase.RETURNING && !fits && now - lastSeen > maxOf(2000L, 3 * sample.exposureMs)) fail("")
-        if (drive == PlanetPhase.READY && mode == PlanetTrackingMode.EDGE && fits && recording) {
-            val destination = PlanetFraming.correction(mode, frame.width, frame.height, target!!, crop)
-            if (destination != null) {
-                // Close admission on this very frame, before waking the motion coroutine.
-                aim = destination
-                drive = PlanetPhase.RETURNING
-            }
-        }
+            (exposureUs / 1000).coerceAtLeast(0), freshTarget, frame.width, frame.height)
+        if (drive == PlanetPhase.READY && freshTarget == null && now - lastSeen > maxOf(500L, 2 * sample.exposureMs)) fail("")
         val phase = when {
-            drive == PlanetPhase.FAILED || drive == PlanetPhase.CALIBRATING || drive == PlanetPhase.RETURNING -> drive
+            drive == PlanetPhase.FAILED || drive == PlanetPhase.CALIBRATING -> drive
             target == null -> PlanetPhase.SEARCH
             !fits -> PlanetPhase.TOO_LARGE
             mode == PlanetTrackingMode.SOFTWARE -> PlanetPhase.SOFTWARE
             else -> drive
         }
-        admission = PlanetCaptureFrame(crop, phase != PlanetPhase.SOFTWARE && phase != PlanetPhase.READY)
+        admission = PlanetCaptureFrame(crop, !fits || drive == PlanetPhase.CALIBRATING)
         samples.value = sample
-        if (now - lastUiMs >= 120 || mutableUi.value.phase != phase) {
-            lastUiMs = now
-            mutableUi.value = PlanetCaptureUi(mode, fraction, phase, frame.width, frame.height, target, crop, detail, diagnostics)
-        }
-        return admission
+        val shownCrop = if (recording) heldFrame.crop else crop
+        mutableUi.value = PlanetCaptureUi(mode, fraction, phase, frame.width, frame.height, target,
+            shownCrop, detail, diagnostics, intervalMs, outputBin, freshTarget != null)
+        return if (recording) heldFrame else admission
     }
 
     @Synchronized private fun fail(message: String) {
         epoch++
         job?.cancel()
         job = null
-        aim = null
         drive = PlanetPhase.FAILED
         detail = message
-        admission = admission.copy(pause = true)
         mutableUi.value = mutableUi.value.copy(phase = drive, detail = detail)
     }
 
     @Synchronized fun arm() {
-        if (mode != PlanetTrackingMode.CONTINUOUS && mode != PlanetTrackingMode.EDGE || job != null ||
-            !mountAvailable || samples.value.target == null) return
+        if (mode != PlanetTrackingMode.CONTINUOUS || job != null || !mountAvailable) return
+        if (samples.value.target == null || clock() - samples.value.readoutMs !in 0L..500L) {
+            mutableUi.value = mutableUi.value.copy(hasFreshMountTarget = false)
+            return
+        }
         val token = ++epoch
-        val selected = mode
         drive = PlanetPhase.CALIBRATING
+        admission = admission.copy(pause = true)
         detail = ""
         diagnostics = PlanetDiagnostics()
         mutableUi.value = mutableUi.value.copy(phase = drive, detail = "", diagnostics = diagnostics)
@@ -229,10 +296,7 @@ internal class PlanetCaptureCoordinator(
                         diagnostics = PlanetDiagnostics()
                     }
                     var cursor = samples.value.number
-                    val edge = selected == PlanetTrackingMode.EDGE
-                    val progress = PlanetCorrectionTrend(maxAttempts = if (edge) 2 else 6)
-                    var returnSteps = 0
-                    var returnStart = 0L
+                    val progress = PlanetCorrectionTrend(maxAttempts = 6)
                     while (true) {
                         val s = withTimeout(maxOf(5000, samples.value.exposureMs * 4 + 1000)) {
                             // StateFlow can replay the last frame after a cooldown or a slow device read.
@@ -240,22 +304,17 @@ internal class PlanetCaptureCoordinator(
                         }
                         cursor = s.number
                         val p = s.target!!
-                        val destination = if (edge) synchronized(this@PlanetCaptureCoordinator) { aim }
-                            else PlanetFraming.correction(selected, s.width, s.height, p)
+                        val destination = PlanetFraming.correction(s.width, s.height, p)
                         if (destination == null) {
                             progress.reset()
                             continue
-                        }
-                        if (edge) {
-                            if (returnSteps == 0) returnStart = clock()
-                            check(++returnSteps <= 32 && clock() - returnStart < 90_000L) { "Return travel limit reached" }
                         }
                         val before = hypot(p.x - destination.x, p.y - destination.y)
                         synchronized(this@PlanetCaptureCoordinator) {
                             if (epoch != token) throw CancellationException()
                             diagnostics = diagnostics.copy(destination = destination, beforePx = before, afterPx = null)
                         }
-                        val moved = session.correct(calibration, (p.x - destination.x).toFloat(), (p.y - destination.y).toFloat(), edge)
+                        val moved = session.correct(calibration, (p.x - destination.x).toFloat(), (p.y - destination.y).toFloat())
                         val observed = settled()
                         cursor = observed.number
                         val q = observed.target!!
@@ -264,19 +323,12 @@ internal class PlanetCaptureCoordinator(
                             if (epoch != token) throw CancellationException()
                             diagnostics = diagnostics.copy(afterPx = after, corrections = diagnostics.corrections + if (moved) 1 else 0)
                         }
-                        val tolerance = maxOf(3.0, minOf(s.width, s.height) * 0.035)
-                        if (after <= tolerance || (!edge && PlanetFraming.correction(selected, s.width, s.height, q) == null)) {
+                        if (PlanetFraming.correction(s.width, s.height, q) == null) {
                             progress.reset()
-                            returnSteps = 0
-                            if (edge) synchronized(this@PlanetCaptureCoordinator) {
-                                if (epoch != token) throw CancellationException()
-                                aim = null
-                                drive = PlanetPhase.READY
-                            }
                         } else {
                             check(progress.converging(before, after, moved)) { "Position did not converge" }
                         }
-                        if (!edge) delay(700)
+                        delay(700)
                     }
                 }
             } catch (e: Exception) {

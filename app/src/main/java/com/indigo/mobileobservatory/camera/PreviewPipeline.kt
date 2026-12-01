@@ -45,11 +45,12 @@ class PreviewPipeline internal constructor(
     private val renderFrame: (FrameData) -> Bitmap,
     targetFps: Int,
     private val renderWithTraits: ((FrameData, PixelTraits?) -> Bitmap)? = null,
-    private val nativeRenderer: NativePreviewRenderer? = null
+    private val nativeRenderer: NativePreviewRenderer? = null,
+    private val setRenderActive: ((Boolean) -> Unit)? = null
 ) {
     constructor(scope: CoroutineScope, processor: FrameProcessor, targetFps: Int, nativePixels: Boolean = false) :
         this(scope, { processor.frameToBitmap(it) }, targetFps, processor::frameToBitmap,
-            if (nativePixels) NativePreviewRenderer(processor) else null)
+            if (nativePixels) NativePreviewRenderer(processor) else null, processor::setPreviewStreamActive)
 
     private data class PreviewSample(
         val frame: FrameData, val traits: PixelTraits?, val sourceWidth: Int, val sourceHeight: Int,
@@ -111,7 +112,10 @@ class PreviewPipeline internal constructor(
         renderJob = scope.launch(Dispatchers.Default) {
             predecessor?.join()
             rendererMutex.withLock {
-                ensureActive()
+                synchronized(lifecycleLock) {
+                    ensureActive()
+                    if (generation == sessionGeneration) setRenderActive?.invoke(true)
+                }
                 nativeRenderer?.clear()
                 beforeRender()
                 var sequence = _frame.value?.sequence ?: 0L
@@ -216,6 +220,7 @@ class PreviewPipeline internal constructor(
         generation++
         acceptingFrames = false
         renderJob?.cancel()
+        setRenderActive?.invoke(false)
         // Keep the predecessor until its synchronous conversion has returned. stop()
         // remains non-blocking, while the next worker waits before reusing its buffers.
         latestFrame.clear()?.let { releaseSample(it, recycleBuffer) }

@@ -6,6 +6,7 @@ param(
     [switch]$HideSequence,
     [switch]$EmulatorTest,
     [switch]$PhoneSequenceTest,
+    [switch]$PerformanceTest,
     [switch]$SkipLint,
     [string]$BuildId,
     [string]$InstallerDirectory = "bin\Installer"
@@ -13,6 +14,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($PerformanceTest -and ($Release -or $ShowSequence -or $EmulatorTest -or $PhoneSequenceTest)) {
+    throw "PerformanceTest builds a separate non-debuggable arm64 installer."
+}
 if ($PhoneSequenceTest -and ($EmulatorTest -or $Release -or $HideSequence)) {
     throw "PhoneSequenceTest requires an arm64 debug build with the sequence enabled."
 }
@@ -30,13 +34,13 @@ if ($EmulatorTest -and $HideSequence) {
 }
 # The advanced sequencer is hidden by default; opt in for development builds.
 $sequenceEnabled = $ShowSequence.IsPresent -or $EmulatorTest.IsPresent -or $PhoneSequenceTest.IsPresent
-$buildType = if ($Release) { "release" } else { "debug" }
-$gradleTask = if ($Release) { "assembleRelease" } else { "assembleDebug" }
+$buildType = if ($Release) { "release" } elseif ($PerformanceTest) { "performance" } else { "debug" }
+$gradleTask = if ($Release) { "assembleRelease" } elseif ($PerformanceTest) { "assemblePerformance" } else { "assembleDebug" }
 $apk = Join-Path $root "app\build\outputs\apk\$buildType\app-$buildType.apk"
 $rotationApk = Join-Path $root "app\build\outputs\apk\$buildType\app-$buildType-rotation-signed.apk"
 $apkMetadata = Join-Path $root "app\build\outputs\apk\$buildType\output-metadata.json"
 $installerPath = if ([IO.Path]::IsPathRooted($InstallerDirectory)) { $InstallerDirectory } else { Join-Path $root $InstallerDirectory }
-$apkStem = if ($EmulatorTest) { "IndigoObservatory_emulator_test" } elseif ($PhoneSequenceTest) { "IndigoObservatory_sequence_phone" } else { "IndigoObservatory_android" }
+$apkStem = if ($EmulatorTest) { "IndigoObservatory_emulator_test" } elseif ($PhoneSequenceTest) { "IndigoObservatory_sequence_phone" } elseif ($PerformanceTest) { "IndigoObservatory_performance" } else { "IndigoObservatory_android" }
 $apkOut = Join-Path $installerPath "$apkStem.apk"
 
 function Test-ValidApkArchive {
@@ -128,6 +132,7 @@ try {
     $gradleArgs += "-PsequenceEnabled=$($sequenceEnabled.ToString().ToLowerInvariant())"
     $gradleArgs += "-PemulatorTest=$($EmulatorTest.IsPresent.ToString().ToLowerInvariant())"
     if ($PhoneSequenceTest) { $gradleArgs += "-PphoneSequenceTest=true" }
+    if ($PerformanceTest) { $gradleArgs += "-PperformanceTest=true" }
     $gradleArgs += "-PobservatoryBuildId=$buildIdentity"
 
     & .\gradlew.bat @gradleArgs

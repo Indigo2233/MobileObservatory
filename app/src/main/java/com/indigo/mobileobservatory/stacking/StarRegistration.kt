@@ -53,6 +53,11 @@ object StarRegistration {
             Arrays.sort(values,0,size)
             return if (size%2 == 1) values[size/2] else (values[size/2-1]+values[size/2])/2
         }
+        fun percentile20(): Double {
+            check(size > 0)
+            Arrays.sort(values, 0, size)
+            return values[(size * .20).toInt()]
+        }
         fun release() { values = DoubleArray(0); size = 0 }
     }
 
@@ -87,11 +92,21 @@ object StarRegistration {
         val noise = max(1.0 / 65535.0, differences.median() / 0.9538726)
         val cell = 48; val gw = (w + cell - 1) / cell; val gh = (h + cell - 1) / cell
         val localBackground = DoubleArray(gw * gh)
-        for (gy in 0 until gh) for (gx in 0 until gw) {
-            samples.clear()
-            for (y in gy * cell until min(h, (gy + 1) * cell) step 3)
-                for (x in gx * cell until min(w, (gx + 1) * cell) step 3) samples.add(luminance(image, y * w + x))
-            localBackground[gy * gw + gx] = samples.median()
+        // A cell spans three native export strips. Consume neighbouring cells on
+        // the same row before advancing, bounding scratch even for panoramic images.
+        val batch = if (image is PlanetaryExportRows) minOf(gw, 96) else 1
+        val cells = Array(batch) { if (it == 0) samples else DoubleSamples() }
+        for (gy in 0 until gh) for (first in 0 until gw step batch) {
+            if (cancelled()) throw CancellationException("Star detection cancelled")
+            val n = minOf(batch, gw - first)
+            for (i in 0 until n) cells[i].clear()
+            for (y in gy * cell until min(h, (gy + 1) * cell) step 3) {
+                for (i in 0 until n) {
+                    val x0 = (first + i) * cell
+                    for (x in x0 until min(w, x0 + cell) step 3) cells[i].add(luminance(image, y * w + x))
+                }
+            }
+            for (i in 0 until n) localBackground[gy * gw + first + i] = cells[i].median()
         }
         val candidates = ArrayList<DetectedStar>()
         for (y in 6 until h - 6) for (x in 6 until w - 6) {

@@ -20,7 +20,7 @@ object StackAutoStretch {
      * selects NATURAL because RAW deliberately bypasses all display processing.
      */
     fun estimate(
-        linear: LinearImage,
+        linear: LinearSamples,
         current: StackProcessingParameters,
         weights: PixelWeights? = null,
         backgroundCache: BackgroundModelCache? = null,

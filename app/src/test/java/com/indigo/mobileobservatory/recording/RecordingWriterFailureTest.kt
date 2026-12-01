@@ -35,6 +35,7 @@ class RecordingWriterFailureTest {
         (field.get(writer) as RandomAccessFile).close()
         val failed = object : RandomAccessFile(file, "rw") {
             override fun write(bytes: ByteArray) { throw IOException("simulated trailer storage failure") }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) { throw IOException("simulated trailer storage failure") }
         }
         field.set(writer, failed)
         return failed

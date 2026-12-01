@@ -27,6 +27,21 @@ class LiveFrameDecoderTest {
             Roi(1, 3, frame.width, frame.height), 1, bin, 5_000_000.0, 100f, "none", "raw",
             pixelTraits = traits, demosaicAlgorithm = algorithm)
 
+    @Test fun largerSensorDecodesIntoBoundedSoftwareBinOutputWithoutAFullSizeFloatPlane() {
+        val width = 4100
+        val height = 4096
+        val frame = FrameData(ByteArray(width * height) { 127 }, width, height, PixelFormat.MONO8, 1, 0)
+        val binned = key(frame, 4, DemosaicAlgorithm.BILINEAR)
+        assertEquals("processing_size", LiveStackAdmission.issue(binned.copy(softwareBin = 1), Long.MAX_VALUE))
+        assertNull(LiveStackAdmission.issue(binned, 128L shl 20))
+        val decoder = LiveFrameDecoder()
+        val output = decoder.decode(frame, binned, CalibrationSelection(), CalibrationCapture())
+        assertEquals(width / 4, output.width)
+        assertEquals(height / 4, output.height)
+        assertEquals(127.0 / 255, output.pixels.last().toDouble(), 1e-6)
+        assertTrue(decoder.retainedBytes < 8L shl 20)
+    }
+
     @Test fun tiledLiveMatchesWholeFrameCalibrationCfaAndBinAcrossSeamsAndOddEdges() {
         for (format in listOf(PixelFormat.BAYER_RG16, PixelFormat.BAYER_GR16,
                 PixelFormat.BAYER_GB16, PixelFormat.BAYER_BG16)) {

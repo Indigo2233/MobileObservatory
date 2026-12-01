@@ -71,6 +71,14 @@ object RawRecordingNormalizer {
         // compact that case safely because each source sample is read before it is overwritten.
         require(output !== frame.data || outputSampleBytes <= inputSampleBytes)
         val little = traits.byteOrder == ByteOrder.LITTLE_ENDIAN
+        // Every bit pattern is a valid sample at full container depth. A private
+        // queue buffer is already canonical here, even if only its CFA label changes.
+        if (bits == inputSampleBytes * 8 && (inputSampleBytes == 1 || little) &&
+            (channels == 1 || traits.channelOrder == ChannelOrder.RGB)) {
+            if (output !== frame.data) System.arraycopy(frame.data, 0, output, 0, outputBytes)
+            return if (output === frame.data && outputFormat == frame.pixelFormat) frame
+            else frame.copy(data = output, pixelFormat = outputFormat)
+        }
         fun readCanonical(index: Int): Int {
             val source = index * inputSampleBytes
             val a = frame.data[source].toInt() and 255

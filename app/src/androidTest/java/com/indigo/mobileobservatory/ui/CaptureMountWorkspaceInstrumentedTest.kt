@@ -92,28 +92,37 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.onNodeWithTag("capture-mount-pad-toggle").performClick()
     }
 
-    @Test fun virtualPlanetReturnsAcrossTheReadoutAndResumesTheSameRecording() {
+    @Test fun virtualPlanetCorrectionUsesTheMainCameraAndKeepsRecording() {
         connect()
         compose.runOnIdle { vm.setExposure(100_000f) }
-        compose.waitUntil(10_000) { vm.exposureUs.value == 100_000f && vm.previewBitmap.value != null }
-        compose.runOnIdle { vm.planetTracking.configure(PlanetTrackingMode.EDGE, .5) }
+        compose.waitUntil(10_000) { vm.exposureUs.value == 100_000f && vm.planetTracking.mountAvailable }
+        compose.runOnIdle { vm.configurePlanetTracking(PlanetTrackingMode.CONTINUOUS, .5, 200) }
         compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.ARM }
-        compose.runOnIdle { vm.planetTracking.arm() }
+        compose.runOnIdle { vm.armPlanetTracking() }
         compose.waitUntil(180_000) { vm.planetTracking.ui.value.phase in setOf(PlanetPhase.READY, PlanetPhase.FAILED) }
         assertEquals(vm.planetTracking.ui.value.detail, PlanetPhase.READY, vm.planetTracking.ui.value.phase)
         compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
-        compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.RETURNING }
-        val held = vm.recordingFrameCount.value
-        assertTrue(vm.isRecording.value)
+        compose.waitUntil(10_000) { vm.isRecording.value && vm.recordingFrameCount.value > 0 }
+        val frames = vm.recordingFrameCount.value
+        val corrections = vm.planetTracking.ui.value.diagnostics.corrections
         compose.waitUntil(95_000) {
-            vm.planetTracking.ui.value.phase == PlanetPhase.FAILED || vm.recordingFrameCount.value > held
+            val current = vm.planetTracking.ui.value
+            current.phase == PlanetPhase.FAILED ||
+                (current.diagnostics.corrections > corrections && vm.recordingFrameCount.value > frames)
         }
-        val settled = vm.planetTracking.ui.value
-        assertEquals(settled.detail, PlanetPhase.READY, settled.phase)
-        assertTrue(vm.isRecording.value && settled.diagnostics.corrections > 0)
-        assertTrue(settled.target!!.y < settled.height * .5)
+        val tracked = vm.planetTracking.ui.value
+        assertEquals(tracked.detail, PlanetPhase.READY, tracked.phase)
+        assertTrue(vm.isRecording.value && tracked.crop != null)
         compose.onNode(hasText("STOP") and hasAnyAncestor(hasTestTag("planet-global-stop"))).performClick()
-        compose.waitUntil(10_000) { !vm.isRecording.value && !vm.mountMotionState.value.isActive }
+        val atStop = vm.recordingFrameCount.value
+        compose.waitUntil(10_000) {
+            !vm.mountMotionState.value.isActive && vm.planetTracking.ui.value.mode == PlanetTrackingMode.SOFTWARE &&
+                vm.recordingFrameCount.value > atStop
+        }
+        assertTrue(vm.isRecording.value)
+        assertEquals(.5, vm.planetTracking.ui.value.fraction, 0.0)
+        compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).performClick()
+        compose.waitUntil(10_000) { !vm.isRecording.value }
     }
 
     @Test fun connectedMountShowsThePadAndOverflowSwitchPreservesPreviewSize() {

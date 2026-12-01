@@ -16,18 +16,19 @@ static HToupcam g_hfw  = nullptr;
 static HToupcam g_heaf = nullptr;
 static JavaVM*  g_jvm  = nullptr;
 static jobject  g_callbackRef = nullptr;
+static jmethodID g_onNativeEvent = nullptr;
 
 static void __stdcall eventCallback(unsigned nEvent, void*) {
-    if (!g_jvm || !g_callbackRef) return;
+    if (nEvent != TOUPCAM_EVENT_IMAGE && nEvent != TOUPCAM_EVENT_ERROR &&
+        nEvent != TOUPCAM_EVENT_DISCONNECTED) return;
+    if (!g_jvm || !g_callbackRef || !g_onNativeEvent) return;
     JNIEnv* env = nullptr;
     bool attached = false;
     if (g_jvm->GetEnv((void**)&env, JNI_VERSION_1_6) < 0) {
         if (g_jvm->AttachCurrentThread(&env, nullptr) < 0) return;
         attached = true;
     }
-    jclass cls = env->GetObjectClass(g_callbackRef);
-    jmethodID mid = env->GetMethodID(cls, "onNativeEvent", "(I)V");
-    if (mid) env->CallVoidMethod(g_callbackRef, mid, (jint)nEvent);
+    env->CallVoidMethod(g_callbackRef, g_onNativeEvent, (jint)nEvent);
     if (attached) g_jvm->DetachCurrentThread();
 }
 
@@ -102,9 +103,17 @@ JNIEXPORT void JNICALL JNI_FN(nClose)(JNIEnv* env, jobject) {
 }
 
 JNIEXPORT jboolean JNICALL JNI_FN(nStartPull)(JNIEnv* env, jobject, jobject callback) {
-    if (!g_hcam) return JNI_FALSE;
+    if (!g_hcam || !callback) return JNI_FALSE;
+    jclass cls = env->GetObjectClass(callback);
+    if (!cls) return JNI_FALSE;
+    jmethodID method = env->GetMethodID(cls, "onNativeEvent", "(I)V");
+    env->DeleteLocalRef(cls);
+    if (!method) return JNI_FALSE;
+    jobject ref = env->NewGlobalRef(callback);
+    if (!ref) return JNI_FALSE;
     if (g_callbackRef) env->DeleteGlobalRef(g_callbackRef);
-    g_callbackRef = env->NewGlobalRef(callback);
+    g_callbackRef = ref;
+    g_onNativeEvent = method;
 
     LOGI("StartPullModeWithCallback ...");
     HRESULT hr = Toupcam_StartPullModeWithCallback(g_hcam, eventCallback, nullptr);
@@ -138,6 +147,12 @@ JNIEXPORT jintArray JNICALL JNI_FN(nGetSize)(JNIEnv* env, jobject) {
     jintArray arr = env->NewIntArray(2);
     env->SetIntArrayRegion(arr, 0, 2, sz);
     return arr;
+}
+
+JNIEXPORT jdouble JNICALL JNI_FN(nRecentFrameRate)(JNIEnv*, jobject) {
+    unsigned frames = 0, elapsedMs = 0, total = 0;
+    if (!g_hcam || FAILED(Toupcam_get_FrameRate(g_hcam, &frames, &elapsedMs, &total)) || !elapsedMs) return -1;
+    return frames * 1000.0 / elapsedMs;
 }
 
 JNIEXPORT jintArray JNICALL JNI_FN(nGetFinalSize)(JNIEnv* env, jobject) {
@@ -200,8 +215,8 @@ JNIEXPORT jboolean JNICALL JNI_FN(nPutHardwareBinning)(JNIEnv* env, jobject, jst
     return SUCCEEDED(result) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jint JNICALL JNI_FN(nPullImageRawWithSize)(JNIEnv* env, jobject, jbyteArray buffer, jint bits, jintArray dimensions) {
-    if (!g_hcam || !buffer || !dimensions || env->GetArrayLength(dimensions) < 4) return -1;
+JNIEXPORT jint JNICALL JNI_FN(nPullImageRawWithSize)(JNIEnv* env, jobject, jbyteArray buffer, jobject roiScratch, jint bits, jintArray dimensions) {
+    if (!g_hcam || (buffer == nullptr) == (roiScratch == nullptr) || !dimensions || env->GetArrayLength(dimensions) < 4) return -1;
     const jint empty[4] = {};
     env->SetIntArrayRegion(dimensions, 0, 4, empty);
     const int bytes_per_pixel = bits == 48 ? 6 : bits == 24 ? 3 : bits == 16 ? 2 : bits == 8 ? 1 : 0;
@@ -209,18 +224,19 @@ JNIEXPORT jint JNICALL JNI_FN(nPullImageRawWithSize)(JNIEnv* env, jobject, jbyte
     if (!bytes_per_pixel || FAILED(Toupcam_get_Size(g_hcam, &base_width, &base_height)) ||
         FAILED(Toupcam_get_FinalSize(g_hcam, &final_width, &final_height)) ||
         base_width <= 0 || base_height <= 0 || final_width <= 0 || final_height <= 0) return -1;
-    const int64_t capacity = env->GetArrayLength(buffer);
+    const int64_t capacity = roiScratch ? env->GetDirectBufferCapacity(roiScratch) : env->GetArrayLength(buffer);
     // Keep the full selected-resolution allocation, even for ROI/digital bin. An old
     // queued frame must not overrun a buffer allocated just for a smaller new crop.
     const int64_t base_pixels = static_cast<int64_t>(base_width) * base_height;
     const int64_t final_pixels = static_cast<int64_t>(final_width) * final_height;
     if (base_pixels > capacity / bytes_per_pixel || final_pixels > base_pixels) return -1;
-    jbyte* data = env->GetByteArrayElements(buffer, nullptr);
+    jbyte* data = roiScratch ? static_cast<jbyte*>(env->GetDirectBufferAddress(roiScratch)) :
+        env->GetByteArrayElements(buffer, nullptr);
     if (!data) return -1;
     ToupcamFrameInfoV3 info = {};
     // -1 fixes the dense byte convention, including processed RGB's default DIB padding.
     const HRESULT hr = Toupcam_PullImageV3(g_hcam, data, 0, bits, -1, &info);
-    env->ReleaseByteArrayElements(buffer, data, SUCCEEDED(hr) ? 0 : JNI_ABORT);
+    if (buffer) env->ReleaseByteArrayElements(buffer, data, SUCCEEDED(hr) ? 0 : JNI_ABORT);
     if (FAILED(hr)) return static_cast<jint>(hr);
     if (info.width != static_cast<unsigned>(final_width) || info.height != static_cast<unsigned>(final_height) ||
         static_cast<int64_t>(info.width) * info.height * bytes_per_pixel > capacity) return -1;

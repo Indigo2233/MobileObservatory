@@ -19,6 +19,7 @@ class LivePlanetaryEngine(
     private var width = 0; private var height = 0; private var channels = 0
     private var sums = DoubleArray(0)
     private var weights: CoverageBuffer? = null
+    private var native: NativePlanetaryAccumulator? = null
     private var sourcePlane = FloatArray(0)
     private var reference: PlanetaryRegistration? = null
     private var bootstrapBest: LinearImage? = null
@@ -73,7 +74,7 @@ class LivePlanetaryEngine(
             if (image.width < 12 || image.height < 12 || ((reference != null || bootstrapBest != null) &&
                 (image.width != width || image.height != height || image.channels != channels))) return reject("GEOMETRY")
             if (image.pixelCount.toLong() > PlanetaryStacker.MAX_PIXELS) return reject("PIXEL_BUDGET")
-            val bytes = estimateWorkingBytes(image.width, image.height, image.channels, previewMaxSide)
+            val bytes = LiveStackMemory.planetEngineManagedBytes(image.width, image.height, image.channels, previewMaxSide)
             if (bytes > memoryBudgetBytes) return reject("MEMORY_BUDGET")
             if (accepted >= PlanetaryStacker.MAX_SELECTED_FRAMES) return reject("FRAME_LIMIT")
             for (y in 0 until image.height) {
@@ -102,11 +103,9 @@ class LivePlanetaryEngine(
                 if (quality.score > bootstrapBestQuality) {
                     // Decode outputs can be borrowed workspace. Retain one private candidate
                     // and overwrite its pixels rather than holding camera/decoder ownership.
-                    val previous = bootstrapBest
-                    bootstrapBest = if (previous == null) image.deepCopy() else {
-                        image.pixels.copyInto(previous.pixels)
-                        previous
-                    }
+                    val candidate = bootstrapBest ?: LinearImage(image.width, image.height, 1, FloatArray(image.pixelCount))
+                    PlanetarySampling.fillPlane(image, candidate.pixels, ::checkCancelled)
+                    bootstrapBest = candidate
                     bootstrapBestQuality = quality.score
                     bootstrapBestFrame = received
                 }
@@ -115,9 +114,12 @@ class LivePlanetaryEngine(
                 if (bootstrapValidFrames < referenceWarmupFrames) return reject("REFERENCE_WARMUP")
                 checkCancelled()
                 val selected = checkNotNull(bootstrapBest)
-                registration = PlanetaryRegistration(selected, roi, options, ::checkCancelled)
-                sums = DoubleArray(image.pixels.size)
-                weights = CoverageBuffer(ShortArray(image.pixelCount))
+                registration = PlanetaryRegistration.fromLuminance(selected, channels, roi, options, ::checkCancelled)
+                native = NativePlanetaryAccumulator.create(width, height, channels)
+                if (native == null) {
+                    sums = DoubleArray(image.pixels.size)
+                    weights = CoverageBuffer(ShortArray(image.pixelCount))
+                }
                 sourcePlane = FloatArray(image.pixelCount)
                 reference = registration
                 referenceFrame = bootstrapBestFrame
@@ -150,7 +152,9 @@ class LivePlanetaryEngine(
                 return reject(PlanetaryRejection.EDGE_MISMATCH.name)
             }
             improvedEdgeFailures = 0
-            accumulator.accumulate(image, sums, checkNotNull(weights), warp, ::checkCancelled)
+            val backend = native
+            if (backend != null) backend.accumulate(image, warp, StackCancelCheck(cancelled))
+            else accumulator.accumulate(image, sums, checkNotNull(weights), warp, ::checkCancelled)
             // Only a full multipoint result is fed forward; a global or fallback frame means
             // the distortion field itself moved and the previous per-point guesses are stale.
             if (alignment.mode == PlanetaryRegistrationMode.MULTIPOINT)
@@ -171,7 +175,11 @@ class LivePlanetaryEngine(
     }
 
     /** Cancellation may interrupt accumulation. Discard it rather than publishing partial counts. */
+    override fun close() = discard()
+
     private fun discard() {
+        native?.close()
+        native = null
         reference = null
         bootstrapBest = null; bootstrapBestQuality = -1.0; bootstrapBestFrame = 0
         bootstrapValidFrames = 0; improvedEdgeFailures = 0; referenceRestartRequired = false
@@ -186,44 +194,47 @@ class LivePlanetaryEngine(
         modeCounts.clear(); rejections.clear()
     }
 
-    override fun snapshot(state: LiveStackState): LiveStackSnapshot? {
-        if (accepted == 0L) return null
-        val output = FloatArray(sums.size)
-        val counts = checkNotNull(weights)
-        for (p in 0 until counts.values.size) {
-            val count = counts[p]
-            if (count <= 0) continue
-            for (channel in 0 until channels) output[p * channels + channel] = (sums[p * channels + channel] / count).toFloat()
+    private fun readGrid(first: Int, rows: Int, step: Int, output: FloatArray, coverage: ShortArray) {
+        val backend = native
+        if (backend != null) {
+            backend.readGrid(first, rows, step, output, coverage)
+            return
         }
-        return LiveStackSnapshot(LinearImage(width, height, channels, output), counts.freezeSnapshot(), state, snapshotDetails())
+        val counts = checkNotNull(weights)
+        var dst = 0
+        for (y in 0 until rows) for (x in 0 until width step step) {
+            val p = (first + y * step) * width + x
+            val n = counts[p]
+            coverage[dst] = n.toShort()
+            for (c in 0 until channels) output[dst * channels + c] =
+                if (n == 0) 0f else (sums[p * channels + c] / n).toFloat()
+            dst++
+        }
     }
+
+    override fun snapshot(state: LiveStackState): LiveStackSnapshot? =
+        if (accepted == 0L) null else previewSnapshot(state, maxOf(width, height))
 
     override fun previewSnapshot(state: LiveStackState, maxSide: Int): LiveStackSnapshot? {
         if (accepted == 0L) return null
         val grid = StackPreviewGrid(width, height, maxSide)
-        val counts = checkNotNull(weights)
-        val coverage = IntArray(grid.width * grid.height) { counts[grid.sourcePixel(it)] }
-        val output = FloatArray(coverage.size * channels) { i ->
-            val p = i / channels
-            if (coverage[p] > 0) (sums[grid.sourcePixel(p) * channels + i % channels] / coverage[p]).toFloat() else 0f
-        }
-        return LiveStackSnapshot(LinearImage(grid.width, grid.height, channels, output),
-            PixelCoverage.fromInts(coverage), state, snapshotDetails())
+        val counts = ShortArray(grid.width * grid.height)
+        val pixels = FloatArray(counts.size * channels)
+        readGrid(0, grid.height, grid.step, pixels, counts)
+        return LiveStackSnapshot(LinearImage(grid.width, grid.height, channels, pixels),
+            PixelCoverage.pack(counts), state, snapshotDetails())
     }
 
-    override fun exportSnapshot(state: LiveStackState): LiveStackSnapshot? {
+    override fun exportSource(state: LiveStackState): LiveExportSource? {
         if (accepted == 0L) return null
-        val counts = checkNotNull(weights)
-        val output = FloatArray(sums.size) { i ->
-            val count = counts[i / channels]
-            if (count > 0) (sums[i] / count).toFloat() else 0f
-        }
-        return LiveStackSnapshot(LinearImage(width, height, channels, output), counts.freezeSnapshot(), state, snapshotDetails())
+        val rows = PlanetaryExportRows(width, height, channels, ::readGrid)
+        return LiveExportSource(rows, rows.weights, state, snapshotDetails())
     }
 
     override fun snapshotDetails(): Map<String, Any> = mapOf(
             "algorithm" to "planetary_online_rolling_quality_ncc_double_accumulation",
             "target" to "planetary",
+            "accumulatorBackend" to if (native != null) "rust_f64_u16" else "jvm_f64_u16",
             "qualitySelection" to "recent_window_threshold_including_current_frame_with_ties",
             "qualityKeepPercent" to qualityKeepPercent,
             "qualityWindowFrames" to qualityWindowFrames,

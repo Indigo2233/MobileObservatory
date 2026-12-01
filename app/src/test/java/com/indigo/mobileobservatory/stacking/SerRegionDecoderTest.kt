@@ -225,7 +225,8 @@ class SerRegionDecoderTest {
         assertTrue(reusable < PlanetaryStacker.estimatedPeakBytes(3856, 2180, 3, boundedDecode = true) * 3 / 5)
         val full = OfflineRegionPlan(3856, 2180, PixelFormat.BAYER_RG16, PixelRoi(0, 0, 3856, 2180), DemosaicAlgorithm.DDFAPD, StackTarget.PLANETARY)
         assertNull(full.issue(StackMemoryBudget.forHeap(1024L shl 20)))
-        assertEquals(full.workingBytes, reusable + full.overheadBytes)
+        assertEquals(full.workingSet(planetNative = false).heapBytes,
+            PlanetaryStacker.stackMemory(3856, 2180, 3, true, true, false).heapBytes + full.overheadBytes)
         assertNotNull(full.issue(128L shl 20))
         assertNull(full.copy(softwareBin = 4).issue(76L shl 20))
         val crop = full.copy(region = PixelRoi(500, 500, 600, 600))

@@ -7,7 +7,6 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.withPlanetTrackingMount
 import com.indigo.mobileobservatory.planet.PlanetFraming
 import com.indigo.mobileobservatory.planet.PlanetTracker
-import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.polar.*
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -78,7 +77,7 @@ class VirtualObservatoryTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun mainPlanetFramesCalibrateAndReachTheOppositeSideWithTimedVirtualPulses() = runTest {
+    @Test fun mainPlanetFramesCalibrateAndRecenterWithShortVirtualPulses() = runTest {
         val model = VirtualObservatory { time + testScheduler.currentTime }
         val w = VirtualObservatory.WIDTH
         val h = VirtualObservatory.HEIGHT
@@ -103,16 +102,13 @@ class VirtualObservatoryTest {
                     GuideVector(disk.x.toFloat(), disk.y.toFloat())
                 })
                 var disk = observe()
-                val cutout = PlanetFraming.crop(w, h, w / 2, h / 2, disk)
-                val target = checkNotNull(PlanetFraming.correction(PlanetTrackingMode.EDGE, w, h, disk, cutout))
-                assertTrue(disk.y > h / 2 && target.y < h / 2)
+                val center = checkNotNull(PlanetFraming.correction(w, h, disk))
                 var steps = 0
-                while (kotlin.math.hypot(disk.x - target.x, disk.y - target.y) > 6 && steps++ < 16) {
-                    assertTrue(session.correct(cal, (disk.x - target.x).toFloat(), (disk.y - target.y).toFloat(), true))
+                while (PlanetFraming.correction(w, h, disk) != null && steps++ < 160) {
+                    assertTrue(session.correct(cal, (disk.x - center.x).toFloat(), (disk.y - center.y).toFloat()))
                     disk = observe()
                 }
-                assertTrue("steps=$steps position=$disk aim=$target",
-                    kotlin.math.hypot(disk.x - target.x, disk.y - target.y) <= 6)
+                assertNull("steps=$steps position=$disk", PlanetFraming.correction(w, h, disk))
             }
             assertFalse(camera.recordsLiveViewAsScience)
             assertTrue(guideCamera.render(model.snapshot()).all { it == 20.toByte() })

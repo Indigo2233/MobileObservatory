@@ -111,6 +111,13 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     private val histogramBins1024 = IntArray(1024)
     val histogram: StateFlow<HistogramData?> = _histogram.asStateFlow()
 
+    private val bayerGpu = VulkanBayerPreview()
+    var vulkanBayerPreview: Boolean
+        get() = bayerGpu.enabled
+        set(value) = bayerGpu.configure(value)
+    val vulkanBayerStatus get() = bayerGpu.status
+    internal fun setPreviewStreamActive(active: Boolean) = bayerGpu.setStreamActive(active)
+
     private val _focusScore = MutableStateFlow<Float?>(null)
     val focusScore: StateFlow<Float?> = _focusScore.asStateFlow()
 
@@ -250,6 +257,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     }
 
     fun frameToBitmap(frame: FrameData, traits: PixelTraits? = null): Bitmap {
+        if (bayerGpu.enabled && (rawMonochrome || !frame.pixelFormat.isBayer)) bayerGpu.idle()
         val sourceBytes = frame.width.toLong() * frame.height * frame.pixelFormat.bytesPerPixel
         val preview = if (rawMonochrome && frame.pixelFormat.isBayer && frame.width > 0 && frame.height > 0 &&
             sourceBytes <= frame.data.size) {
@@ -668,11 +676,10 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
             // clipping, otherwise a clipped channel cannot be recovered by AWB.
             raw8[i] = (((raw * gain - bp) * 255f) / range).toInt().coerceIn(0, 255)
         }
-        BayerDemosaic.demosaic8(
-            raw8, w, h, pattern,
-            if (focusAssistEnabled) BayerDemosaic.Mode.DIRECTIONAL else BayerDemosaic.Mode.BILINEAR,
-            pixels
-        )
+        val mode = if (focusAssistEnabled) BayerDemosaic.Mode.DIRECTIONAL else BayerDemosaic.Mode.BILINEAR
+        if (!downsample || !bayerGpu.enabled || !bayerGpu.render(raw8, w, h, pattern, mode, pixels)) {
+            BayerDemosaic.demosaic8(raw8, w, h, pattern, mode, pixels)
+        }
     }
 
     private fun displayBounds(histogram: HistogramData, maximum: Int, histogramShift: Int = 0): Pair<Int, Int> {

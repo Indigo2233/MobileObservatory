@@ -125,6 +125,23 @@ class PlanetaryStacker {
                 // runs after this worker returns; its lower live set fits the same reserve.
                 width.toLong() * height * (channels * 24L + 11L) + 8L * 1024 * 1024
             } else Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), channels * 32L + 23L) + 2L * 1024 * 1024
+
+        internal fun stackMemory(width: Int, height: Int, channels: Int, bounded: Boolean,
+                                reusable: Boolean, native: Boolean): StackWorkingSet {
+            val pixels = width.toLong() * height
+            val legacy = estimatedPeakBytes(width, height, channels, bounded, reusable)
+            val accumulator = pixels * (8L * channels + 2L)
+            val mesh = LivePlanetaryEngine.meshBytes(width, height)
+            // A bounded decoder transfers its one input image at finish. RGB, two gray
+            // planes, and the dense count copy + optional packed counts may coexist.
+            val heap = if (reusable) pixels * (4L * channels + 8L) + mesh + LiveStackMemory.HEADROOM +
+                if (native) pixels * 4L else accumulator + pixels * 2L
+                else legacy - if (native) accumulator else 0
+            // JNI may copy, rather than pin, all of GetArrayElements' operands.
+            val nativeBytes = if (native) accumulator + (width.toLong() + height) * 24L +
+                pixels * channels * 4L + maxOf(pixels * 2L, mesh) else 0L
+            return StackWorkingSet(heap, heap + nativeBytes)
+        }
     }
 
     fun analyze(source: PlanetaryFrameSource, options: PlanetaryOptions = PlanetaryOptions(), cacheDirectory: File,
@@ -168,7 +185,8 @@ class PlanetaryStacker {
             require(valid > 0) { "No usable target frames; adjust ROI, exposure or focus (${reasons.entries.joinToString { "${it.key}: ${it.value}" }})" }
             return PlanetaryAnalysis(index, source.frameCount, valid, bestFrame, distribution, reasons, options,
                 source.width, source.height, source.channels,
-                estimatedPeakBytes(source.width, source.height, source.channels, source.boundedDecode, buffered != null),
+                stackMemory(source.width, source.height, source.channels, source.boundedDecode, buffered != null,
+                    NativePlanetaryAccumulator.available).heapBytes,
                 (System.nanoTime() - start) / 1_000_000, ranks)
         } catch (error: Throwable) { index.delete(); throw error }
     }
@@ -298,8 +316,8 @@ class PlanetaryStacker {
     private fun validate(source: PlanetaryFrameSource, options: PlanetaryOptions) {
         require(source.width >= 12 && source.height >= 12 && source.channels in listOf(1, 3) && source.frameCount > 0) { "Unsupported or empty recording" }
         require(source.width.toLong() * source.height <= MAX_PIXELS) { "processing_size" }
-        val bytes = estimatedPeakBytes(source.width, source.height, source.channels, source.boundedDecode,
-            source is BufferedPlanetaryFrameSource)
+        val bytes = stackMemory(source.width, source.height, source.channels, source.boundedDecode,
+            source is BufferedPlanetaryFrameSource, NativePlanetaryAccumulator.available).heapBytes
         require(bytes <= options.memoryBudgetBytes) { "Stack needs about ${bytes / 1048576} MiB; choose a smaller recording ROI or free memory" }
         options.roi?.checked(source.width, source.height)
         require(options.maxAlignmentPoints in 3..256 && options.maxGlobalShift in 2..128 && options.maxLocalShift in 2..16)

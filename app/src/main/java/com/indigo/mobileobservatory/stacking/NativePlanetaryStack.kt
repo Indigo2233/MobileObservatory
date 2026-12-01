@@ -34,6 +34,12 @@ internal class NativePlanetaryAccumulator private constructor(
         return PixelCoverage.pack(counts)
     }
 
+    fun readGrid(firstRow: Int, rows: Int, step: Int, samples: FloatArray, counts: ShortArray) {
+        check(handle != 0L && NativePlanetaryAccumulatorBridge.readGrid(
+            handle, firstRow, rows, step, samples, counts
+        ) == 0) { "native_planetary_read" }
+    }
+
     override fun close() {
         if (handle != 0L) {
             NativePlanetaryAccumulatorBridge.release(handle)
@@ -42,12 +48,13 @@ internal class NativePlanetaryAccumulator private constructor(
     }
 
     companion object {
+        val available get() = NativePlanetaryLibraries.loaded
+
         fun create(width: Int, height: Int, channels: Int): NativePlanetaryAccumulator? {
             if (!NativePlanetaryLibraries.loaded) return null
             val handle = NativePlanetaryAccumulatorBridge.create(width, height, channels)
-            return handle.takeIf { it != 0L }?.let {
-                NativePlanetaryAccumulator(it, width, height, channels)
-            }
+            check(handle != 0L) { "memory_budget" }
+            return NativePlanetaryAccumulator(handle, width, height, channels)
         }
     }
 }
@@ -114,6 +121,7 @@ private object NativePlanetaryAccumulatorBridge {
         coverage: ShortArray,
         cancelled: StackCancelCheck
     ): Long
+    external fun readGrid(handle: Long, firstRow: Int, rows: Int, step: Int, samples: FloatArray, counts: ShortArray): Int
     external fun release(handle: Long)
 }
 

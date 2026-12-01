@@ -7,7 +7,9 @@ data class LiveInputDiagnostic(
     val budgetBytes: Long,
     val workingBytes: Long,
     val calibrationBytes: Long,
-    val retainedSession: Boolean
+    val retainedSession: Boolean,
+    val totalBytes: Long = workingBytes,
+    val systemBudgetBytes: Long = Long.MAX_VALUE
 ) {
     val startable get() = issue.isEmpty()
 }
@@ -19,5 +21,6 @@ internal fun liveStackDiagnosticText(diagnostic: LiveInputDiagnostic?): String {
         "input=${diagnostic.input.width}x${diagnostic.input.height}/${diagnostic.input.format} " +
         "bin=${diagnostic.input.hardwareBin}+${diagnostic.input.softwareBin} " +
         "neededMiB=${mib(diagnostic.workingBytes)} budgetMiB=${mib(diagnostic.budgetBytes)} " +
+        "totalMiB=${mib(diagnostic.totalBytes)} systemMiB=${mib(diagnostic.systemBudgetBytes)} " +
         "calibrationMiB=${mib(diagnostic.calibrationBytes)} retained=${diagnostic.retainedSession}"
 }

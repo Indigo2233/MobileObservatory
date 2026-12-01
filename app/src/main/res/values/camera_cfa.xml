@@ -14,4 +14,8 @@
     <string name="camera_cfa_reset_stack">Changing CFA needs a fresh live stack. Applying will discard the current stack.</string>
     <string name="camera_cfa_device_changed">Camera changed. Open CFA settings again.</string>
     <string name="camera_cfa_layout_changed">Output layout changed; CFA restored to Auto. Select it again if needed.</string>
+    <string name="camera_cfa_vulkan">Vulkan color preview (experimental)</string>
+    <string name="camera_cfa_vulkan_active">This preview is using the GPU.</string>
+    <string name="camera_cfa_vulkan_cpu">This preview is using the CPU.</string>
+    <string name="camera_cfa_vulkan_wait">Waiting for a suitable Bayer preview.</string>
 </resources>

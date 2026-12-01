@@ -20,11 +20,10 @@ class PlanetRecordingWindowTest {
         assertFalse(PlanetRecordingWindow(64, 48, roi.copy(width = 32), 1).preservesReadout)
     }
 
-    @Test fun croppedSerKeepsItsHeaderAndRealTimeGapAcrossAPause() {
+    @Test fun croppedSerKeepsItsHeaderAndCaptureTimestampsWhenTheCropMoves() {
         val file = temp.newFile("planet.ser")
         val target = Roi(0, 0, 4, 4)
         val window = PlanetRecordingWindow(12, 8, target, 1)
-        val clock = PlanetRecordingClock(100L)
         val source = FrameData(ByteArray(96) { it.toByte() }, 12, 8, PixelFormat.BAYER_GR8, 8, 0)
         val writer = SERWriter(file)
         writer.open(window.width, window.height, source.pixelFormat)
@@ -32,21 +31,15 @@ class PlanetRecordingWindowTest {
         val sourceBefore = source.data.clone()
         val expected = mutableListOf<ByteArray>()
         try {
-            fun admit(roi: Roi?, paused: Boolean, nowMs: Long): Long {
-                val pos = window.position(roi, source.width, source.height)
-                val active = clock.elapsed(nowMs, paused || pos == null)
-                if (!paused && pos != null) {
-                    val bytes = ByteArray(window.width * window.height)
-                    PlanetRecordingWindow.copyRows(source, pos, bytes)
-                    expected += ByteArray(bytes.size) { i -> source.data[(pos.y + i / 4) * 12 + pos.x + i % 4] }
-                    writer.writeFrame(source.copy(data = bytes, width = 4, height = 4), firstUtc.plusMillis(nowMs - 100))
-                }
-                return active
+            fun writeCrop(roi: Roi, nowMs: Long) {
+                val pos = requireNotNull(window.position(roi, source.width, source.height))
+                val bytes = ByteArray(window.width * window.height)
+                PlanetRecordingWindow.copyRows(source, pos, bytes)
+                expected += ByteArray(bytes.size) { i -> source.data[(pos.y + i / 4) * 12 + pos.x + i % 4] }
+                writer.writeFrame(source.copy(data = bytes, width = 4, height = 4), firstUtc.plusMillis(nowMs))
             }
-            assertEquals(0, admit(target, false, 100))
-            assertEquals(10, admit(target.copy(x = 8), true, 110))
-            assertEquals(10, admit(null, false, 500))
-            assertEquals(10, admit(target.copy(x = 7, y = 3), false, 700))
+            writeCrop(target, 100)
+            writeCrop(target.copy(x = 7, y = 3), 700)
         } finally { writer.close() }
         assertArrayEquals(sourceBefore, source.data)
         SERReader(file).use { reader ->
@@ -90,6 +83,7 @@ class PlanetRecordingWindowTest {
         val initial = Roi(7, 3, 30, 26)
         val window = PlanetRecordingWindow(64, 48, initial, 2)
         assertEquals(Roi(2, 0, 14, 12), window.position(initial, 32, 24))
+        assertSame(window.position(initial, 32, 24), window.position(initial.copy(), 32, 24))
         assertNull(window.position(initial.copy(width = 28), 32, 24))
         assertNull(window.position(initial.copy(x = 35), 32, 24))
         assertNull(window.position(initial, 64, 48))
@@ -106,6 +100,9 @@ class PlanetRecordingWindowTest {
             for (y in 0 until 4) for (x in 0 until 4 * bpp) {
                 assertEquals(frame.data[((y + 2) * 9 + 2) * bpp + x], dst[y * 4 * bpp + x])
             }
+            val rows = ByteArray(9 * 3 * bpp)
+            PlanetRecordingWindow.copyRows(frame, Roi(0, 2, 9, 3), rows)
+            assertArrayEquals(frame.data.copyOfRange(2 * 9 * bpp, 5 * 9 * bpp), rows)
         }
     }
 }

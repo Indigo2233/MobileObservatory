@@ -390,6 +390,60 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativePlanetar
     samples as jlong
 }
 
+// Read a normalized output grid without materializing the full-resolution result.
+#[no_mangle]
+pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativePlanetaryAccumulatorBridge_readGrid(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    first_row: jint,
+    rows: jint,
+    step: jint,
+    output_array: JFloatArray,
+    coverage_array: JShortArray,
+) -> jint {
+    let Some(acc) = accumulator_from_handle(handle) else {
+        return INVALID;
+    };
+    if first_row < 0 || rows <= 0 || step <= 0 {
+        return INVALID;
+    }
+    let (start, rows, step) = (first_row as usize, rows as usize, step as usize);
+    if start >= acc.height || rows > (acc.height - start).div_ceil(step) {
+        return INVALID;
+    }
+    let cols = acc.width.div_ceil(step);
+    let n = rows * cols;
+    let mut out = match unsafe { env.get_array_elements(&output_array, ReleaseMode::CopyBack) } {
+        Ok(v) => v,
+        Err(_) => return INVALID,
+    };
+    let mut counts = match unsafe { env.get_array_elements(&coverage_array, ReleaseMode::CopyBack) }
+    {
+        Ok(v) => v,
+        Err(_) => return INVALID,
+    };
+    if counts.len() < n || out.len() < n * acc.channels {
+        return INVALID;
+    }
+    for y in 0..rows {
+        for x in 0..cols {
+            let src = (start + y * step) * acc.width + x * step;
+            let dst = y * cols + x;
+            let weight = acc.coverage[src];
+            counts[dst] = weight as jshort;
+            for c in 0..acc.channels {
+                out[dst * acc.channels + c] = if weight == 0 {
+                    0.0
+                } else {
+                    (acc.sums[src * acc.channels + c] / weight as f64) as f32
+                };
+            }
+        }
+    }
+    0
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativePlanetaryWarpBuilderBridge_build(
     mut env: JNIEnv,

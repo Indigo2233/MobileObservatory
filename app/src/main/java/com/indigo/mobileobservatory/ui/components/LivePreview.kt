@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.camera.NativePreviewTile
 import java.util.IdentityHashMap
@@ -122,6 +123,7 @@ fun LivePreview(
         else stringResource(R.string.wf_preview_zoom, (scale * 100).roundToInt())
     val imageDescription = stringResource(R.string.image_desc)
     val resetDescription = stringResource(R.string.fit_to_view)
+    val trackingColor = ObservatoryTheme.colors.status.active
     val roiStrokeWidthPx = with(LocalDensity.current) { 1.25.dp.toPx() }
 
     val imageBitmapCache = remember { IdentityHashMap<Bitmap, androidx.compose.ui.graphics.ImageBitmap>() }
@@ -264,12 +266,11 @@ fun LivePreview(
                     val sx = imgW / sourceSize.width
                     val sy = imgH / sourceSize.height
                     val stroke = (roiStrokeWidthPx / displayScale).coerceAtLeast(0.25f)
-                    val color = Color(0xFFFFCA64)
-                    drawRect(color, Offset(trackingWindow.x * sx, trackingWindow.y * sy),
+                    drawRect(trackingColor, Offset(trackingWindow.x * sx, trackingWindow.y * sy),
                         androidx.compose.ui.geometry.Size(trackingWindow.width * sx, trackingWindow.height * sy),
                         style = Stroke(stroke))
                     trackingCenter?.let { point ->
-                        drawCircle(color, stroke * 3, Offset(point.x * sx, point.y * sy), style = Stroke(stroke))
+                        drawCircle(trackingColor, stroke * 3, Offset(point.x * sx, point.y * sy), style = Stroke(stroke))
                     }
                 }
                 if (showCenterMarker) {

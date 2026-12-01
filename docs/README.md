@@ -44,7 +44,7 @@ WF 本轮实现细节与证据边界：
 | [`CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md`](CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md) | M1–M4 | 天文相机增益真机。单反 ISO 改走 DSLR 方案 |
 | [`EXPOSURE_CONTROL_FIX_PLAN.md`](EXPOSURE_CONTROL_FIX_PLAN.md) | M1–M4 | LX 量程与输入框真机 |
 | [QHY 连续采集](QHY_CONTINUOUS_CAPTURE.md) | 按 SDK 能力启用 16 位连续预览，失败后自动回退单帧 | 新型 QHY 单色与 Bayer 相机真机帧率、停止和重连 |
-| [行星拍摄追踪](PLANET_CAPTURE_TRACKING.md) | 软件 ROI、持续居中、触边暂停回移 | 真实帧率、回差、卷帘快门与运动前后的录像帧 |
+| [行星拍摄追踪](PLANET_CAPTURE_TRACKING.md) | 相机采集框、跟随录像框、可选赤道仪居中 | 长录温升、真实写入帧率、回差与卷帘形变 |
 
 ## 过程记录（archive）
 

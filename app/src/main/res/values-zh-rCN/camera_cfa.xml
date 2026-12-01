@@ -14,4 +14,8 @@
     <string name="camera_cfa_reset_stack">更改 CFA 需要重新叠加。套用会丢弃当前实时叠加。</string>
     <string name="camera_cfa_device_changed">相机已改变，请重新打开 CFA 设置。</string>
     <string name="camera_cfa_layout_changed">输出布局已改变，CFA 已恢复自动；需要时请重新选择。</string>
+    <string name="camera_cfa_vulkan">Vulkan 彩色预览（实验）</string>
+    <string name="camera_cfa_vulkan_active">当前预览使用 GPU</string>
+    <string name="camera_cfa_vulkan_cpu">当前预览使用 CPU</string>
+    <string name="camera_cfa_vulkan_wait">等待适合加速的 Bayer 画面</string>
 </resources>

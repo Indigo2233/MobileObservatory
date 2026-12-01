@@ -1,7 +1,7 @@
 <resources>
     <string name="stack_offline_region">Stacking region</string>
     <string name="stack_offline_bin">Processing Bin</string>
-    <string name="stack_offline_estimate">Output %1$d×%2$d · estimated %3$.1f MiB / budget %4$.1f MiB</string>
+    <string name="stack_offline_estimate">Output %1$d×%2$d · app heap %3$.1f / %4$.1f MiB · total %5$.1f / %6$.1f MiB</string>
     <string name="stack_offline_use_bin">Use Bin %1$d×, keep the field</string>
     <string name="stack_offline_use_roi">Or crop to %1$d×%2$d</string>
     <string name="stack_offline_memory">This region exceeds the processing budget. Increase processing Bin or select a smaller region.</string>

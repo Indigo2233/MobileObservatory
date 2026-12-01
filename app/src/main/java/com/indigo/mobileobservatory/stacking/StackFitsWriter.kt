@@ -14,7 +14,7 @@ import java.util.UUID
  * The extension avoids silently truncating source identifiers or processing parameters in cards.
  */
 object StackFitsWriter {
-    fun write(file: File, image: LinearImage, metadata: Map<String, String> = emptyMap(),
+    fun write(file: File, image: LinearSamples, metadata: Map<String, String> = emptyMap(),
               cancelCheck: () -> Unit = {}) {
         require(!file.exists()) { "Result already exists; choose an independent output name" }
         val parent = checkNotNull(file.absoluteFile.parentFile) { "Output has no parent directory" }
@@ -23,7 +23,7 @@ object StackFitsWriter {
             "${jsonString(it.key)}:${jsonString(it.value)}"
         }.toByteArray(Charsets.UTF_8)
         require(json.size <= 16 * 1024 * 1024) { "Result metadata is too large" }
-        val required = image.pixels.size.toLong() * 4 + json.size + 4 * BLOCK
+        val required = image.pixelCount.toLong() * image.channels * 4 + json.size + 4 * BLOCK
         if (parent.usableSpace in 1 until required) throw IOException("Not enough storage for FITS; free at least $required bytes")
         val temporary = File(parent, ".${file.name}.${UUID.randomUUID()}.partial")
         try {
@@ -47,15 +47,18 @@ object StackFitsWriter {
                 metadata["calibrated"]?.let { cards += card("CALIBRAT", if (it == "true") "T" else "F") }
                 metadata["source"]?.let { cards += card("OBJECT", quoted(it.take(60))) }
                 writeHeader(out, cards)
+                val row = java.nio.ByteBuffer.allocate(image.width * Float.SIZE_BYTES)
                 for (c in 0 until image.channels) for (y in 0 until image.height) {
+                    row.clear()
                     cancelCheck()
                     for (x in 0 until image.width) {
-                        val value = image.pixels[(y * image.width + x) * image.channels + c]
+                        val value = image.sample((y * image.width + x) * image.channels + c)
                         require(value.isFinite()) { "Non-finite pixel in stack export" }
-                        out.writeFloat(value)
+                        row.putFloat(value)
                     }
+                    out.write(row.array())
                 }
-                pad(out, image.pixels.size.toLong() * 4)
+                pad(out, image.pixelCount.toLong() * image.channels * 4)
                 writeHeader(out, listOf(card("XTENSION", quoted("IMAGE   ")), card("BITPIX", "8"),
                     card("NAXIS", "1"), card("NAXIS1", json.size.toString()), card("PCOUNT", "0"),
                     card("GCOUNT", "1"), card("EXTNAME", quoted("STACKMETA")), card("ENCODING", quoted("UTF-8 JSON"))))

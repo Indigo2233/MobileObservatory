@@ -44,13 +44,13 @@ class PlanetTrackingMountTest {
             assertEquals(.010f, response.eastXPerMs, .0001f)
             assertEquals(.016f, response.northXPerMs, .0001f)
             val before = scope.pulses.size
-            assertTrue(mount.correct(response, 100f, 160f, edge = true))
+            assertTrue(mount.correct(response, 100f, 160f))
             assertEquals(before + 1, scope.pulses.size)
-            assertEquals(MountDirection.WEST to 5000, scope.pulses.last())
-            assertTrue(mount.correct(response, -160f, 100f, edge = false))
+            assertEquals(MountDirection.WEST to 350, scope.pulses.last())
+            assertTrue(mount.correct(response, -160f, 100f))
             assertEquals(MountDirection.NORTH to 350, scope.pulses.last())
-            assertFalse(mount.correct(response, 0f, 0f, edge = true))
-            assertTrue(runCatching { mount.correct(response.copy(), 9f, 9f, true) }.isFailure)
+            assertFalse(mount.correct(response, 0f, 0f))
+            assertTrue(runCatching { mount.correct(response.copy(), 9f, 9f) }.isFailure)
             assertEquals(scope.pulses.map { it.first }, scope.stops)
         }
         assertEquals(listOf(1,5), scope.rates)
@@ -60,7 +60,7 @@ class PlanetTrackingMountTest {
     @Test fun badMeasurementsAndDirectGuideCameraCalibrationsCannotMove() = runTest {
         val scope = Telescope()
         scope.session { mount ->
-            assertTrue(runCatching { mount.correct(GuideCalibration(1f,0f,0f,1f,125), 25f, 1f, true) }.isFailure)
+            assertTrue(runCatching { mount.correct(GuideCalibration(1f,0f,0f,1f,125), 25f, 1f) }.isFailure)
             assertTrue(runCatching { mount.calibrate({ GuideVector(Float.NaN, 1f) }) }.isFailure)
             assertTrue(scope.pulses.isEmpty())
         }

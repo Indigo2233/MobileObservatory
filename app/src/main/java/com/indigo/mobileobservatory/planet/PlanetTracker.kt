@@ -19,6 +19,7 @@ class PlanetTracker {
     private var queue = IntArray(0)
     private val skySample = IntArray(1024)
     private val differences = IntArray(skySample.size)
+    private val brightSample = IntArray(skySample.size)
     private var previous: PlanetObservation? = null
     private var acquired: PlanetObservation? = null
     private var confirmations = 0
@@ -38,7 +39,7 @@ class PlanetTracker {
         lastTimestamp = null
     }
 
-    fun measure(frame: FrameData, traits: PixelTraits? = null): PlanetObservation? {
+    fun measure(frame: FrameData, traits: PixelTraits? = null, sinceMeasurementMs: Long = 0): PlanetObservation? {
         if (frameWidth != frame.width || frameHeight != frame.height || format != frame.pixelFormat ||
             generation != frame.captureGeneration || layout != traits) {
             reset()
@@ -77,8 +78,11 @@ class PlanetTracker {
             return null
         }
         // One stationary disk must persist. A jump, abrupt size change or loss starts a new lock.
+        // With sparse measurements a slowly drifting disk travels several extra pixels.
+        // Limit that allowance to one radius: a distant lookalike still needs a fresh lock.
+        val driftAllowance = if (prior == null) 0.0 else minOf(prior.radius, sinceMeasurementMs.coerceIn(0, 500) * .02)
         val consistent = prior != null && detected.radius in prior.radius * .65..prior.radius * 1.55 &&
-            hypot(detected.x - prior.x, detected.y - prior.y) <= maxOf(4.0, prior.radius * .8)
+            hypot(detected.x - prior.x, detected.y - prior.y) <= maxOf(4.0, prior.radius * .8) + driftAllowance
         confirmations = if (consistent) minOf(confirmations + 1, 3) else 1
         if (confirmations < 3) return null
         if (acquired == null) acquired = detected
@@ -127,7 +131,7 @@ class PlanetTracker {
                 pixels[index++] = image.value(x, y)
             }
         }
-        val threshold = initialThreshold ?: skyThreshold(count)
+        val threshold = initialThreshold ?: skyThreshold(count, columns)
         var largest = 0
         var runnerUp = 0
         var best: PlanetObservation? = null
@@ -189,18 +193,28 @@ class PlanetTracker {
         return tail + 1
     }
 
-    private fun skyThreshold(count: Int): Int {
+    private fun skyThreshold(count: Int, columns: Int): Int {
         val n = minOf(count, skySample.size)
         for (i in 0 until n) {
             val k = (i.toLong() * count / n).toInt()
             skySample[i] = pixels[k]
             differences[i] = abs(pixels[k] - pixels[minOf(count - 1, k + 1)])
+            // A hot CFA pixel can light a 2x2 block in the guide image. Require a
+            // signal in both directions before it can set the bright reference.
+            val column = k % columns
+            brightSample[i] = if (k >= columns && k < count - columns && column in 1 until columns - 1) {
+                minOf(pixels[k], minOf(pixels[k - 1], pixels[k + 1]), minOf(pixels[k - columns], pixels[k + columns]))
+            } else 0
         }
         Arrays.sort(skySample, 0, n)
         Arrays.sort(differences, 0, n)
+        Arrays.sort(brightSample, 0, n)
         val sky = skySample[n * 15 / 100]
         val spread = sky - skySample[n / 20]
-        val diskContrast = skySample[n * 9 / 10] - sky
+        // A planet can occupy far less than 10% of the base ROI. Sample its bright
+        // tail so a dim background gradient does not become the measured silhouette.
+        // Discard the two brightest samples to limit the influence of hot pixels.
+        val diskContrast = brightSample[(n - 3).coerceAtLeast(0)] - sky
         return sky + maxOf(3, spread * 8, differences[n / 2] * 6, diskContrast / 10)
     }
 }

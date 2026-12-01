@@ -162,7 +162,8 @@ internal fun StackRoiPanel(context: StackRoiContext, showBinning: Boolean = fals
         }
         if (details) {
             fun mib(value: Long) = ceil(value / 1048576.0).toLong()
-            Text(stringResource(R.string.stack_roi_memory, mib(context.estimatedBytes()), mib(context.budgetBytes)), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.stack_roi_memory, mib(context.estimatedBytes()), mib(context.budgetBytes),
+                mib(context.estimatedTotalBytes()), mib(context.systemBudgetBytes)), style = MaterialTheme.typography.bodySmall)
             maximum?.let { Text(stringResource(R.string.stack_roi_estimated_max, mib(context.estimatedBytes(it))), style = MaterialTheme.typography.bodySmall) }
             Text(stringResource(R.string.stack_roi_explanation), style = MaterialTheme.typography.bodySmall)
         }
