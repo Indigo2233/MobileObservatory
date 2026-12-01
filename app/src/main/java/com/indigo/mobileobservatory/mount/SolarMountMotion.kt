@@ -34,7 +34,7 @@ internal fun solarMountStatus(reply: String, expected: MountSlewRate?, onStepX: 
         if (pulse != expected.index && !(onStepX && pulse <= 2))
             throw SolarSweepFailure(R.string.solar_trial_separate_rates, true, manual, pulse)
     }
-    return SolarMountStatus(pier, 'N' in flags && flags.none { it in "Gg" })
+    return SolarMountStatus(pier, 'N' in flags && flags.none { it in "Gghw" })
 }
 
 /** Some controllers acknowledge :Rn with no reply and update the status on their next tick. */

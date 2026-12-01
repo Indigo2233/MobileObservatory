@@ -24,6 +24,8 @@ import com.indigo.mobileobservatory.mount.MountAccessMode
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountSlewRate
+import com.indigo.mobileobservatory.planet.PlanetTrackingMode
+import com.indigo.mobileobservatory.ui.viewmodel.PlanetPhase
 import com.indigo.mobileobservatory.ui.screens.CameraScreen
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -88,6 +90,30 @@ class CaptureMountWorkspaceInstrumentedTest {
     private fun togglePad() {
         compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
         compose.onNodeWithTag("capture-mount-pad-toggle").performClick()
+    }
+
+    @Test fun virtualPlanetReturnsAcrossTheReadoutAndResumesTheSameRecording() {
+        connect()
+        compose.runOnIdle { vm.setExposure(100_000f) }
+        compose.waitUntil(10_000) { vm.exposureUs.value == 100_000f && vm.previewBitmap.value != null }
+        compose.runOnIdle { vm.planetTracking.configure(PlanetTrackingMode.EDGE, .5) }
+        compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.ARM }
+        compose.runOnIdle { vm.planetTracking.arm() }
+        compose.waitUntil(180_000) { vm.planetTracking.ui.value.phase in setOf(PlanetPhase.READY, PlanetPhase.FAILED) }
+        assertEquals(vm.planetTracking.ui.value.detail, PlanetPhase.READY, vm.planetTracking.ui.value.phase)
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
+        compose.waitUntil(10_000) { vm.planetTracking.ui.value.phase == PlanetPhase.RETURNING }
+        val held = vm.recordingFrameCount.value
+        assertTrue(vm.isRecording.value)
+        compose.waitUntil(95_000) {
+            vm.planetTracking.ui.value.phase == PlanetPhase.FAILED || vm.recordingFrameCount.value > held
+        }
+        val settled = vm.planetTracking.ui.value
+        assertEquals(settled.detail, PlanetPhase.READY, settled.phase)
+        assertTrue(vm.isRecording.value && settled.diagnostics.corrections > 0)
+        assertTrue(settled.target!!.y < settled.height * .5)
+        compose.onNode(hasText("STOP") and hasAnyAncestor(hasTestTag("planet-global-stop"))).performClick()
+        compose.waitUntil(10_000) { !vm.isRecording.value && !vm.mountMotionState.value.isActive }
     }
 
     @Test fun connectedMountShowsThePadAndOverflowSwitchPreservesPreviewSize() {

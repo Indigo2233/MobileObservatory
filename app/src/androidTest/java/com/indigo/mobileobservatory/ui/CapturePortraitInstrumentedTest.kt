@@ -146,6 +146,27 @@ class CapturePortraitInstrumentedTest {
         assertEquals(filesBefore, mediaFiles())
     }
 
+    @Test fun simulatedPlanetFollowsFromCameraMenuAndLocksWindowDuringRecording() {
+        startDemo()
+        fun openMenu() {
+            compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
+            compose.onNodeWithText(app.getString(R.string.planet_track_title)).performScrollTo().performClick()
+        }
+        openMenu()
+        compose.onNodeWithText(app.getString(R.string.planet_track_soft)).performClick()
+        compose.waitUntil(12_000) { vm.planetTracking.ui.value.crop != null }
+        compose.onNodeWithText(app.getString(R.string.planet_track_done)).performClick()
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
+        compose.waitUntil(8_000) { vm.isRecording.value && vm.recordingFrameCount.value > 2 }
+        evidence("planet-tracking")
+        openMenu()
+        compose.onNodeWithText(app.getString(R.string.planet_track_edge)).performClick()
+        assertEquals(com.indigo.mobileobservatory.planet.PlanetTrackingMode.SOFTWARE, vm.planetTracking.ui.value.mode)
+        compose.onNodeWithText(app.getString(R.string.planet_track_done)).performClick()
+        compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).performClick()
+        compose.waitUntil(5_000) { !vm.isRecording.value }
+    }
+
     @Test fun rotationKeepsCameraAndExposureAndLargeTextKeepsCloseAndStopReachable() {
         startDemo()
         val camera = vm.cameraManager.activeCamera

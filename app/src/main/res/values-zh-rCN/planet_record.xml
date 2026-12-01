@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="planet_record_wait_lock">请等待行星锁定。若使用赤道仪追踪，请先完成标定。</string>
+</resources>

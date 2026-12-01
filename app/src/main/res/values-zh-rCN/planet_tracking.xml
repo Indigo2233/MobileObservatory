@@ -1,0 +1,28 @@
+<resources>
+    <string name="planet_track_full">全幅</string>
+    <string name="planet_track_title">行星追踪</string>
+    <string name="planet_track_off">关闭</string>
+    <string name="planet_track_soft">软件 ROI</string>
+    <string name="planet_track_continuous">持续居中</string>
+    <string name="planet_track_edge">触边回移</string>
+    <string name="planet_track_search">寻找行星</string>
+    <string name="planet_track_too_large">请放大录像窗口</string>
+    <string name="planet_track_following">裁框跟随中</string>
+    <string name="planet_track_needs_calibration">等待标定</string>
+    <string name="planet_track_calibrating">正在测量两个轴向…</string>
+    <string name="planet_track_ready">正在追踪行星</string>
+    <string name="planet_track_returning">正在回移至对侧…</string>
+    <string name="planet_track_failed">追踪中断，请检查取景</string>
+    <string name="planet_track_paused">暂停写入 · %1$s</string>
+    <string name="planet_track_soft_hint">录像框跟随画面里明亮的行星。</string>
+    <string name="planet_track_continuous_hint">偏离中心时微调赤道仪，录像继续写入。</string>
+    <string name="planet_track_edge_hint">靠近边缘时暂停写入并回移到对侧，停稳后续录同一段。</string>
+    <string name="planet_track_mount_required">请连接支持定时脉冲的 OnStep 赤道仪，开启跟踪并结束其他运动任务。</string>
+    <string name="planet_track_arm">标定并追踪</string>
+    <string name="planet_track_window">录像窗口</string>
+    <string name="planet_track_dimensions">%1$d × %2$d 像素 · (%3$d, %4$d)</string>
+    <string name="planet_track_done">完成</string>
+    <string name="planet_track_axis">标定 · %1$s · 第 %2$d 步</string>
+    <string name="planet_track_destination">回移目标 · (%1$.0f, %2$.0f) 像素</string>
+    <string name="planet_track_residual">脉冲 %1$d 次 · 误差 %2$.1f → %3$.1f 像素</string>
+</resources>

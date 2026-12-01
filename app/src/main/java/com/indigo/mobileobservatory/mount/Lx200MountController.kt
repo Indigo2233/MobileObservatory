@@ -243,10 +243,18 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     private val isOnStepX: Boolean
         get() = mountModel?.filter(Char::isLetterOrDigit)?.contains("OnStepX", ignoreCase = true) == true
 
-    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus = withContext(Dispatchers.IO) {
+    private fun readOnStepStatusReply(): String {
         pointingAccess.requireWritable()
-        check(supportsSolarSweep) { "Connect a writable OnStep mount for a solar sweep." }
-        val status = sendCommand(":GU#", 750)
+        check(supportsSolarSweep) { "Connect a writable OnStep equatorial mount." }
+        return sendCommand(":GU#", 750)
+    }
+
+    internal suspend fun readOnStepMotionStatus(): OnStepMotionStatus = withContext(Dispatchers.IO) {
+        OnStepMotionStatus.decode(readOnStepStatusReply())
+    }
+
+    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus = withContext(Dispatchers.IO) {
+        val status = readOnStepStatusReply()
         try {
             solarMountStatus(status, rate, isOnStepX).also {
                 if (rate == null) FileLogger.i(TAG, "Solar mount=$mountModel GU=$status")
@@ -998,6 +1006,17 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             // OnStep / LX200-OnStep path: `:R0#`…`:R9#`.
             sendNoReplyCommand(rate.command)
         }
+    }
+
+    /** Planet tracking requires a device-side deadline, even if the Android transport disappears. */
+    internal suspend fun startPlanetPulse(direction: MountDirection, durationMs: Int): Unit = withContext(Dispatchers.IO) {
+        require(durationMs in 20..5000)
+        pointingAccess.requireWritable()
+        virtualSession?.let { it.startGuidePulse(direction, durationMs); return@withContext }
+        check(supportsSolarSweep) { "Timed guide pulse unavailable." }
+        val context = coroutineContext
+        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+        Unit
     }
 
     suspend fun setTracking(enabled: Boolean) = setTrackingRate(

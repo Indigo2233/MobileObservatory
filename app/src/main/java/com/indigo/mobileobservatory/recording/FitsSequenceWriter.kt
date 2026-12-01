@@ -4,6 +4,7 @@ import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.GainControlKind
 import com.indigo.mobileobservatory.camera.PixelFormat
 import java.io.File
+import java.time.Instant
 
 /**
  * Writes each live-view frame as its own FITS file.
@@ -43,7 +44,7 @@ class FitsSequenceWriter(
         isOpen = true
     }
 
-    fun writeFrame(frame: FrameData) {
+    fun writeFrame(frame: FrameData, readoutUtc: Instant? = null) {
         if (!isOpen) return
         val index = currentFrameCount + 1
         val file = File(sessionDir, "frame_%06d.fits".format(index))
@@ -61,7 +62,8 @@ class FitsSequenceWriter(
             configuredFormat = configuredFormat ?: frame.pixelFormat,
             pixelSizeUm = pixelSizeUm,
             focalLengthMm = focalLengthMm,
-            binning = binning
+            binning = binning,
+            exposureStartedAt = readoutUtc?.minusMillis((exposureSeconds.toDouble() * 1000).toLong())
         )
         currentFrameCount = index
         totalBytesWritten += file.length()
