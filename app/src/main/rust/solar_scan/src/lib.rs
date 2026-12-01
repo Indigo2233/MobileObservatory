@@ -17,8 +17,8 @@ use mjsolex::pipeline::{
     View,
 };
 use mjsolex::{
-    BandingAxis, DisplaySettings, DisplayTone, Framing, PhysicalFlat, Product, ScanSettings, SerReader,
-    Spectrum, Stretch, Trace,
+    BandingAxis, DisplaySettings, DisplayTone, Framing, PhysicalFlat, Product, ScanSettings,
+    SerReader, Spectrum, Stretch, Trace,
 };
 
 const ANALYSIS_CLASS: &str = "com/indigo/mobileobservatory/solar/NativeSolarAnalysis";
