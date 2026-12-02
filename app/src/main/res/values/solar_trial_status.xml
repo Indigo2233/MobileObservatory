@@ -4,6 +4,6 @@
     <string name="solar_trial_mount_setup">Select equatorial mode, unpark the mount and turn on solar tracking.</string>
     <string name="solar_trial_pier_unknown">The mount did not confirm the pier side. Check its position and retry.</string>
     <string name="solar_trial_rate_not_applied">Selected R%1$d, but the mount still reports manual rate R%2$d. Check its rate and retry.</string>
-    <string name="solar_trial_separate_rates">Timed sweep did not start. The pulse rate is R%2$d. The required rate is R%1$d. Tap Start manual trial, then hold an arrow during recording.</string>
-    <string name="solar_trial_slow">Stopped the timed sweep at R%1$d. The mount moved only %3$.0f″ in %2$.1f s. Tap Start manual trial.</string>
+    <string name="solar_trial_separate_rates">Timed sweep did not start. The pulse rate is R%2$d. The required rate is R%1$d. Tap Prepare manual trial to position the slit before recording.</string>
+    <string name="solar_trial_slow">Stopped the timed sweep at R%1$d. The mount moved only %3$.0f″ in %2$.1f s. You can tap Prepare manual trial.</string>
 </resources>

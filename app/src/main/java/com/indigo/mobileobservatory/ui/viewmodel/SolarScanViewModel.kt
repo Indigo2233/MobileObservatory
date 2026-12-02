@@ -88,6 +88,7 @@ data class SolarScanUiState(
     val completedLegs: Int = 0,
     val hardwareActive: Boolean = false,
     val trialMoving: Boolean = false,
+    val manualTrialPreparing: Boolean = false,
     val manualTrialRecording: Boolean = false,
     val lastManualTrialFile: File? = null,
     val slitMode: SolarSlitMode = SolarSlitMode.OFF,
@@ -221,8 +222,26 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    internal fun startManualTrial(camera: CameraViewModel) {
+    internal fun prepareManualTrial() {
         if (_state.value.busy || operation?.isCompleted == false || repository == null) return
+        _state.update { it.copy(manualTrialPreparing = true) }
+    }
+
+    internal fun leaveManualTrialPreparation() {
+        _state.update { it.copy(manualTrialPreparing = false) }
+    }
+
+    internal fun holdTrialMove(camera: CameraViewModel, direction: MountDirection, token: String, manual: Boolean) {
+        val current = _state.value
+        val allowed = if (manual) current.manualTrialPreparing || current.manualTrialRecording
+            else !current.busy && !current.manualTrialPreparing
+        if (allowed) camera.holdSolarManualMove(direction, token, raOnly = current.manualTrialRecording)
+    }
+
+    internal fun startManualTrialRecording(camera: CameraViewModel) {
+        if (!_state.value.manualTrialPreparing || _state.value.busy || operation?.isCompleted == false ||
+            repository == null || camera.mountBusy.value || camera.mountMotionState.value.isActive
+        ) return
         val finish = CompletableDeferred<Unit>()
         trialFinish = finish
         launchHardware(1, manualTrial = true) { _, _ ->
@@ -441,7 +460,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(busy = true, hardwareActive = true, message = null, progress = 0f,
             phase = SolarScanPhase.PREFLIGHT, currentLeg = 1, totalLegs = count, completedLegs = 0,
             currentDirection = null, slitTracking = null, slitHistory = emptyList(),
-            lastManualTrialFile = null, manualTrialRecording = false) }
+            lastManualTrialFile = null, manualTrialPreparing = false, manualTrialRecording = false) }
         operation = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val job = checkNotNull(coroutineContext[Job])
             val app = getApplication<Application>()
@@ -825,6 +844,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun cancelHardware() {
+        leaveManualTrialPreparation()
         if (_state.value.hardwareActive) cancel()
     }
 

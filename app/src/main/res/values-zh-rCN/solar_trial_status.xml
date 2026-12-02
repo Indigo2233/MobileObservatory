@@ -4,6 +4,6 @@
     <string name="solar_trial_mount_setup">请将 OnStep 设为赤道仪模式，解除停放并开启太阳跟踪。</string>
     <string name="solar_trial_pier_unknown">赤道仪尚未确认镜筒所在侧。请检查位置后重试。</string>
     <string name="solar_trial_rate_not_applied">已选 R%1$d，赤道仪仍报告手动档 R%2$d。请确认架台档位后重试。</string>
-    <string name="solar_trial_separate_rates">定时扫未启动。当前脉冲档为 R%2$d，定时扫需要 R%1$d。点「开始手动试扫」，录制时按住方向键。</string>
-    <string name="solar_trial_slow">R%1$d 定时扫已停止。%2$.1f 秒内仅移动 %3$.0f″。请点「开始手动试扫」。</string>
+    <string name="solar_trial_separate_rates">定时扫未启动。当前脉冲档为 R%2$d，定时扫需要 R%1$d。可点「准备手动试扫」，定位后再录制。</string>
+    <string name="solar_trial_slow">R%1$d 定时扫已停止。%2$.1f 秒内仅移动 %3$.0f″。可点「准备手动试扫」。</string>
 </resources>

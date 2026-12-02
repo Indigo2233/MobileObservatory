@@ -1679,10 +1679,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideStatus.value = app.getString(R.string.guiding_stopped)
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
-    internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String) {
+    internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String, raOnly: Boolean) {
         val rate = mountModule.mountSlewRate.value
         val tracking = mountModule.mountTrackingRate.value
-        if ((direction != MountDirection.EAST && direction != MountDirection.WEST) ||
+        if ((raOnly && direction != MountDirection.EAST && direction != MountDirection.WEST) ||
             !mountModule.canSolarSweep || tracking != MountTrackingRate.SOLAR ||
             SolarSweepRate.entries.none { it.mountRate == rate }
         ) {

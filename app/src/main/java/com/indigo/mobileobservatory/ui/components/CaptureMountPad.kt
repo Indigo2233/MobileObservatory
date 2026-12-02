@@ -32,7 +32,7 @@ internal fun CaptureMountPad(
     enabled: Boolean,
     onMoveStart: (MountDirection) -> Unit,
     onMoveStop: (MountDirection) -> Unit,
-    onRateChange: (MountSlewRate) -> Unit,
+    onRateChange: ((MountSlewRate) -> Unit)?,
     modifier: Modifier = Modifier,
     raOnly: Boolean = false
 ) {
@@ -67,7 +67,7 @@ internal fun CaptureMountPad(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DirectionPadButton(Icons.Default.ArrowBack, MountDirection.WEST, R.string.move_west,
                 enabled && !ratesOpen, heldMoves.getValue(MountDirection.WEST))
-            if (raOnly) {
+            if (raOnly || onRateChange == null) {
                 Text("R${rate.index}", style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 12.dp))
             } else Box {
