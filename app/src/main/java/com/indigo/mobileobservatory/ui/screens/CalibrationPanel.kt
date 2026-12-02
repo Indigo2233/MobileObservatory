@@ -167,7 +167,7 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                         if (guideStep == 2) {
                             OutlinedButton(onClick = {
                                 vm.setRecordFormat("SER")
-                                vm.setTargetName(type.name)
+                                vm.setCaptureFrameType(type)
                                 onDismiss()
                                 onCamera()
                             },

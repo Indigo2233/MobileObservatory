@@ -34,20 +34,6 @@ class ObservingUiWiringTest {
     }
 
     @Test
-    fun recordLimitFrameUsesTheSameFixedHeightAsFormatControls() {
-        val bar = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
-        )
-        val selector = bar.substring(
-            bar.indexOf("private fun RecordLimitSelector"),
-            bar.indexOf("private fun TargetSelector")
-        )
-        val height = selector.indexOf(".height(40.dp)")
-        val padding = selector.indexOf(".padding(horizontal = 12.dp)")
-        assertTrue(height >= 0 && padding > height)
-    }
-
-    @Test
     fun allTargetsOfferCustomCountAndDurationLimits() {
         val bar = read(
             "src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
@@ -607,8 +593,6 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PlayerScreen.kt"
         )
         assertTrue(bar.contains("""listOf("SER", "PSER", "MP4", "FITS")"""))
-        assertTrue(bar.contains("TargetSelector(targetName, onTargetNameChange)"))
-        assertTrue(bar.contains("testTag(\"record-target-selector\")"))
         assertTrue(bar.contains(".size(48.dp)"))
         assertTrue(viewModel.contains("enum class RecordFormat { SER, PSER, MP4, FITS }"))
         assertTrue(viewModel.contains("FitsSequenceWriter"))

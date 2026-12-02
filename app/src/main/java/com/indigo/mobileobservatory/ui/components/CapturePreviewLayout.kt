@@ -29,35 +29,50 @@ import kotlin.math.ceil
 @Composable
 internal fun CapturePreviewLayout(portrait: Boolean, showControls: Boolean, previewAspectRatio: Float?,
     modifier: Modifier = Modifier, preview: @Composable () -> Unit,
-    quickControls: @Composable () -> Unit, fullControls: @Composable () -> Unit) {
+    quickControls: @Composable () -> Unit, fullControls: @Composable () -> Unit,
+    landscapeCapture: (@Composable () -> Unit)? = null) {
     val scroll = rememberScrollState()
-    BoxWithConstraints(modifier) {
-    val viewportHeight = constraints.maxHeight
-    Layout(modifier = Modifier.fillMaxWidth().verticalScroll(scroll, enabled = portrait), content = {
-        Box(Modifier.fillMaxSize().testTag("capture-preview")) { preview() }
-        Box(Modifier.fillMaxWidth().testTag("capture-quick-controls")) { quickControls() }
-        Box(Modifier.fillMaxSize()) { fullControls() }
-    }) { nodes, constraints ->
-        val width = constraints.maxWidth
-        val height = viewportHeight
-        val panelWidth = if (!portrait && showControls) minOf(300.dp.roundToPx(), width / 2) else 0
-        val quick = if (portrait && showControls) nodes[1].measure(Constraints(minWidth = width, maxWidth = width,
-            maxHeight = (height / 2).coerceAtLeast(0))) else null
-        val quickHeight = quick?.height ?: 0
-        // Width owns the scale in portrait. Short viewports can scroll the image and strip
-        // without narrowing the image; the shutter/record bar stays outside this layout.
-        val naturalPreviewHeight = previewAspectRatio?.takeIf { it.isFinite() && it > 0 }
-            ?.let { ceil(width / it.toDouble()).toInt() } ?: (height - quickHeight)
-        val previewHeight = if (portrait) maxOf(naturalPreviewHeight, height - quickHeight).coerceAtLeast(0) else height
-        val image = nodes[0].measure(Constraints.fixed(width - panelWidth, previewHeight.coerceAtLeast(0)))
-        // Portrait settings live in a bounded temporary sheet, not a second page below the image.
-        val controls = if (showControls && !portrait) nodes[2].measure(Constraints.fixed(panelWidth, height)) else null
-        layout(width, if (portrait) previewHeight + quickHeight else height) {
-            image.placeRelative(0, 0)
-            quick?.placeRelative(0, previewHeight)
-            controls?.placeRelative(width - panelWidth, 0)
+    BoxWithConstraints(modifier.testTag("capture-viewport")) {
+        val viewportHeight = constraints.maxHeight
+        Layout(modifier = Modifier.fillMaxWidth().verticalScroll(scroll, enabled = portrait), content = {
+            Box(Modifier.fillMaxSize().testTag("capture-preview")) { preview() }
+            Box(Modifier.fillMaxWidth().testTag("capture-quick-controls")) { quickControls() }
+            Box(Modifier.fillMaxSize().testTag("capture-parameter-panel")) { fullControls() }
+            if (!portrait && landscapeCapture != null) {
+                Box(Modifier.fillMaxWidth().testTag("landscape-capture-dock")) { landscapeCapture() }
+            }
+        }) { nodes, constraints ->
+            val width = constraints.maxWidth
+            val height = viewportHeight
+            val sideWidth = when {
+                portrait -> 0
+                showControls -> minOf(300.dp.roundToPx(), width / 2)
+                landscapeCapture != null -> minOf(56.dp.roundToPx(), width / 2)
+                else -> 0
+            }
+            val quick = if (portrait && showControls) nodes[1].measure(
+                Constraints(minWidth = width, maxWidth = width, maxHeight = height / 2)
+            ) else null
+            val quickHeight = quick?.height ?: 0
+            val naturalPreviewHeight = previewAspectRatio?.takeIf { it.isFinite() && it > 0 }
+                ?.let { ceil(width / it.toDouble()).toInt() } ?: (height - quickHeight)
+            val previewHeight = if (portrait) maxOf(naturalPreviewHeight, height - quickHeight) else height
+            val image = nodes[0].measure(Constraints.fixed(width - sideWidth, previewHeight))
+            // Both right-side regions share the same width. Only their dividing line moves.
+            val dock = nodes.getOrNull(3)?.measure(
+                if (showControls) Constraints(minWidth = sideWidth, maxWidth = sideWidth, maxHeight = height / 2)
+                else Constraints.fixed(sideWidth, height)
+            )
+            val controls = if (!portrait && showControls) nodes[2].measure(
+                Constraints.fixed(sideWidth, height - (dock?.height ?: 0))
+            ) else null
+            layout(width, if (portrait) previewHeight + quickHeight else height) {
+                image.placeRelative(0, 0)
+                quick?.placeRelative(0, previewHeight)
+                controls?.placeRelative(width - sideWidth, 0)
+                dock?.placeRelative(width - sideWidth, height - dock.height)
+            }
         }
-    }
     }
 }
 

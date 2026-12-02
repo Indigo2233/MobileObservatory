@@ -9,6 +9,7 @@
     <string name="sim_camera_start">Try simulated camera</string>
     <string name="sim_camera_stop">Exit simulation</string>
     <string name="sim_camera_badge">Simulation · no files saved</string>
+    <string name="sim_camera_compact_badge">Demo · no files</string>
     <string name="sim_camera_disconnect_first">Disconnect the current camera before starting simulation.</string>
     <string name="sim_camera_resume">Resume the simulated preview first.</string>
     <string name="sim_camera_recording">Simulated recording · no file is being written</string>

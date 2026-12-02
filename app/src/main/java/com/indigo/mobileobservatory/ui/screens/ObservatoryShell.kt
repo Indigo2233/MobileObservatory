@@ -221,13 +221,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         val coordinates = EquatorialCoordinates(selected.raHours * 15.0, selected.decDegrees)
         val catalogDirection = if (EquatorialEpoch.isJ2000(selected.frame)) coordinates else EquatorialEpoch.jnowToJ2000(coordinates)
         viewModel.rememberSequenceSkyTarget(selected.name, catalogDirection.raDeg / 15.0, catalogDirection.decDeg, selected.positionAngleDeg)
-        val livePhase = viewModel.stacking.live.state.value.phase
-        val sequencePhase = viewModel.sequenceRuntime.state.value.phase
-        if (!viewModel.isRecording.value && livePhase in setOf(com.indigo.mobileobservatory.stacking.LiveStackPhase.EMPTY,
-                com.indigo.mobileobservatory.stacking.LiveStackPhase.CLOSED) &&
-            sequencePhase !in setOf(com.indigo.mobileobservatory.sequence.SequencePhase.Running, com.indigo.mobileobservatory.sequence.SequencePhase.Paused)) {
-            viewModel.setTargetName(selected.name)
-        }
+        viewModel.setTargetName(selected.name)
     }
     val pushTo: (StarMapTarget) -> Unit = { selected -> chooseTarget(selected); open(ObservatoryDestination.PUSH_TO) }
     val showRoot = navigation.current == null || navigation.current == ObservatoryDestination.SOLVED_FRAMING
@@ -473,8 +467,15 @@ private fun ObservatoryContent(
         }
         ObservatoryDestination.GUIDE -> GuideScreen(vm, back)
         ObservatoryDestination.TARGETS -> TargetLibraryScreen(onBack = back,
+            captureTargetName = if (navigation.workspace == ObservatoryWorkspace.CAPTURE)
+                vm.captureSelection.collectAsStateWithPageLifecycle().value.targetName else null,
             onGuideTo = { obj -> pushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
             onSelectTarget = { obj -> chooseTarget(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")); back() },
+            onSelectSolarSystemTarget = if (navigation.workspace == ObservatoryWorkspace.CAPTURE) { name ->
+                // Capture presets identify the subject only; pointing requires an observed sky position.
+                vm.setTargetName(name)
+                back()
+            } else null,
             onAddToSequence = { obj -> vm.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg) },
             showSequenceActions = SequenceFeature.ENABLED)
         ObservatoryDestination.PUSH_TO -> {
@@ -569,7 +570,6 @@ private fun ObservatoryContent(
                 onSequence = { open(ObservatoryDestination.SEQUENCE) },
                 onSolarScan = { openSolar(SolarTab.HARDWARE) },
                 onSolarReconstruction = { openSolar(SolarTab.RECONSTRUCT) },
-                selectedTarget = target?.name,
                 onCurrentFrameSolve = onCurrentFrameSolve)
             ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode,
                 onTargets = { open(ObservatoryDestination.TARGETS) },

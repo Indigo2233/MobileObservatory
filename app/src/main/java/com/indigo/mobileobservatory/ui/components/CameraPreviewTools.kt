@@ -92,7 +92,8 @@ fun CameraPreviewTools(
     actualPixelsAvailable: Boolean = false,
     onFindSolarRoi: (() -> Unit)? = null,
     findingSolarRoi: Boolean = false,
-    onPlanetTracking: (() -> Unit)? = null
+    onPlanetTracking: (() -> Unit)? = null,
+    chooseTargetEnabled: Boolean = true
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
@@ -168,6 +169,19 @@ fun CameraPreviewTools(
                     return@DropdownMenu
                 }
                 DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(stringResource(R.string.wf_choose_target))
+                            if (!selectedTarget.isNullOrBlank()) {
+                                Text(selectedTarget, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    enabled = chooseTargetEnabled,
+                    onClick = { menu = null; onChooseTarget() },
+                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.solar_scan)) },
                     onClick = { menu = PreviewMenu.SOLAR },
                     trailingIcon = { Icon(Icons.Default.ChevronRight, null) }
@@ -219,18 +233,6 @@ fun CameraPreviewTools(
                         trailingIcon = {
                             Switch(checked = showCenterMarker, onCheckedChange = null)
                         }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(stringResource(R.string.wf_choose_target))
-                                if (!selectedTarget.isNullOrBlank()) {
-                                    Text(selectedTarget, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        },
-                        onClick = { menu = null; onChooseTarget() },
-                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.plate_solve_current_frame)) },

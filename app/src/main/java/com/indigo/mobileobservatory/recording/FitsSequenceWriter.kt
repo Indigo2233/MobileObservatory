@@ -12,7 +12,8 @@ import java.time.Instant
  */
 class FitsSequenceWriter(
     val sessionDir: File,
-    private val fitsWriter: FITSWriter = FITSWriter()
+    private val fitsWriter: FITSWriter = FITSWriter(),
+    private val imageType: String? = null
 ) {
     var exposureSeconds: Float = 0f
     var gain: Float = 0f
@@ -63,6 +64,7 @@ class FitsSequenceWriter(
             pixelSizeUm = pixelSizeUm,
             focalLengthMm = focalLengthMm,
             binning = binning,
+            imageType = imageType,
             exposureStartedAt = readoutUtc?.minusMillis((exposureSeconds.toDouble() * 1000).toLong())
         )
         currentFrameCount = index

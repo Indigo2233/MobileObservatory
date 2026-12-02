@@ -101,6 +101,7 @@ import com.indigo.mobileobservatory.stacking.StackTarget
 import com.indigo.mobileobservatory.stacking.ScienceFrameProvenance
 import com.indigo.mobileobservatory.stacking.SerCfaInterpretation
 import com.indigo.mobileobservatory.stacking.CalibrationRecordingContext
+import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.settings.CameraDefaults
 import com.indigo.mobileobservatory.settings.CoverDefaults
 import com.indigo.mobileobservatory.settings.DeviceSettingsRepository
@@ -786,8 +787,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _recordLimit = MutableStateFlow(RecordLimit(RecordLimitType.NONE, 0))
     val recordLimit: StateFlow<RecordLimit> = _recordLimit.asStateFlow()
 
-    private val _targetName = MutableStateFlow(CaptureTargetNames.DEFAULT)
-    val targetName: StateFlow<String> = _targetName.asStateFlow()
+    private val _captureSelection = MutableStateFlow(CaptureSelection())
+    val captureSelection = _captureSelection.asStateFlow()
 
     private val _showDevicePicker = MutableStateFlow(false)
     val showDevicePicker: StateFlow<Boolean> = _showDevicePicker.asStateFlow()
@@ -998,8 +999,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var frameCount = 0L
     private var fpsTimestamp = System.nanoTime()
     private var autoExpFrameSkip = 0
+    fun canEditCaptureSelection(
+        recording: Boolean = isRecording.value || recordingFinalizing.value,
+        live: LiveStackPhase = stacking.live.state.value.phase,
+        sequencing: Boolean = SequenceFeature.ENABLED && sequenceRuntime.running()
+    ) = !recording && (live == LiveStackPhase.EMPTY || live == LiveStackPhase.CLOSED) && !sequencing
+
     fun setTargetName(name: String) {
-        _targetName.value = CaptureTargetNames.canonical(name)
+        if (canEditCaptureSelection()) _captureSelection.update { it.withTarget(name) }
+    }
+
+    fun setCaptureFrameType(calibration: CalibrationType?) {
+        if (canEditCaptureSelection()) _captureSelection.update { it.copy(calibration = calibration) }
     }
 
     fun toggleCaptureFormat() {
@@ -4539,7 +4550,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             val roi = cam.currentRoi
             val ts = winJuposTimestamp()
-            val target = if (solarCadence != null) "Sun" else CaptureTargetNames.canonical(_targetName.value)
+            val selection = if (solarCadence != null) CaptureSelection("Sun") else _captureSelection.value
+            val target = selection.fileLabel
             val info = cam.cameraInfo
             val cameraShort = (info?.sensorName ?: info?.name)?.replace(" ", "")?.take(20) ?: "Camera"
             val filterName = currentFilterName()
@@ -4627,7 +4639,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         window?.height ?: (rawHeight / softwareBinning.factor), recordFps)
                 }
                 fmt == RecordFormat.FITS -> {
-                    val fits = FitsSequenceWriter(file)
+                    val fits = FitsSequenceWriter(file, imageType = selection.imageType)
                     applyFitsRecordingMeta(fits)
                     fits.configuredFormat = pixFmt
                     fitsSequenceWriter = fits
@@ -5773,7 +5785,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val filterName = currentFilterName()
-        val target = CaptureTargetNames.canonical(_targetName.value) // Snapshot the capture task before awaiting a frame.
+        val selection = _captureSelection.value // Snapshot both labels before awaiting a frame.
+        val target = selection.fileLabel
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val captureBin = _binning.value
@@ -5807,6 +5820,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         pixelSizeUm = info?.pixelSizeUm,
                         focalLengthMm = focalLengthMm,
                         binning = captureBin,
+                        imageType = selection.imageType,
                         exposureStartedAt = java.time.Instant.ofEpochMilli(displayed.arrivalMs)
                             .minusMillis((displayed.exposureUs / 1000f).toLong())
                     )
@@ -5834,7 +5848,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val cam = cameraManager.activeCamera ?: return
         val filterName = currentFilterName()
-        val target = CaptureTargetNames.canonical(_targetName.value) // Snapshot the capture task before awaiting a frame.
+        val target = _captureSelection.value.fileLabel // Snapshot the capture task before awaiting a frame.
         val still = cam as? CameraStillCaptureCapable
         if (still != null && still.stillCaptureSupported) {
             viewModelScope.launch(Dispatchers.IO) {
