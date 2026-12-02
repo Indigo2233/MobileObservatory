@@ -128,7 +128,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         when {
             fullscreenImage -> fullscreenImage = false
             editBackground -> editBackground = false
-            editCalibration -> editCalibration = false
+            editCalibration -> { coordinator.calibration.discardChoices(); editCalibration = false }
             browseRecordings -> browseRecordings = false
             drawRoi -> drawRoi = false
             observingOnly -> observingOnly = false
@@ -136,12 +136,14 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         }
     }
     BackHandler(onBack = navigateBack)
-    if (editCalibration) CalibrationPanel(viewModel, onDismiss = { editCalibration = false }, onCamera = onCamera)
+    if (editCalibration) CalibrationPanel(viewModel, onDismiss = { editCalibration = false }, onCamera = onCamera,
+        fitsChoices = mode == StackMode.PLANETARY && target == StackTarget.DEEP_SKY)
     if (browseRecordings) AppRecordingPicker(viewModel,
         onDismiss = { browseRecordings = false },
         onSelect = { file -> browseRecordings = false; viewModel.openPlanetaryStack(file) },
         onCamera = { browseRecordings = false; onCamera() },
-        onSelectFits = { files -> browseRecordings = false; coordinator.loadFitsFiles(files) })
+        onSelectFits = { files -> browseRecordings = false; coordinator.loadFitsFiles(files) },
+        deepSkyLights = target == StackTarget.DEEP_SKY)
 
     val bitmap = if (mode == StackMode.LIVE && (!showStack || rendered == null)) cameraFrame
         else if (mode == StackMode.PLANETARY && (drawRoi || offlineResultStale || !coordinator.hasResult(mode))) sourcePreview else rendered
@@ -156,7 +158,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         })
     // The controls keep one composition position; adaptation is only a measurement change.
     val controls: @Composable () -> Unit = {
-        CalibrationEntry(viewModel, onOpen = { editCalibration = true })
+        if (mode == StackMode.LIVE) CalibrationEntry(viewModel, onOpen = { editCalibration = true })
         if (task.exportedFiles.isNotEmpty()) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,6 +183,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
             OfflineStackControls(coordinator, task, drawnRoi, target,
                 onChoose = { documentPicker.launch(arrayOf("*/*")) },
                 onBrowse = { browseRecordings = true },
+                calibrationEntry = { CalibrationEntry(viewModel, onOpen = { editCalibration = true }) },
                 onRegionChange = { selectedRegion = it },
                 onStaleChange = { offlineResultStale = it },
                 onDrawRoi = { drawRoi = true })
@@ -490,7 +493,7 @@ private fun LiveStackDock(vm: CameraViewModel, state: LiveStackState, showStack:
 
 @Composable
 private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState, drawn: PixelRoi?, target: StackTarget,
-    onChoose: () -> Unit, onBrowse: () -> Unit, onRegionChange: (PixelRoi?) -> Unit,
+    onChoose: () -> Unit, onBrowse: () -> Unit, calibrationEntry: @Composable () -> Unit, onRegionChange: (PixelRoi?) -> Unit,
     onStaleChange: (Boolean) -> Unit, onDrawRoi: () -> Unit) {
     val sourcePreview by c.sourcePreview.collectAsStateWithPageLifecycle()
     val live by c.live.state.collectAsStateWithPageLifecycle()
@@ -513,7 +516,6 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
     val region = source?.let { runCatching { PixelRoi(roiX.toInt(), roiY.toInt(), roiW.toInt(), roiH.toInt()).checked(it.width, it.height) }.getOrNull() }
     val plan = region?.let { c.offlinePlan(it, softwareBin) }
     val fits = source?.fitsFiles?.isNotEmpty() == true
-    val fitsCalibration = fits && c.calibration.enabled
     val systemBudget = c.planningSystemBudget
     val issue = plan?.issue(c.memoryBudgetBytes, systemBudget)
     LaunchedEffect(region, source?.identity) { onRegionChange(region) }
@@ -536,16 +538,20 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
                 onSelect = c::setSerCfaInterpretation)
         }
     }
-    Button(onClick = onBrowse, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_local_files)) }
-    OutlinedButton(onClick = onChoose, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_import_other)) }
+    Button(onClick = onBrowse, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(if (target == StackTarget.DEEP_SKY) R.string.stack_pick_lights else R.string.stack_local_files))
+    }
+    OutlinedButton(onClick = onChoose, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(if (target == StackTarget.DEEP_SKY) R.string.stack_import_lights else R.string.stack_import_other))
+    }
     if (source == null) Text(stringResource(R.string.stack_fits_library_hint), style = MaterialTheme.typography.bodySmall)
-    Text(stackTaskPhase(task.phase), style = MaterialTheme.typography.titleSmall)
+    calibrationEntry()
+    Text(if (task.phase == StackTaskPhase.READY && target == StackTarget.DEEP_SKY)
+        stringResource(R.string.stack_lights_ready) else stackTaskPhase(task.phase), style = MaterialTheme.typography.titleSmall)
     if (source != null) {
         val name = if (source.fitsFiles.size > 1 && source.file == source.fitsFiles.first())
             stringResource(R.string.stack_fits_files) else source.file.name
         Text(stringResource(R.string.stack_source, name, source.width, source.height, source.bits, source.frames))
-        if (fitsCalibration) Text(stringResource(R.string.stack_fits_disable_calibration),
-            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         val effectiveLayout = if (fits || interpretation == SerCfaInterpretation.AUTO) source.effectiveLayout else interpretation.name
         val layoutLabel = if (effectiveLayout == "MONO") stringResource(R.string.stack_cfa_mono) else effectiveLayout
         Text(if (fits || source.canOverrideCfa) stringResource(R.string.stack_cfa_detected, layoutLabel)
@@ -653,7 +659,7 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
         Button(onClick = {
             val roi = runCatching { PixelRoi(roiX.toInt(), roiY.toInt(), roiW.toInt(), roiH.toInt()).checked(source.width, source.height) }.getOrNull()
             if (roi == null) c.report("invalid_roi") else { analyzedConfig = currentConfig; c.analyze(roi, local, softwareBin) }
-        }, enabled = !task.busy && region != null && issue == null && !fitsCalibration,
+        }, enabled = !task.busy && region != null && issue == null && !calibration.busy,
             modifier = Modifier.fillMaxWidth().testTag("offline-analyze")) { Text(stringResource(R.string.stack_analyze)) }
         if (task.histogram.isNotEmpty()) {
             Text(stringResource(R.string.stack_quality, task.qualityFrames, task.referenceFrame + 1))
@@ -673,7 +679,7 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
                 val n = if (count.isBlank()) null else count.toLongOrNull()
                 if (p == null || !p.isFinite() || p <= 0 || p > 100 || (count.isNotBlank() && (n == null || n <= 0))) c.report("invalid_selection")
                 else c.stack(PlanetarySelection(p, n))
-            }, enabled = !task.busy && !fitsCalibration && analyzedConfig == currentConfig, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_align)) }
+            }, enabled = !task.busy && !calibration.busy && analyzedConfig == currentConfig, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_align)) }
         }
         task.stats?.let { stats ->
             Text(stringResource(R.string.stack_offline_stats, stats.selectedFrames, stats.stackedFrames, stats.alignmentPoints,
@@ -692,7 +698,7 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
         }
         } else {
             Button(onClick = { c.stackDeepSky(region, softwareBin) }, enabled = !task.busy && region != null && issue == null &&
-                !fitsCalibration && !calibration.busy && live.phase == LiveStackPhase.EMPTY,
+                !calibration.busy && live.phase == LiveStackPhase.EMPTY,
                 modifier = Modifier.fillMaxWidth().testTag("stack-deep-sky-start")) {
                 Text(stringResource(R.string.stack_deep_sky_start))
             }
@@ -765,16 +771,17 @@ private fun ProcessingControls(c: StackingCoordinator, p: StackProcessingParamet
 
 @Composable
 internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
-    onSelect: (File) -> Unit, onCamera: () -> Unit, onSelectFits: ((List<File>) -> Unit)? = null) {
+    onSelect: (File) -> Unit, onCamera: () -> Unit, onSelectFits: ((List<File>) -> Unit)? = null,
+    fitsOnly: Boolean = false, deepSkyLights: Boolean = false) {
     var refresh by remember { mutableIntStateOf(0) }
     val recording by vm.isRecording.collectAsStateWithPageLifecycle()
     val finalizing by vm.recordingFinalizing.collectAsStateWithPageLifecycle()
     val recordings = vm.getRecordingsDir()
     val captures = vm.getCapturesDir()
     var loading by remember { mutableStateOf(true) }
-    var chooseStills by rememberSaveable { mutableStateOf(false) }
+    var chooseStills by rememberSaveable { mutableStateOf(deepSkyLights) }
     var selectedPaths by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val files by produceState(emptyList<VideoFileInfo>(), refresh, recording, finalizing, chooseStills, onSelectFits != null) {
+    val files by produceState(emptyList<VideoFileInfo>(), refresh, recording, finalizing, chooseStills, onSelectFits != null, fitsOnly) {
         loading = true
         value = withContext(Dispatchers.IO) {
             val excluded = vm.getActiveRecordingFile()
@@ -782,6 +789,7 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                 chooseStills -> MediaLibrary.browse(recordings, captures, MediaCategory.PHOTOS, excluded)
                     .filter { it.file.isFitsImage() }
                     .sortedWith(compareBy<VideoFileInfo> { it.name.lowercase() }.thenBy { it.file.absolutePath })
+                fitsOnly -> MediaLibrary.list(recordings, captures, MediaCategory.FITS, excluded).filter { it.file.isDirectory }
                 onSelectFits != null -> MediaLibrary.browse(recordings, captures, MediaCategory.VIDEOS, excluded)
                     .filter { it.format != "MP4" }
                 else -> MediaLibrary.list(recordings, captures, MediaCategory.SER_PSER, excluded)
@@ -796,15 +804,26 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                 if (onSelectFits == null) Text(stringResource(R.string.stack_library_hint))
                 else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !chooseStills, onClick = { chooseStills = false },
-                        label = { Text(stringResource(R.string.wf_videos)) })
+                        label = { Text(stringResource(when {
+                            fitsOnly -> R.string.stack_cal_fits_sequences
+                            deepSkyLights -> R.string.stack_light_sequences
+                            else -> R.string.wf_videos
+                        })) })
                     FilterChip(selected = chooseStills, onClick = { chooseStills = true },
                         label = { Text(stringResource(R.string.stack_fits_files)) })
                 }
                 if (recording || finalizing) Text(stringResource(R.string.stack_recording_excluded), color = MaterialTheme.colorScheme.tertiary)
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (files.isEmpty()) {
-                    Text(stringResource(if (chooseStills) R.string.stack_fits_empty else R.string.stack_no_recordings))
-                    if (!chooseStills) OutlinedButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing) {
+                    Text(stringResource(when {
+                        chooseStills || fitsOnly -> R.string.stack_fits_empty
+                        deepSkyLights -> R.string.stack_light_sequences_empty
+                        else -> R.string.stack_no_recordings
+                    }))
+                    if (deepSkyLights) OutlinedButton(onClick = {
+                        vm.setCaptureFrameType(null); vm.setRecordFormat("FITS"); onCamera()
+                    }, enabled = !recording && !finalizing) { Text(stringResource(R.string.stack_cal_go_fits_camera)) }
+                    else if (!chooseStills && !fitsOnly) OutlinedButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing) {
                         Text(stringResource(R.string.stack_prepare_ser))
                     }
                 } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -982,11 +1001,19 @@ internal fun stackMessage(code: String): String {
         "stack_fits_float_scale" -> R.string.stack_fits_float_scale
         "stack_fits_display_only" -> R.string.stack_fits_display_only
         "stack_fits_only_import" -> R.string.stack_fits_only_import
-        "stack_fits_disable_calibration" -> R.string.stack_fits_disable_calibration
+        "calibration_fits_raw" -> R.string.stack_cal_fits_raw
+        "calibration_fits_light" -> R.string.stack_cal_fits_light
+        "calibration_fits_single_master" -> R.string.stack_cal_fits_single_master
+        "calibration_invalid_source" -> R.string.stack_cal_fits_signal
+        "source_unreadable" -> R.string.stack_cal_unreadable
+        "calibration_fits_type" -> return stringResource(R.string.stack_cal_fits_wrong_type,
+            calibrationShortLabel(CalibrationType.valueOf(code.substringAfter(':'))))
+        "calibration_geometry_mismatch" -> R.string.stack_cal_fits_geometry
+        "calibration_settings_mismatch" -> if ("exposureUs" in code) R.string.stack_cal_dark_exposure else R.string.stack_cal_mismatch
         "calibration_busy" -> R.string.stack_cal_working
         "calibration_cancelled" -> R.string.stack_phase_cancelled
         "calibration_reset_required" -> R.string.stack_cal_locked
-        "calibration_settings_mismatch", "calibration_geometry_mismatch", "calibration_type_mismatch" -> R.string.stack_cal_mismatch
+        "calibration_type_mismatch" -> R.string.stack_cal_mismatch
         "calibration_clipped_flat", "calibration_invalid_flat_response" -> R.string.stack_cal_invalid_flat
         "calibration_ser_required", "calibration_source_format" -> R.string.stack_cal_ser_required
         "calibration_capture_changed" -> R.string.stack_cal_changed

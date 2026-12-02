@@ -35,6 +35,9 @@
     <string name="stack_cal_flat_settings">关闭自动曝光，保持增益、偏置、ROI 和合并不变。调曝光使直方图位于约 30–60%，避免过曝。有 BIAS 时建议先选好它。</string>
     <string name="stack_cal_record_steps">录制 20–50 帧 SER 后停止，回到这里选录像即可制作主校准帧。开始观测前记得恢复目标拍摄设置。</string>
     <string name="stack_cal_go_camera">设为 SER 并去拍摄</string>
+    <string name="stack_cal_go_fits_camera">设为 FITS 并去拍摄</string>
+    <string name="stack_cal_fits_record_steps">建议拍 20–50 张 FITS，再回到这里选择这一组。拍完记得恢复亮场设置。</string>
+    <string name="stack_cal_fits_flat_settings">固定增益、偏置、裁切和合并，关闭自动曝光。调整曝光，让直方图落在约 30–60%，避免过曝。</string>
     <string name="stack_cal_already_recorded">已拍好 · 选择录像</string>
     <string name="stack_cal_next">下一步</string>
     <string name="stack_cal_use_none">此类不使用校准帧</string>
@@ -59,4 +62,22 @@
     <string name="stack_cal_delete">删除主校准帧</string>
     <string name="stack_cal_delete_hint">删除此主校准帧？原始录像仍会保留。</string>
     <string name="stack_cal_in_use">请先停用此主校准帧，再删除它。</string>
+    <string name="stack_lights_ready">亮场已载入</string>
+    <string name="stack_pick_lights">从我的拍摄选亮场</string>
+    <string name="stack_import_lights">从其他位置选亮场</string>
+    <string name="stack_cal_local_fits">从我的拍摄选 FITS</string>
+    <string name="stack_cal_external_fits">从其他位置选 FITS</string>
+    <string name="stack_cal_fits_sequences">整组 FITS</string>
+    <string name="stack_light_sequences">FITS 序列 / 录像</string>
+    <string name="stack_light_sequences_empty">还没有拍摄好的 FITS 序列或 SER 录像。</string>
+    <string name="stack_cal_apply_fits">应用校准帧</string>
+    <string name="stack_cal_fits_count">已选 %1$d 项，待应用</string>
+    <string name="stack_cal_fits_wrong_type">这组文件中混入了其他类型。请只选择%1$s。</string>
+    <string name="stack_cal_fits_raw">这张图像已经处理过。要做校准，请选择相机拍下的原始帧。</string>
+    <string name="stack_cal_fits_light">亮场里混入了校准帧。请只选择拍摄目标的图像。</string>
+    <string name="stack_cal_fits_geometry">请换用与亮场分辨率、位深和彩色像素排列一致的校准帧。</string>
+    <string name="stack_cal_dark_exposure">暗场曝光时间不匹配。请换成与亮场曝光时间相同的一组，或在校准帧中停用暗场。</string>
+    <string name="stack_cal_fits_single_master">每一类请选一张已合成的主帧，或一组原始帧。</string>
+    <string name="stack_cal_fits_signal">请使用保留相机原始亮度值的校准帧。</string>
+    <string name="stack_cal_unreadable">无法读取文件，请从原位置重新选择。</string>
 </resources>

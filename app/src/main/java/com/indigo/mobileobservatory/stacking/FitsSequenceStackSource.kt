@@ -4,11 +4,9 @@ import android.graphics.Bitmap
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.media.MediaImageEditing
 import com.indigo.mobileobservatory.recording.MediaLibrary
-import com.indigo.mobileobservatory.util.FitsHeader
 import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
 import org.json.JSONArray
 
 internal interface OfflineStackSource : BufferedPlanetaryFrameSource {
@@ -48,12 +46,15 @@ internal class FitsSequenceStackSource(
     region: PixelRoi?,
     softwareBin: Int,
     target: StackTarget,
+    override val calibration: CalibrationSelection = CalibrationSelection(),
     private val checkCancelled: () -> Unit
 ) : OfflineStackSource {
-    private val layout = Layout(FitsHeaderParser.read(frames.first()))
-    override val calibration = CalibrationSelection()
+    private val layout = FitsSensorReader.Layout(FitsHeaderParser.read(frames.first()))
+    private val reader = FitsSensorReader(layout, checkCancelled)
+    private val correction = CalibrationSelection.Workspace()
+    private val unknownSettings = linkedSetOf<String>()
     override val plan = OfflineRegionPlan(layout.width, layout.height, layout.format,
-        region ?: PixelRoi(0, 0, layout.width, layout.height), algorithm, target, softwareBin)
+        region ?: PixelRoi(0, 0, layout.width, layout.height), algorithm, target, softwareBin, calibration.heapBytes, calibration.enabled)
     override val inputFormat get() = "FITS BITPIX=${layout.bitpix}"
     override val exposureSource get() = "fits_exptime_or_exposure"
     override val info = StackSourceInfo(file, layout.width, layout.height, channels, kotlin.math.abs(layout.bitpix),
@@ -63,8 +64,6 @@ internal class FitsSequenceStackSource(
     private val demosaic = DdfapdDemosaicer.Workspace()
     private var sensor = FloatArray(0)
     private var rgb = FloatArray(0)
-    private var row = ByteArray(0)
-    private var bandBytes = ByteArray(0)
     private var lastIndex = -1L
     private var lastExposure = 0.0
 
@@ -75,7 +74,7 @@ internal class FitsSequenceStackSource(
     override fun readFrameInto(index: Long, destination: FloatArray) = decode(index, destination, false)
     override fun readLuminanceInto(index: Long, destination: FloatArray) = decode(index, destination, true)
     override fun exposureSeconds(index: Long): Double =
-        if (index == lastIndex) lastExposure else exposure(FitsHeaderParser.read(frames[index.toInt()]))
+        if (index == lastIndex) lastExposure else FitsSensorReader.exposure(FitsHeaderParser.read(frames[index.toInt()]))
 
     private fun decode(index: Long, destination: FloatArray, luminance: Boolean): LinearImage {
         require(index in 0 until frameCount)
@@ -85,21 +84,30 @@ internal class FitsSequenceStackSource(
         checkCancelled()
         RandomAccessFile(frames[index.toInt()], "r").use { input ->
             val header = FitsHeaderParser.read(input)
-            val frame = Layout(header)
+            val frame = FitsSensorReader.Layout(header)
             require(frame == layout) { "stack_fits_layout" }
             require(frame.dataBytes <= input.length() - header.dataOffset) { "stack_fits_invalid" }
+            val capture = if (calibration.enabled) {
+                FitsCalibrationInput.validateLight(header, layout.geometry, calibration).also {
+                    unknownSettings += calibration.unknownWarnings(layout.geometry, it)
+                }
+            } else null
             val bin = plan.softwareBin
             for (y in 0 until height step OfflineRegionPlan.TILE) {
                 // Integer capture frames share the planner's native band budget.
                 val band = if (layout.bytes <= 2) plan.bandRegion(y) else null
-                if (band != null) readBand(input, header.dataOffset, band)
+                if (band != null) reader.readBand(input, header.dataOffset, band)
                 for (x in 0 until width step OfflineRegionPlan.TILE) {
                     val tileWidth = minOf(OfflineRegionPlan.TILE, width - x)
                     val tileHeight = minOf(OfflineRegionPlan.TILE, height - y)
                     val tile = PixelRoi(plan.region.left + x * bin, plan.region.top + y * bin,
                         tileWidth * bin, tileHeight * bin)
                     val read = plan.readRegion(tile)
-                    val raw = readTile(input, header.dataOffset, read, band)
+                    val samples = read.width * read.height * layout.planes
+                    if (sensor.size != samples) sensor = FloatArray(samples)
+                    val tileSamples = reader.readTile(input, header.dataOffset, read, band, sensor)
+                    val raw = if (capture == null) tileSamples else calibration.applyValidatedRegion(
+                        tileSamples, layout.geometry, read, correction, checkCancelled)
                     val linear = if (layout.format.isBayer) {
                         if (rgb.size != read.width * read.height * 3) rgb = FloatArray(read.width * read.height * 3)
                         LinearPixelDecoder.demosaicSensorInto(raw, layout.format, algorithm, rgb, demosaic,
@@ -131,115 +139,18 @@ internal class FitsSequenceStackSource(
                 }
             }
             lastIndex = index
-            lastExposure = exposure(header)
+            lastExposure = FitsSensorReader.exposure(header)
         }
         return LinearImage(width, height, count, destination)
     }
 
-    private fun readBand(input: RandomAccessFile, offset: Long, band: PixelRoi) {
-        val stride = Math.multiplyExact(band.width, layout.bytes)
-        val length = Math.multiplyExact(stride, Math.multiplyExact(band.height, layout.planes))
-        if (bandBytes.size != length) bandBytes = ByteArray(length)
-        for (plane in 0 until layout.planes) for (y in 0 until band.height) {
-            checkCancelled()
-            val first = ((plane.toLong() * layout.height + band.top + y) * layout.width + band.left)
-            input.seek(offset + first * layout.bytes)
-            input.readFully(bandBytes, (plane * band.height + y) * stride, stride)
-        }
-    }
-
-    private fun readTile(input: RandomAccessFile, offset: Long, region: PixelRoi, band: PixelRoi?): LinearImage {
-        val length = region.width * layout.bytes
-        if (band == null && row.size != length) row = ByteArray(length)
-        val buffer = ByteBuffer.wrap(if (band == null) row else bandBytes)
-        val samples = region.width * region.height * layout.planes
-        if (sensor.size != samples) sensor = FloatArray(samples)
-        for (plane in 0 until layout.planes) for (y in 0 until region.height) {
-            checkCancelled()
-            if (band == null) {
-                val first = ((plane.toLong() * layout.height + region.top + y) * layout.width + region.left)
-                input.seek(offset + first * layout.bytes)
-                input.readFully(row)
-                buffer.rewind()
-            } else {
-                val start = ((plane * band.height + region.top - band.top + y) * band.width + region.left - band.left)
-                buffer.position(start * layout.bytes)
-            }
-            for (x in 0 until region.width) {
-                val raw = when (layout.bitpix) {
-                    8 -> (buffer.get().toInt() and 255).toDouble()
-                    16 -> buffer.short.toDouble()
-                    32 -> buffer.int.toDouble()
-                    else -> buffer.float.toDouble()
-                }
-                val value = ((raw * layout.scale + layout.zero) / layout.white).toFloat()
-                require(value.isFinite()) { "stack_fits_invalid" }
-                require(layout.bitpix != -32 || layout.normalizedFloat || value in -1f..1f) { "stack_fits_float_scale" }
-                sensor[(y * region.width + x) * layout.planes + plane] = value
-            }
-        }
-        return LinearImage(region.width, region.height, layout.planes, sensor)
-    }
-
-    override fun calibrationMetadata() = mapOf(
+    override fun calibrationMetadata() = calibration.metadata() + mapOf(
         "sourceWidth" to info.width.toString(), "sourceHeight" to info.height.toString(),
         "sourceRegion" to JSONArray(listOf(plan.region.left, plan.region.top, plan.region.width, plan.region.height)).toString(),
-        "softwareBin" to plan.softwareBin.toString(), "processingDomain" to "linear_fits_samples_then_bin",
-        "calibrationEnabled" to "false"
+        "softwareBin" to plan.softwareBin.toString(), "processingDomain" to "linear_fits_calibrate_demosaic_then_bin",
+        "calibrationEnabled" to calibration.enabled.toString(), "calibrationWorkingBytes" to plan.calibrationOverheadBytes.toString(),
+        "calibrationUnknownSettings" to JSONArray(unknownSettings.toList()).toString()
     )
 
-    override fun close() { demosaic.release() }
-
-    private data class Layout(
-        val width: Int, val height: Int, val planes: Int, val bitpix: Int, val validBits: Int,
-        val scale: Double, val zero: Double, val format: PixelFormat, val xPhase: Int, val yPhase: Int,
-        val normalizedFloat: Boolean
-    ) {
-        constructor(header: FitsHeader) : this(
-            header.intValue("NAXIS1") ?: 0, header.intValue("NAXIS2") ?: 0,
-            if (header["NAXIS"] == "3") header.intValue("NAXIS3") ?: 0 else 1,
-            header.intValue("BITPIX") ?: 0, header.intValue("VALIDBIT") ?: 0,
-            header.doubleValue("BSCALE") ?: 1.0, header.doubleValue("BZERO") ?: 0.0,
-            format(header), (header.intValue("XBAYROFF") ?: 0) and 1, (header.intValue("YBAYROFF") ?: 0) and 1,
-            header["BUNIT"]?.equals("normalized linear", true) == true
-        ) {
-            require(header["SIMPLE"] == "T" && (header.intValue("NAXIS") ?: 0) in 2..3) { "stack_fits_invalid" }
-            require(header["EDITED"] != "T") { "stack_fits_display_only" }
-        }
-        init {
-            require(width > 0 && height > 0 && (planes == 1 || planes == 3) &&
-                bitpix in listOf(8, 16, 32, -32) && scale.isFinite() && scale != 0.0 && zero.isFinite()) { "stack_fits_invalid" }
-        }
-        val bytes = kotlin.math.abs(bitpix) / 8
-        val dataBytes = Math.multiplyExact(width.toLong() * height, (planes * bytes).toLong())
-        val white = if (bitpix == -32) 1.0 else {
-            val bits = validBits.takeIf { it in 1..bitpix } ?: bitpix
-            val effectiveBits = if (bitpix > 8 && zero == 0.0 && bits == bitpix) bits - 1 else bits
-            ((1L shl effectiveBits) - 1).toDouble() * kotlin.math.abs(scale)
-        }
-    }
-
-    companion object {
-        private fun exposure(header: FitsHeader): Double =
-            sequenceOf(header.doubleValue("EXPTIME"), header.doubleValue("EXPOSURE"))
-                .filterNotNull().firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
-
-        private fun format(header: FitsHeader): PixelFormat {
-            val eightBit = header["BITPIX"] == "8"
-            val pattern = header["BAYERPAT"]?.trim()?.uppercase()
-            if (header["NAXIS"] == "3" && header["NAXIS3"] == "3") {
-                require(pattern.isNullOrEmpty()) { "stack_fits_invalid" }
-                return if (eightBit) PixelFormat.RGB24 else PixelFormat.RGB48
-            }
-            val prefix = when (pattern) {
-                null, "" -> "MONO"
-                "RGGB" -> "BAYER_RG"
-                "GRBG" -> "BAYER_GR"
-                "GBRG" -> "BAYER_GB"
-                "BGGR" -> "BAYER_BG"
-                else -> error("stack_fits_invalid")
-            }
-            return PixelFormat.valueOf(prefix + if (eightBit) "8" else "16")
-        }
-    }
+    override fun close() { demosaic.release(); correction.release() }
 }

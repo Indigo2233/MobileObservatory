@@ -13,7 +13,7 @@
     <string name="stack_change_target_title">切换为%1$s叠加？</string>
     <string name="stack_change_target_body">停止当前任务，清空未保存的叠加与分析。已保存的文件不受影响。</string>
     <string name="stack_change_target_confirm">重置并切换</string>
-    <string name="stack_deep_sky_steps">选择 SER/PSER 录像，按星场配准并叠加。校准帧可选。</string>
+    <string name="stack_deep_sky_steps">先选拍摄目标的亮场。有暗场、平场或偏置场时，可在叠加前添加。</string>
     <string name="stack_deep_sky_start">配准并叠加深空</string>
     <string name="stack_selecting_reference">正在评估参考帧质量…</string>
     <string name="stack_deep_sky_stats">接受 %1$d 帧 · 拒收 %2$d 帧 · 已知曝光 %3$.1f 秒</string>

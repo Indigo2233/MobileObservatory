@@ -13,7 +13,7 @@
     <string name="stack_change_target_title">Switch to %1$s?</string>
     <string name="stack_change_target_body">Stop this task and clear its unsaved stack and analysis. Saved files stay available.</string>
     <string name="stack_change_target_confirm">Reset and switch</string>
-    <string name="stack_deep_sky_steps">Choose a SER/PSER recording, align the star field and stack. Calibration frames are optional.</string>
+    <string name="stack_deep_sky_steps">Choose your light frames. Add darks, flats or biases if you have them, then align and stack.</string>
     <string name="stack_deep_sky_start">Align and stack deep sky</string>
     <string name="stack_selecting_reference">Evaluating reference-frame quality…</string>
     <string name="stack_deep_sky_stats">%1$d accepted · %2$d rejected · %3$.1f s known exposure</string>

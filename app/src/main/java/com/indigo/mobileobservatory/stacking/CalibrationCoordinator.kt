@@ -3,6 +3,9 @@ package com.indigo.mobileobservatory.stacking
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.indigo.mobileobservatory.media.ExternalMediaImporter
+import com.indigo.mobileobservatory.media.ExternalMediaImportError
+import com.indigo.mobileobservatory.media.ExternalMediaImportException
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.SerEndianConvention
 import kotlinx.coroutines.*
@@ -14,9 +17,15 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
+sealed interface CalibrationChoice {
+    data class Fits(val files: List<Uri>) : CalibrationChoice
+    data class Stored(val id: String?) : CalibrationChoice
+}
+
 data class CalibrationLibraryState(
     val masters: List<CalibrationDescriptor> = emptyList(),
     val selectedIds: Map<CalibrationType, String> = emptyMap(),
+    val pendingChoices: Map<CalibrationType, CalibrationChoice> = emptyMap(),
     val busy: Boolean = false,
     val completed: Long = 0,
     val total: Long = 0,
@@ -38,7 +47,8 @@ class CalibrationCoordinator(
     private val isSourceBusy: (File) -> Boolean = { false },
     private val endian: () -> SerEndianConvention = { SerEndianConvention.COMPATIBILITY },
     private val alignment: () -> SampleAlignment = { SampleAlignment.RIGHT },
-    private val directory: File = File(app.filesDir, "stack-calibration")
+    private val directory: File = File(app.filesDir, "stack-calibration"),
+    private val validateFitsSelection: (CalibrationSelection, () -> Unit) -> Unit = { _, _ -> }
 ) : Closeable {
     private val library = CalibrationLibrary(directory)
     private val preferences = app.getSharedPreferences("stack-calibration-selection-${directory.name}", 0)
@@ -118,16 +128,111 @@ class CalibrationCoordinator(
         val ids = old.selectedIds.toMutableMap().apply { if (id == null) remove(type) else put(type, id) }
         val next = loadSelection(ids) { ensureActive() }
         ensureActive()
+        commitSelection(ids, next, old.masters)
+    }
+
+    private fun CoroutineScope.commitSelection(ids: Map<CalibrationType, String>, next: CalibrationSelection,
+                                masters: List<CalibrationDescriptor>, clearDraft: Boolean = false) {
         synchronized(monitor) {
             check(!closed) { "calibration_closed" }
+            ensureActive()
             selection = next
             preferences.edit().apply {
                 CalibrationType.values().forEach { category ->
                     ids[category]?.let { putString(category.name, it) } ?: remove(category.name)
                 }
             }.apply()
-            _state.update { it.copy(selectedIds = ids, message = "") }
+            _state.update { it.copy(selectedIds = ids, masters = masters, message = "",
+                pendingChoices = if (clearDraft) emptyMap() else it.pendingChoices) }
         }
+    }
+
+    fun stageFits(type: CalibrationType, files: List<Uri>) = stageChoice(type, CalibrationChoice.Fits(files.distinct()))
+
+    fun stageChoice(type: CalibrationType, choice: CalibrationChoice) = synchronized(monitor) {
+        if (_state.value.busy || lockReason() != null) return@synchronized
+        _state.update { it.copy(message = "", pendingChoices = if (choice is CalibrationChoice.Stored && choice.id == it.selectedIds[type])
+            it.pendingChoices - type else it.pendingChoices + (type to choice)) }
+    }
+
+    fun discardChoices() = synchronized(monitor) { if (!_state.value.busy) _state.update { it.copy(pendingChoices = emptyMap()) } }
+
+    /** Apply a whole set atomically. New raw flats use the chosen bias regardless of picker order. */
+    fun applyChoices() = change {
+        val groups = _state.value.pendingChoices
+        val ids = _state.value.selectedIds.toMutableMap()
+        val created = mutableListOf<String>()
+        val staging = File(app.cacheDir, "fits-calibration-${UUID.randomUUID()}")
+        check(staging.mkdir()) { "storage_full" }
+        var committed = false
+        try {
+            var bias = selection.bias
+            for (type in CalibrationType.values()) {
+                val choice = groups[type] ?: continue
+                ensureActive()
+                if (choice is CalibrationChoice.Stored) {
+                    if (choice.id == null) ids.remove(type) else ids[type] = choice.id
+                    if (type == CalibrationType.BIAS && groups[CalibrationType.FLAT] is CalibrationChoice.Fits) {
+                        bias = choice.id?.let { id -> selection.bias?.takeIf { it.descriptor.id == id } ?:
+                            library.load(id, memoryBudgetBytes - selection.nativeBytes) { ensureActive() } }
+                    }
+                    continue
+                }
+                val inputs = (choice as CalibrationChoice.Fits).files
+                val frames = resolveFits(inputs, staging)
+                val first = frames.first()
+                val name = when {
+                    first.parentFile == staging -> first.name.substringBeforeLast("-import-")
+                    inputs.singleOrNull()?.path == first.parent -> first.parentFile!!.name
+                    else -> first.name
+                }
+                val retainedBias = if (bias !== selection.bias) bias?.heapBytes ?: 0L else 0L
+                val master = FitsCalibrationInput.build(type, frames, name,
+                    if (type == CalibrationType.FLAT) bias else null,
+                    memoryBudgetBytes - selection.heapBytes - retainedBias,
+                    checkCancelled = { ensureActive() }, progress = { done, total ->
+                        _state.update { it.copy(completed = done, total = total) }
+                    })
+                val saved = library.save(master) { ensureActive() }
+                created += saved.id
+                ids[type] = saved.id
+                if (type == CalibrationType.BIAS) bias = master
+            }
+            val next = loadSelection(ids, bias?.takeIf { it.nativeBytes > 0 }) { ensureActive() }
+            if (next.enabled) validateFitsSelection(next) { ensureActive() }
+            val masters = library.list()
+            ensureActive()
+            commitSelection(ids, next, masters, clearDraft = true)
+            committed = true
+        } finally {
+            if (!committed) created.forEach(library::delete)
+            staging.deleteRecursively()
+        }
+    }
+
+    private suspend fun CoroutineScope.resolveFits(inputs: List<Uri>, staging: File): List<File> {
+        val files = inputs.flatMap { uri ->
+            ensureActive()
+            if (uri.scheme == "file") {
+                val file = File(requireNotNull(uri.path))
+                check(!isSourceBusy(file)) { "recording_active" }
+                if (file.isDirectory) fitsSequenceMembers(file).also { require(it.isNotEmpty()) { "stack_fits_empty" } }
+                else listOf(file)
+            } else {
+                try { listOf(ExternalMediaImporter.importFitsFrame(app, uri, staging)) }
+                catch (failure: ExternalMediaImportException) {
+                    error(when (failure.reason) {
+                        ExternalMediaImportError.NO_SPACE, ExternalMediaImportError.TOO_LARGE -> "storage_full"
+                        ExternalMediaImportError.UNSUPPORTED -> "stack_fits_only_import"
+                        ExternalMediaImportError.READ_PERMISSION -> "source_unreadable"
+                        else -> "stack_fits_invalid"
+                    })
+                }
+            }
+        }.distinct()
+        require(files.isNotEmpty() && files.all { it.isFile && it.isFitsImage() }) { "stack_fits_only_import" }
+        check(files.none { isSourceBusy(it) || it.parentFile?.let(isSourceBusy) == true }) { "recording_active" }
+        return files
     }
 
     /** Recovery must not try to read remaining broken masters before it can disable them. */
@@ -137,7 +242,7 @@ class CalibrationCoordinator(
             preferences.edit().apply {
                 CalibrationType.values().forEach { remove(it.name) }
             }.apply()
-            _state.update { it.copy(selectedIds = emptyMap(), message = "") }
+            _state.update { it.copy(selectedIds = emptyMap(), pendingChoices = emptyMap(), message = "") }
         }
     }
 
@@ -219,7 +324,8 @@ class CalibrationCoordinator(
         }
     }
 
-    private fun loadSelection(ids: Map<CalibrationType, String>, checkCancelled: () -> Unit): CalibrationSelection {
+    private fun loadSelection(ids: Map<CalibrationType, String>, extraMapped: CalibrationMaster? = null,
+                              checkCancelled: () -> Unit): CalibrationSelection {
         val descriptors = library.list().associateBy { it.id }
         val previous = selection
         val reusable = listOfNotNull(previous.bias, previous.dark, previous.flat).associateBy { it.descriptor.id }
@@ -235,9 +341,9 @@ class CalibrationCoordinator(
             previous.nativeBytes + additionalPayload <= memoryBudgetBytes) { "memory_budget" }
         var remainingPayload = memoryBudgetBytes - previous.nativeBytes
         fun load(type: CalibrationType) = ids[type]?.let {
-            val reused = reusable[it]
+            val reused = reusable[it] ?: extraMapped?.takeIf { master -> master.descriptor.id == it }
             val master = reused ?: library.load(it, maxBytes = remainingPayload, cancelCheck = checkCancelled)
-            if (reused == null) remainingPayload -= master.memoryBytes
+            if (it !in reusable) remainingPayload -= master.memoryBytes
             master
         }
         return CalibrationSelection(load(CalibrationType.BIAS), load(CalibrationType.DARK), load(CalibrationType.FLAT))

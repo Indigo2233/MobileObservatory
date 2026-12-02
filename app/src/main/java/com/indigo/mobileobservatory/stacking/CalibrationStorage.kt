@@ -18,13 +18,17 @@ internal object CalibrationJson {
         put("roiX", c.roiX ?: JSONObject.NULL); put("roiY", c.roiY ?: JSONObject.NULL)
         put("hardwareBin", c.hardwareBin ?: JSONObject.NULL); put("filter", c.filter ?: JSONObject.NULL)
         put("readout", c.readout ?: JSONObject.NULL); put("temperatureC", c.temperatureC ?: JSONObject.NULL)
+        c.hardwareBinY?.let { put("hardwareBinY", it) }
+        c.iso?.let { put("iso", it) }
+        c.rowOrder?.let { put("rowOrder", it) }
     }
     fun parseCapture(j: JSONObject): CalibrationCapture {
         fun text(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getString(k)
         fun number(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getDouble(k)
         fun integer(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getInt(k)
         return CalibrationCapture(text("camera"), number("exposureUs"), number("gain"), number("offset"),
-            integer("roiX"), integer("roiY"), integer("hardwareBin"), text("filter"), text("readout"), number("temperatureC"))
+            integer("roiX"), integer("roiY"), integer("hardwareBin"), text("filter"), text("readout"), number("temperatureC"),
+            integer("hardwareBinY"), integer("iso"), text("rowOrder"))
     }
     fun descriptor(d: CalibrationDescriptor): JSONObject = JSONObject().apply {
         put("schema", 1); put("id", d.id); put("name", d.name); put("type", d.type.name)

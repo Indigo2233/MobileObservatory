@@ -18,6 +18,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.camera.FrameData
+import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.screens.BackgroundEditor
 import com.indigo.mobileobservatory.ui.screens.StackingScreen
@@ -173,6 +176,63 @@ class StackingCalibrationUiTest {
             assertTrue(vm.stacking.calibration.state.value.selectedIds.isEmpty())
             assertEquals("SER", vm.recordFormat.value.name)
         } finally { instrumentation.runOnMainSync { store.clear() } }
+    }
+
+    @Test fun deepSkyLetsBeginnersChooseAFitsDarkAfterLoadingLights() {
+        val store = ViewModelStore()
+        lateinit var vm: CameraViewModel
+        val stamp = System.nanoTime()
+        val dir = File(app.getExternalFilesDir("captures"), "FITS").apply { mkdirs() }
+        val light = File(dir, "ui-light-$stamp.fit")
+        val dark = File(dir, "ui-dark-$stamp.fit")
+        var masterId: String? = null
+        try {
+            val raw = FrameData(ByteArray(96 * 80) { 42 }, 96, 80, PixelFormat.MONO8, 0, 0)
+            FITSWriter().write(light, raw, 1f, 10f, imageType = "LIGHT")
+            FITSWriter().write(dark, raw, 1f, 10f, imageType = "DARK")
+            instrumentation.runOnMainSync {
+                vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[CameraViewModel::class.java]
+                vm.stacking.open(StackMode.PLANETARY)
+            }
+            compose.waitUntil(10_000) { vm.stacking.calibration.state.value.initialized }
+            instrumentation.runOnMainSync {
+                vm.stacking.setTarget(StackMode.PLANETARY, StackTarget.DEEP_SKY)
+            }
+            compose.setContent { MobileObservatoryTheme { StackingScreen(vm, StackMode.PLANETARY, {}, {}) } }
+            compose.onNodeWithText(app.getString(R.string.stack_pick_lights)).performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(light.name).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(light.name).performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_load_fits_files, 1)).performClick()
+            compose.waitUntil(10_000) { vm.stacking.task.value.phase == StackTaskPhase.READY && !vm.stacking.hasPlanetaryWork() }
+            compose.onNodeWithTag("stack-deep-sky-start").performScrollTo().assertIsEnabled()
+            compose.onNodeWithTag("stack-calibration-open").performScrollTo().performClick()
+            compose.onNodeWithTag("calibration-select-DARK").performScrollTo().performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_cal_local_fits)).performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_fits_files)).performClick()
+            compose.onNodeWithText(dark.name).performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_load_fits_files, 1)).performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_cal_apply_fits)).performClick()
+            compose.waitUntil(15_000) { vm.stacking.calibration.state.value.selectedIds[CalibrationType.DARK] != null &&
+                !vm.stacking.calibration.state.value.busy }
+            masterId = vm.stacking.calibration.state.value.selectedIds[CalibrationType.DARK]
+            compose.onNodeWithTag("stack-deep-sky-start").performScrollTo().assertIsEnabled()
+            assertEquals(light, vm.stacking.task.value.source!!.file)
+            compose.onNodeWithTag("stack-calibration-open").performScrollTo().performClick()
+            compose.onNodeWithTag("calibration-select-DARK").performScrollTo().performClick()
+            compose.onNodeWithText(app.getString(R.string.stack_cal_use_none)).performClick()
+            compose.onNodeWithText(app.getString(R.string.cancel)).performClick()
+            assertEquals(masterId, vm.stacking.calibration.state.value.selectedIds[CalibrationType.DARK])
+            assertTrue(vm.stacking.calibration.state.value.pendingChoices.isEmpty())
+        } finally {
+            if (masterId != null) {
+                instrumentation.runOnMainSync { vm.stacking.calibration.selectMaster(CalibrationType.DARK, null) }
+                compose.waitUntil(10_000) { !vm.stacking.calibration.state.value.busy }
+                instrumentation.runOnMainSync { vm.stacking.calibration.deleteMaster(masterId) }
+                compose.waitUntil(10_000) { !vm.stacking.calibration.state.value.busy }
+            }
+            instrumentation.runOnMainSync { store.clear() }
+            light.delete(); dark.delete()
+        }
     }
 
     private fun screenshot(name: String) {

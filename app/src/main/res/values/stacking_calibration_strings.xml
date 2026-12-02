@@ -17,7 +17,7 @@
     <string name="stack_cal_none">None</string>
     <string name="stack_cal_title">Calibration frames</string>
     <string name="stack_cal_done">Close</string>
-    <string name="stack_cal_optional">All optional. Choose only the masters you have; empty slots do not prevent stacking.</string>
+    <string name="stack_cal_optional">All optional. Add the calibration frames you have, or stack with light frames alone.</string>
     <string name="stack_cal_bias">BIAS · Bias frames</string>
     <string name="stack_cal_dark">DARK · Dark frames</string>
     <string name="stack_cal_flat">FLAT · Flat frames</string>
@@ -35,6 +35,9 @@
     <string name="stack_cal_flat_settings">Turn auto exposure off. Keep gain, offset, ROI and bin; adjust exposure to place the histogram around 30–60%, without clipping. Select BIAS first if available.</string>
     <string name="stack_cal_record_steps">Record 20–50 frames in SER, then stop. Return here and choose the recording to build a master. Restore target settings before observing.</string>
     <string name="stack_cal_go_camera">Set SER and open camera</string>
+    <string name="stack_cal_go_fits_camera">Set FITS and open camera</string>
+    <string name="stack_cal_fits_record_steps">Aim for 20–50 FITS frames, then return here to select the group. Restore your light-frame settings afterwards.</string>
+    <string name="stack_cal_fits_flat_settings">Keep gain, offset, crop and binning fixed. Turn off auto exposure and adjust exposure to put the histogram around 30–60% without clipping.</string>
     <string name="stack_cal_already_recorded">Recorded already · choose video</string>
     <string name="stack_cal_next">Next</string>
     <string name="stack_cal_use_none">Use no master of this type</string>
@@ -59,4 +62,22 @@
     <string name="stack_cal_delete">Delete master</string>
     <string name="stack_cal_delete_hint">Delete this derived master? The original recording is kept.</string>
     <string name="stack_cal_in_use">Deselect this master before deleting it.</string>
+    <string name="stack_lights_ready">Light frames ready</string>
+    <string name="stack_pick_lights">Choose light frames from My captures</string>
+    <string name="stack_import_lights">Import light frames from elsewhere</string>
+    <string name="stack_cal_local_fits">FITS from My captures</string>
+    <string name="stack_cal_external_fits">FITS from another location</string>
+    <string name="stack_cal_fits_sequences">FITS sequences</string>
+    <string name="stack_light_sequences">FITS sequences / videos</string>
+    <string name="stack_light_sequences_empty">No completed FITS sequences or SER recordings yet.</string>
+    <string name="stack_cal_apply_fits">Apply calibration frames</string>
+    <string name="stack_cal_fits_count">%1$d selected · pending</string>
+    <string name="stack_cal_fits_wrong_type">This group contains a different frame type. Select only %1$s frames.</string>
+    <string name="stack_cal_fits_raw">This file has already been processed. To apply calibration, select the original camera frames.</string>
+    <string name="stack_cal_fits_light">This group includes a calibration frame. Select only images of your target as light frames.</string>
+    <string name="stack_cal_fits_geometry">Choose calibration frames with the same image dimensions, bit depth and colour pattern as the light frames.</string>
+    <string name="stack_cal_dark_exposure">The dark frames need the same exposure time as the light frames. Choose matching darks or turn them off.</string>
+    <string name="stack_cal_fits_single_master">Choose one finished master or a group of original frames for each type.</string>
+    <string name="stack_cal_fits_signal">Choose a linear calibration frame with its original sensor levels.</string>
+    <string name="stack_cal_unreadable">The file could not be read. Select it again from its original location.</string>
 </resources>

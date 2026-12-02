@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.stacking
 
 import android.app.Application
 import com.indigo.mobileobservatory.util.FileLogger
+import com.indigo.mobileobservatory.util.FitsHeaderParser
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Debug
@@ -210,9 +211,17 @@ class StackingCoordinator(
 
     val calibration = CalibrationCoordinator(app, scienceScope, stateLock, memoryBudgetBytes,
         lockReason = {
-            if (closed || taskRunning || sourceFile != null || analysis != null || planetaryProduct != null ||
+            val preparingFits = _offlineTarget.value == StackTarget.DEEP_SKY && _task.value.source?.fitsFiles?.isNotEmpty() == true
+            if (closed || taskRunning || (sourceFile != null && !preparingFits) || analysis != null || planetaryProduct != null ||
                 live.state.value.phase != LiveStackPhase.EMPTY) "calibration_reset_required" else null
-        }, isSourceBusy = isSourceBusy, endian = { endianConvention }, alignment = { sampleAlignment }, directory = calibrationDirectory)
+        }, isSourceBusy = isSourceBusy, endian = { endianConvention }, alignment = { sampleAlignment }, directory = calibrationDirectory,
+        validateFitsSelection = { selected, cancel ->
+            _task.value.source?.fitsFiles.orEmpty().forEach { file ->
+                cancel()
+                val header = FitsHeaderParser.read(file)
+                FitsCalibrationInput.validateLight(header, FitsSensorReader.Layout(header).geometry, selected)
+            }
+        })
 
     init {
         scope.launch { combine(live.state, task) { _, _ -> Unit }.collect { calibration.updateLock() } }
@@ -1135,6 +1144,7 @@ class StackingCoordinator(
         job.invokeOnCompletion { cause -> synchronized(stateLock) {
             if (serial == taskSerial) {
                 taskRunning = false
+                calibration.updateLock()
                 if (cause is CancellationException) failed(StackTaskPhase.CANCELLED, cause.message ?: "cancelled")
                 if (!closed && foreground) scheduleRender(activeMode, replaceRunning = false)
             }
@@ -1147,7 +1157,6 @@ class StackingCoordinator(
     }
 
     private fun checkBudget(source: OfflineStackSource) {
-        check(source is SerSource || !calibration.enabled) { "stack_fits_disable_calibration" }
         FileLogger.i("Stacking", "Offline input=${source.info.width}x${source.info.height} region=${source.plan.region} " +
             "bin=${source.plan.softwareBin} output=${source.width}x${source.height} estimate=${source.plan.workingBytes} " +
             "budget=$memoryBudgetBytes heapLimit=$heapLimitBytes target=${source.plan.target}")
@@ -1159,11 +1168,10 @@ class StackingCoordinator(
 
     fun offlinePlan(region: PixelRoi? = null, softwareBin: Int = 1): OfflineRegionPlan? {
         val info = _task.value.source ?: return null
-        val fits = info.fitsFiles.isNotEmpty()
         return runCatching { OfflineRegionPlan(info.width, info.height,
             info.sensorFormat ?: _serCfaInterpretation.value.sensorFormat(info.headerColorId, info.bits),
             region ?: PixelRoi(0, 0, info.width, info.height), _demosaicAlgorithm.value, _offlineTarget.value,
-            softwareBin, if (fits) 0 else calibration.memoryBytes, !fits && calibration.enabled) }.getOrNull()
+            softwareBin, calibration.memoryBytes, calibration.enabled) }.getOrNull()
     }
 
     private fun CoroutineScope.control() = PlanetaryControl(checkCancelled = { ensureActive() }, progress = { progress ->
@@ -1206,7 +1214,7 @@ class StackingCoordinator(
         check(frames.isNotEmpty()) { "stack_fits_empty" }
         check(frames.none(isSourceBusy)) { "recording_active" }
         return FitsSequenceStackSource(file, frames, sourceIdentity(file, frames), _demosaicAlgorithm.value,
-            region, softwareBin, _offlineTarget.value) { ensureActive() }
+            region, softwareBin, _offlineTarget.value, calibration.snapshot()) { ensureActive() }
     }
 
     private suspend fun CoroutineScope.serSource(file: File, region: PixelRoi? = null, softwareBin: Int = 1): SerSource =
