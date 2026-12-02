@@ -649,9 +649,16 @@ class ObservingUiWiringTest {
         val screen = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt"
         )
-        assertTrue(shell.contains("solarScanViewModel.cancel()"))
-        assertTrue(!screen.contains("LifecycleEventObserver"))
-        assertTrue(!screen.contains("viewModel.cancel()"))
+        val lifecycle = shell.substringAfter("val observer = LifecycleEventObserver")
+            .substringBefore("lifecycleOwner.lifecycle.addObserver(observer)")
+        val onStop = lifecycle.substringAfter("if (event == Lifecycle.Event.ON_STOP")
+            .substringBefore("if (event == Lifecycle.Event.ON_START)")
+        assertTrue("The shell must cancel solar work on backgrounding", onStop.contains("solarScanViewModel.cancel()"))
+        assertTrue("The scan page must not register another background observer", !screen.contains("LifecycleEventObserver"))
+        val reconstruction = screen.substringAfter("private fun ReconstructionTab(")
+            .substringBefore("private fun SolarSourceDialog(")
+        assertTrue("The reconstruction button must still allow manual cancellation",
+            reconstruction.contains("if (state.busy) viewModel.cancel()"))
     }
 
     @Test
@@ -816,7 +823,14 @@ class ObservingUiWiringTest {
         val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
         val mount = read("src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt")
         assertTrue(screen.contains("camera.setMountTrackingRate(MountTrackingRate.SOLAR)"))
-        assertTrue(screen.contains("val canTrial = ready && solarTracking"))
+        val mountSetup = screen.substringAfter("val mountSetupBlocker = when {").substringBefore("val timedBlocker")
+        assertTrue(mountSetup.contains("!solarTracking -> R.string.solar_hardware_tracking_required"))
+        assertTrue(screen.substringAfter("val timedBlocker =").substringBefore("val canSetRate")
+            .contains("mountSetupBlocker"))
+        val timedActions = screen.substringAfter("internal fun SolarTrialActions(")
+            .substringBefore("private fun SolarPreviewButton(")
+        assertTrue(timedActions.contains("enabled = timedBlocker == null, onClick = { onTrial(MountDirection.WEST) }"))
+        assertTrue(timedActions.contains("enabled = timedBlocker == null, onClick = { onTrial(MountDirection.EAST) }"))
         assertTrue(mount.contains("readMountTrackingLocked().rate == MountTrackingRate.SOLAR"))
     }
 
