@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="focus_curves">对焦曲线</string>
+    <string name="focus_select_star">拖框选星点</string>
+    <string name="focus_select_planet">拖框选行星</string>
+    <string name="focus_star">星点</string>
+    <string name="focus_planet">行星</string>
+    <string name="focus_apply">应用</string>
+    <string name="focus_reselect">重选目标</string>
+    <string name="focus_region_size">%1$d × %2$d px</string>
+    <string name="focus_resize">调整框大小 · %1$s</string>
+    <string name="focus_reset_curves">重置曲线</string>
+    <string name="focus_hide_curves">收起对焦曲线</string>
+    <string name="focus_finish">退出对焦辅助</string>
+    <string name="focus_zoom_crop">选区放大图</string>
+    <string name="focus_hfd">星径 ↓ (HFD)</string>
+    <string name="focus_sharpness">清晰度 ↑</string>
+    <string name="focus_peak">峰值亮度</string>
+    <string name="focus_chart_window">最近 %1$d 次测量</string>
+    <string name="focus_missing_star">未识别到星点，请检查选框或曝光。</string>
+    <string name="focus_missing_detail">未识别到细节，请检查选框或曝光。</string>
+    <string name="focus_saturated">亮部已饱和，请降低曝光或增益。</string>
+    <string name="focus_bad_frame">等待可测量的画面</string>
+    <string name="focus_wait">等待曝光</string>
+    <string name="focus_auto_exposure">自动曝光中，比较亮度请固定曝光和增益。</string>
+</resources>

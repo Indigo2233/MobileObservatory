@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import com.indigo.mobileobservatory.camera.Roi
@@ -65,7 +67,10 @@ fun LivePreview(
     nativeTile: NativePreviewTile? = null,
     onNativeRegionChanged: ((width: Int, height: Int, region: Roi?, sampleStep: Int) -> Unit)? = null,
     trackingWindow: Roi? = null,
-    trackingCenter: Offset? = null
+    trackingCenter: Offset? = null,
+    focusWindow: Roi? = null,
+    onFocusPosition: ((Float, Float) -> Unit)? = null,
+    focusPanelSize: IntSize = IntSize.Zero
 ) {
     val offsetSaver = remember {
         Saver<Offset, List<Float>>(save = { listOf(it.x, it.y) }, restore = { Offset(it[0], it[1]) })
@@ -105,11 +110,17 @@ fun LivePreview(
         viewportSize.width > 0 && viewportSize.height > 0) {
         previewFitScale(viewportSize, sourceSize, rotationDeg, preferFullWidth)
     } else 0f
-    val nativeScale = if (actualPixels) 1f else fit * scale
-    val nativeViewport = if (fit > 0f && (actualPixels || (onNativeRegionChanged != null && scale > 1f))) {
+    val choosingFocus = focusWindow != null
+    val nativeScale = if (choosingFocus) fit else if (actualPixels) 1f else fit * scale
+    val focusViewport = remember(choosingFocus, viewportSize, sourceSize, rotationDeg, flipH, flipV, fit) {
+        if (choosingFocus && fit > 0f)
+            NativePreviewViewport(viewportSize, sourceSize, rotationDeg, flipH, flipV, Offset.Zero, fit)
+        else null
+    }
+    val nativeViewport = focusViewport ?: if (fit > 0f && (actualPixels || (onNativeRegionChanged != null && scale > 1f))) {
         NativePreviewViewport(viewportSize, sourceSize, rotationDeg, flipH, flipV, offset, nativeScale)
     } else null
-    val visibleNativeRegion = nativeViewport?.visibleRegion()
+    val visibleNativeRegion = if (choosingFocus) null else nativeViewport?.visibleRegion()
     val sampleStep = visibleNativeRegion?.let { nativePreviewSampleStep(nativeScale, it) } ?: 1
     val updateRegion by rememberUpdatedState(onNativeRegionChanged)
     LaunchedEffect(sourceSize, visibleNativeRegion, sampleStep) {
@@ -117,10 +128,13 @@ fun LivePreview(
     }
     DisposableEffect(Unit) { onDispose { updateRegion?.invoke(0, 0, null, 1) } }
 
-    val transformed = bitmap != null && (actualPixels || scale != 1f || offset != Offset.Zero)
+    val transformed = !choosingFocus && bitmap != null && (actualPixels || scale != 1f || offset != Offset.Zero)
     BackHandler(enabled = transformed, onBack = resetView)
-    val zoomDescription = if (actualPixels) stringResource(R.string.preview_actual_pixels)
-        else stringResource(R.string.wf_preview_zoom, (scale * 100).roundToInt())
+    val zoomDescription = when {
+        choosingFocus && onFocusPosition == null -> stringResource(R.string.focus_zoom_crop)
+        actualPixels && !choosingFocus -> stringResource(R.string.preview_actual_pixels)
+        else -> stringResource(R.string.wf_preview_zoom, if (choosingFocus) 100 else (scale * 100).roundToInt())
+    }
     val imageDescription = stringResource(R.string.image_desc)
     val resetDescription = stringResource(R.string.fit_to_view)
     val trackingColor = ObservatoryTheme.colors.status.active
@@ -141,6 +155,8 @@ fun LivePreview(
     val currentFlipH by rememberUpdatedState(flipH)
     val currentFlipV by rememberUpdatedState(flipV)
     val canRequestDetail by rememberUpdatedState(onNativeRegionChanged != null)
+    val currentBox by rememberUpdatedState(focusWindow)
+    val moveFocus by rememberUpdatedState(onFocusPosition)
 
     Canvas(
         modifier = modifier
@@ -153,7 +169,14 @@ fun LivePreview(
                     CustomAccessibilityAction(resetDescription) { resetView(); true }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(choosingFocus, focusViewport, onFocusPosition != null) {
+                if (choosingFocus) {
+                    if (focusViewport != null && moveFocus != null) {
+                        positionFocusBox(focusViewport, currentSourceSize.width, currentSourceSize.height,
+                            { currentBox }) { x, y -> moveFocus?.invoke(x, y) }
+                    }
+                    return@pointerInput
+                }
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val sourceFit = currentFit
                     if (canRequestDetail && sourceFit > 0f) {
@@ -181,6 +204,20 @@ fun LivePreview(
     ) {
         val bmp = bitmap ?: return@Canvas
         val image = imageBitmap ?: return@Canvas
+        if (focusWindow != null && onFocusPosition == null) {
+            val tile = nativeTile?.takeIf { nativeImage != null && it.sampleStep == 1 && it.covers(focusWindow) }
+            val area = tile?.region ?: Roi(0, 0, sourceSize.width, sourceSize.height)
+            // Keep the magnified object visible beside or above the bottom-end curve panel.
+            val rightBand = focusPanelSize.width.toFloat().coerceIn(0f, size.width)
+            val bottomBand = focusPanelSize.height.toFloat().coerceIn(0f, size.height)
+            val beside = min(size.width - rightBand, size.height) > min(size.width, size.height - bottomBand)
+            inset(if (beside && layoutDirection == LayoutDirection.Rtl) rightBand else 0f, 0f,
+                if (beside && layoutDirection == LayoutDirection.Ltr) rightBand else 0f, if (beside) 0f else bottomBand) {
+                drawFocusRegion(if (tile != null) requireNotNull(nativeImage) else image,
+                    area, focusWindow, flipH, flipV, rotationDeg)
+            }
+            return@Canvas
+        }
 
         val canvasW = size.width
         val canvasH = size.height
@@ -218,7 +255,7 @@ fun LivePreview(
                                 FilterQuality.None else FilterQuality.Low
                             drawImage(image, dstSize = sourceSize, filterQuality = overviewFilter)
                         }
-                        if (tile != null && nativeImage != null) {
+                        if (!choosingFocus && tile != null && nativeImage != null) {
                             clipRect(tile.region.x.toFloat(), tile.region.y.toFloat(),
                                 (tile.region.x + tile.region.width).toFloat(), (tile.region.y + tile.region.height).toFloat()) {
                                 drawImage(nativeImage, dstOffset = IntOffset(tile.region.x, tile.region.y),
@@ -272,6 +309,13 @@ fun LivePreview(
                     trackingCenter?.let { point ->
                         drawCircle(trackingColor, stroke * 3, Offset(point.x * sx, point.y * sy), style = Stroke(stroke))
                     }
+                }
+                if (focusWindow != null) {
+                    val stroke = roiStrokeWidthPx * 1.5f / displayScale
+                    val topLeft = Offset(focusWindow.x.toFloat(), focusWindow.y.toFloat())
+                    val boxSize = androidx.compose.ui.geometry.Size(focusWindow.width.toFloat(), focusWindow.height.toFloat())
+                    drawRect(Color.Black.copy(alpha = .65f), topLeft, boxSize, style = Stroke(stroke * 2))
+                    drawRect(trackingColor, topLeft, boxSize, style = Stroke(stroke))
                 }
                 if (showCenterMarker) {
                     val cx = imgW / 2f

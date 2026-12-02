@@ -292,22 +292,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val previewPerformance: StateFlow<PreviewPerformanceStats> = previewPipeline.performance
 
     val histogram: StateFlow<HistogramData?> = frameProcessor.histogram
-    val focusScore: StateFlow<Float?> = frameProcessor.focusScore
+    internal val focusTrace get() = previewPipeline.focusAssist.state
 
     private val _focusAssistEnabled = MutableStateFlow(false)
     val focusAssistEnabled: StateFlow<Boolean> = _focusAssistEnabled.asStateFlow()
 
     private val _lp750PreviewEnabled = MutableStateFlow(false)
     val lp750PreviewEnabled: StateFlow<Boolean> = _lp750PreviewEnabled.asStateFlow()
-
-    private val _focusZoomCenter = MutableStateFlow(Pair(0.5f, 0.5f))
-    val focusZoomCenter: StateFlow<Pair<Float, Float>> = _focusZoomCenter.asStateFlow()
-
-    private val _focusZoomFactor = MutableStateFlow(3f)
-    val focusZoomFactor: StateFlow<Float> = _focusZoomFactor.asStateFlow()
-
-    private val _focusHistory = MutableStateFlow<List<Float>>(emptyList())
-    val focusHistory: StateFlow<List<Float>> = _focusHistory.asStateFlow()
 
     // Filter wheel state (delegates to FilterWheelController)
     private val fwController get() = accessoryManager.filterWheelController
@@ -1260,6 +1251,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is ConnectionState.Disconnected -> {
                         invalidatePreviewRun()
+                        closeFocusAssist()
                         cancelPendingFrameSnapshot("camera_disconnected")
                         clearDisplayedScienceFrame()
                         _showCameraCfaDialog.value = false
@@ -1391,16 +1383,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        viewModelScope.launch {
-            frameProcessor.focusScore.collect { score ->
-                if (score != null && _focusAssistEnabled.value) {
-                    val history = _focusHistory.value.toMutableList()
-                    history.add(score)
-                    if (history.size > 100) history.removeAt(0)
-                    _focusHistory.value = history
-                }
-            }
-        }
     }
 
     private val resourceCleaner by lazy {
@@ -2895,7 +2877,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             val display = CameraCfaLayout.displayFrame(processed, traits)
             val native = if (processed.data !== source.data) {
-                if (previewPipeline.nativeRequest != null) CameraCfaLayout.displayFrame(source, traits) else {
+                if (previewPipeline.needsNativeSource) CameraCfaLayout.displayFrame(source, traits) else {
                     cam.recycleBuffer(source.data)
                     null
                 }
@@ -3414,6 +3396,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun invalidateStackSettings(layoutChanged: Boolean = false, keepPlanetFraming: Boolean = false) {
         invalidatePreviewRun(keepPlanetFraming)
+        reselectFocusTarget()
         stacking.live.invalidate("settings_changed")
         scienceProvenance.clear()
         _scienceCaptureReady.value = false
@@ -4196,22 +4179,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setRotation(deg: Int) { _rotation.value = deg % 360 }
 
     fun toggleFocusAssist() {
-        val newState = !_focusAssistEnabled.value
-        _focusAssistEnabled.value = newState
-        frameProcessor.focusAssistEnabled = newState
-        if (newState) {
-            frameProcessor.resetFocusRange()
-            _focusHistory.value = emptyList()
+        if (_focusAssistEnabled.value) closeFocusAssist() else {
+            frameProcessor.focusAssistEnabled = true
+            _focusAssistEnabled.value = true
         }
     }
 
-    fun setFocusZoomCenter(nx: Float, ny: Float) {
-        _focusZoomCenter.value = Pair(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+    internal fun closeFocusAssist() {
+        _focusAssistEnabled.value = false
+        frameProcessor.focusAssistEnabled = false
+        reselectFocusTarget()
     }
 
-    fun setFocusZoomFactor(factor: Float) {
-        _focusZoomFactor.value = factor.coerceIn(2f, 6f)
+    internal fun applyFocusTarget(width: Int, height: Int, region: Roi, target: FocusTarget) {
+        if (!_focusAssistEnabled.value) return
+        val frame = capturePreviewFrame.value ?: return
+        if (frame.sourceWidth == width && frame.sourceHeight == height)
+            previewPipeline.focusAssist.apply(width, height, region, target)
     }
+
+    internal fun reselectFocusTarget() = previewPipeline.focusAssist.clear()
+    internal fun resetFocusScale() = previewPipeline.focusAssist.resetHistory()
 
     fun setFilterWheelPosition(pos: Int) {
         if (!filterWheelMoving.value && pos == filterWheelPosition.value) return

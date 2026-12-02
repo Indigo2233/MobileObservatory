@@ -115,9 +115,6 @@ class ObservingUiWiringTest {
         val tools = read(
             "src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
-        val focus = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/FocusAssistOverlay.kt"
-        )
         assertTrue(camera.contains("CameraPreviewTools("))
         assertTrue(camera.contains(".align(Alignment.BottomEnd)"))
         assertTrue(tools.contains("R.string.camera_preview_tools"))
@@ -132,8 +129,6 @@ class ObservingUiWiringTest {
         assertTrue(!tools.contains("R.string.red_night_mode"))
         assertTrue(!tools.contains("R.string.video_library"))
         assertTrue(tools.contains("if (focusAssistEnabled) menu = null"))
-        assertTrue(focus.contains(".width(220.dp)"))
-        assertTrue(focus.contains(".height(160.dp)"))
     }
 
     @Test

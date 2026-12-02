@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="focus_curves">Focus curves</string>
+    <string name="focus_select_star">Frame a star</string>
+    <string name="focus_select_planet">Frame a planet</string>
+    <string name="focus_star">Star</string>
+    <string name="focus_planet">Planet</string>
+    <string name="focus_apply">Apply</string>
+    <string name="focus_reselect">Reselect</string>
+    <string name="focus_region_size">%1$d × %2$d px</string>
+    <string name="focus_resize">Change box size · %1$s</string>
+    <string name="focus_reset_curves">Reset plots</string>
+    <string name="focus_hide_curves">Collapse focus curves</string>
+    <string name="focus_finish">Exit focus assist</string>
+    <string name="focus_zoom_crop">Magnified selection</string>
+    <string name="focus_hfd">Star size ↓ (HFD)</string>
+    <string name="focus_sharpness">Sharpness ↑</string>
+    <string name="focus_peak">Peak brightness</string>
+    <string name="focus_chart_window">Last %1$d readings</string>
+    <string name="focus_missing_star">No clear star. Check the box or exposure.</string>
+    <string name="focus_missing_detail">No detail detected. Check the box or exposure.</string>
+    <string name="focus_saturated">Saturated. Reduce exposure or gain.</string>
+    <string name="focus_bad_frame">Waiting for a usable frame</string>
+    <string name="focus_wait">Waiting for an exposure</string>
+    <string name="focus_auto_exposure">Auto exposure is on. Fix exposure and gain to compare brightness.</string>
+</resources>

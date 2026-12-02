@@ -20,6 +20,43 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PreviewPipelineLifecycleInstrumentedTest {
+    @Test fun appliedFocusReadsTheUnbinnedSensorRegionAndPublishesItsNativeDetail() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val pipeline = PreviewPipeline(scope, FrameProcessor().apply { autoStretchEnabled = false }, 30, nativePixels = true)
+        val raw = ByteArray(128 * 96) { index ->
+            val dx = index % 128 - 91
+            val dy = index / 128 - 66
+            (8 + 200 * kotlin.math.exp(-(dx * dx + dy * dy) / 15.0)).toInt().toByte()
+        }
+        val source = FrameData(raw, 128, 96, PixelFormat.MONO8, 3, 4)
+        val overview = source.copy(data = ByteArray(64 * 48), width = 64, height = 48)
+        val region = Roi(71, 46, 40, 40)
+        try {
+            pipeline.start()
+            assertFalse(pipeline.needsNativeSource)
+            pipeline.focusAssist.apply(128, 96, region, FocusTarget.STAR)
+            assertTrue(pipeline.needsNativeSource)
+            pipeline.submit(overview, sourceWidth = 128, sourceHeight = 96, nativeSource = source)
+            val rendered = withTimeout(5_000) { pipeline.frame.first { it?.nativeTile != null } }!!
+            assertEquals(64, rendered.bitmap.width)
+            val detail = checkNotNull(rendered.nativeTile)
+            assertEquals(region, detail.region)
+            assertTrue(android.graphics.Color.red(detail.bitmap.getPixel(20, 20)) > 150)
+            val reading = pipeline.focusAssist.state.value.samples.single()
+            assertNull(reading.issue)
+            assertTrue(checkNotNull(reading.detail) > 0f)
+            assertTrue(checkNotNull(reading.brightnessPercent) > 50f)
+            pipeline.stop()
+            assertFalse(pipeline.needsNativeSource)
+            assertEquals(FocusTrace(), pipeline.focusAssist.state.value)
+        } finally {
+            pipeline.close()
+            scope.cancel()
+            job.children.toList().joinAll()
+        }
+    }
+
     @Test fun movingViewportRendersTheRetainedFullFrameWithoutRestartingTheStream() = runBlocking {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Default)

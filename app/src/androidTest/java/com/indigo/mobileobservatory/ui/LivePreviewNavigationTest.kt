@@ -3,7 +3,9 @@ package com.indigo.mobileobservatory.ui
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
@@ -13,14 +15,19 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -42,6 +49,50 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LivePreviewNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun focusBoxMapsTapsAndDragsThroughRotationFlipAndLetterbox() {
+        val bitmap = Bitmap.createBitmap(120, 60, Bitmap.Config.ARGB_8888)
+        val moved = AtomicReference<Offset?>()
+        compose.setContent {
+            Box(Modifier.size(200.dp)) {
+                LivePreview(bitmap, rotationDeg = 90, flipH = true, nativeSourceSize = IntSize(240, 120),
+                    focusWindow = Roi(96, 36, 48, 48),
+                    onFocusPosition = { x, y -> moved.set(Offset(x, y)) }, modifier = Modifier.testTag("preview"))
+            }
+        }
+        val preview = compose.onNodeWithTag("preview")
+        preview.performTouchInput { click(Offset(width * .05f, height * .25f)) }
+        assertEquals(null, moved.get())
+        preview.performTouchInput { click(Offset(width * .6f, height * .75f)) }
+        assertEquals(.75f, requireNotNull(moved.get()).x, .01f)
+        assertEquals(.70f, requireNotNull(moved.get()).y, .01f)
+        preview.performTouchInput { swipe(center, Offset(width * .90f, height * .2f), 300) }
+        assertEquals(.2f, requireNotNull(moved.get()).x, .01f)
+        assertEquals(.8f, requireNotNull(moved.get()).y, .01f)
+    }
+
+    @Test
+    fun appliedFocusMagnifiesSelectedNativePixelsInTheMainPreview() {
+        val overview = Bitmap.createBitmap(60, 30, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.BLUE)
+        }
+        val region = Roi(78, 16, 16, 16)
+        val detail = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.GREEN)
+            for (y in 0 until 16) for (x in 0 until 8) setPixel(x, y, android.graphics.Color.RED)
+        }
+        compose.setContent {
+            Box(Modifier.size(160.dp)) {
+                LivePreview(overview, flipH = true, nativeSourceSize = IntSize(120, 60),
+                    focusWindow = region, nativeTile = NativePreviewTile(detail, region),
+                    modifier = Modifier.testTag("preview"))
+            }
+        }
+        val pixels = compose.onNodeWithTag("preview").captureToImage().toPixelMap()
+        assertEquals(1f, pixels[pixels.width / 4, pixels.height / 2].green, .02f)
+        assertEquals(1f, pixels[pixels.width * 3 / 4, pixels.height / 2].red, .02f)
+    }
 
     @Test
     fun backFromZoomReturnsToNormalBeforeLeavingTheWorkspace() {
@@ -99,6 +150,12 @@ class LivePreviewNavigationTest {
 
     @Test fun actualPixelsButtonIsNextToFitAndRequestsOneSourcePixelPerScreenPixel() {
         val overview = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        val pattern = Bitmap.createBitmap(3, 1, Bitmap.Config.ARGB_8888).apply {
+            setPixel(0, 0, android.graphics.Color.RED)
+            setPixel(1, 0, android.graphics.Color.GREEN)
+            setPixel(2, 0, android.graphics.Color.BLUE)
+        }
+        val referenceImage = pattern.asImageBitmap()
         val region = AtomicReference<Roi?>()
         val sampling = AtomicReference<Int>()
         var tile by mutableStateOf<NativePreviewTile?>(null)
@@ -106,7 +163,7 @@ class LivePreviewNavigationTest {
         var fit by mutableStateOf(0)
         compose.setContent {
             MaterialTheme {
-                Box {
+                Column {
                     Box(Modifier.size(100.dp)) {
                         LivePreview(overview, resetTrigger = fit, nativeTrigger = actual,
                             nativeSourceSize = IntSize(2048, 2048), nativeTile = tile,
@@ -114,6 +171,12 @@ class LivePreviewNavigationTest {
                                 sampling.set(step)
                                 region.set(visible)
                             }, modifier = Modifier.testTag("preview"))
+                    }
+                    // PixelCopy includes the device's output color transform. Capture the same
+                    // three pixels with no preview transform to compare like-for-like colors.
+                    Canvas(Modifier.size(100.dp, 8.dp).testTag("pixel-reference")) {
+                        drawImage(referenceImage, dstOffset = IntOffset(5, 2),
+                            dstSize = IntSize(3, 1), filterQuality = FilterQuality.None)
                     }
                     CameraPreviewTools(connected = true, showPanel = false, showOverlayPanel = false,
                         focusAssistEnabled = false, showCenterMarker = false, lp750Enabled = false,
@@ -144,20 +207,21 @@ class LivePreviewNavigationTest {
         val y = bounds.height * 3 / 4
         compose.runOnIdle {
             val visible = checkNotNull(region.get())
-            val pattern = Bitmap.createBitmap(3, 1, Bitmap.Config.ARGB_8888)
-            pattern.setPixel(0, 0, android.graphics.Color.RED)
-            pattern.setPixel(1, 0, android.graphics.Color.GREEN)
-            pattern.setPixel(2, 0, android.graphics.Color.BLUE)
             tile = NativePreviewTile(pattern, Roi(visible.x + x, visible.y + y, 3, 1))
         }
         val pixels = preview.captureToImage().toPixelMap()
-        listOf(Color.Red, Color.Green, Color.Blue).forEachIndexed { index, expected ->
+        val reference = compose.onNodeWithTag("pixel-reference").captureToImage().toPixelMap()
+        listOf(Color.Red, Color.Green, Color.Blue).forEachIndexed { index, source ->
+            val expected = reference[5 + index, 2]
             val actualColor = pixels[x + index, y]
-            // Allow screenshot color quantization while checking adjacent physical pixels.
+            val message = "pixel $index source=$source reference=$expected native=$actualColor"
+            // The independent control must resolve three distinct adjacent primaries.
+            org.junit.Assert.assertTrue(message, (expected.red > .5f) == (source == Color.Red) &&
+                (expected.green > .5f) == (source == Color.Green) && (expected.blue > .5f) == (source == Color.Blue))
             val tolerance = 4f / 255f
-            assertEquals(expected.red, actualColor.red, tolerance)
-            assertEquals(expected.green, actualColor.green, tolerance)
-            assertEquals(expected.blue, actualColor.blue, tolerance)
+            assertEquals(message, expected.red, actualColor.red, tolerance)
+            assertEquals(message, expected.green, actualColor.green, tolerance)
+            assertEquals(message, expected.blue, actualColor.blue, tolerance)
         }
         fitButton.performClick()
         compose.waitUntil(5_000) { region.get() == null }

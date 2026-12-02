@@ -118,13 +118,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     val vulkanBayerStatus get() = bayerGpu.status
     internal fun setPreviewStreamActive(active: Boolean) = bayerGpu.setStreamActive(active)
 
-    private val _focusScore = MutableStateFlow<Float?>(null)
-    val focusScore: StateFlow<Float?> = _focusScore.asStateFlow()
-
-    var focusAssistEnabled: Boolean = false
-    private var focusScoreMin = Float.MAX_VALUE
-    private var focusScoreMax = Float.MIN_VALUE
-    private var lastFocusComputeMs = 0L
+    @Volatile var focusAssistEnabled: Boolean = false
 
     var autoStretchEnabled: Boolean = true
     /** Guide Bayer previews use 2×2 cell means; delivered RGB uses unbalanced luminance. */
@@ -332,14 +326,6 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
 
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
 
-        if (focusAssistEnabled) {
-            val now = System.currentTimeMillis()
-            if (now - lastFocusComputeMs >= 200) {
-                lastFocusComputeMs = now
-                _focusScore.value = computeFocusScore(preview)
-            }
-        }
-
         return bitmap
     }
 
@@ -371,99 +357,6 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
         cachedW = 0
         cachedH = 0
         nextBitmapIndex = 0
-    }
-
-    fun computeFocusScore(frame: FrameData): Float {
-        val w = frame.width
-        val h = frame.height
-        if (w < 5 || h < 5) return 0f
-
-        if (frame.pixelFormat == PixelFormat.RGB24) {
-            return computeRgbLumaFocusScore(frame, bytesPerPixel = 3, valueShift = 0)
-        }
-        if (frame.pixelFormat == PixelFormat.RGB48) {
-            return computeRgbLumaFocusScore(frame, bytesPerPixel = 6, valueShift = 8)
-        }
-
-        val data = frame.data
-        val is10 = frame.pixelFormat.is10bit
-        val step = 4
-        var sumL = 0.0
-        var sumL2 = 0.0
-        var count = 0
-
-        for (y in 2 until h - 2 step step) {
-            for (x in 2 until w - 2 step step) {
-                val c = getRawPixel(data, x, y, w, is10)
-                val l = getRawPixel(data, x - 1, y, w, is10)
-                val r = getRawPixel(data, x + 1, y, w, is10)
-                val t = getRawPixel(data, x, y - 1, w, is10)
-                val b = getRawPixel(data, x, y + 1, w, is10)
-                val lap = (4 * c - l - r - t - b).toDouble()
-                sumL += lap
-                sumL2 += lap * lap
-                count++
-            }
-        }
-
-        if (count == 0) return 0f
-        val mean = sumL / count
-        val variance = (sumL2 / count - mean * mean).toFloat().coerceAtLeast(0f)
-
-        if (variance < focusScoreMin) focusScoreMin = variance
-        if (variance > focusScoreMax) focusScoreMax = variance
-        val range = focusScoreMax - focusScoreMin
-        return if (range > 0f) ((variance - focusScoreMin) / range * 100f) else 50f
-    }
-
-    private fun computeRgbLumaFocusScore(frame: FrameData, bytesPerPixel: Int, valueShift: Int): Float {
-        val w = frame.width
-        val h = frame.height
-        val data = frame.data
-        val step = 4
-        var sumL = 0.0
-        var sumL2 = 0.0
-        var count = 0
-        fun luma(x: Int, y: Int): Int {
-            val base = (y * w + x) * bytesPerPixel
-            val r: Int
-            val g: Int
-            val b: Int
-            if (bytesPerPixel >= 6) {
-                if (base + 5 >= data.size) return 0
-                r = (data[base].toInt() and 0xFF) or ((data[base + 1].toInt() and 0xFF) shl 8)
-                g = (data[base + 2].toInt() and 0xFF) or ((data[base + 3].toInt() and 0xFF) shl 8)
-                b = (data[base + 4].toInt() and 0xFF) or ((data[base + 5].toInt() and 0xFF) shl 8)
-            } else {
-                if (base + 2 >= data.size) return 0
-                r = data[base].toInt() and 0xFF
-                g = data[base + 1].toInt() and 0xFF
-                b = data[base + 2].toInt() and 0xFF
-            }
-            return ((r * 299 + g * 587 + b * 114) / 1000) shr valueShift
-        }
-        for (y in 2 until h - 2 step step) {
-            for (x in 2 until w - 2 step step) {
-                val c = luma(x, y)
-                val lap = (4 * c - luma(x - 1, y) - luma(x + 1, y) - luma(x, y - 1) - luma(x, y + 1)).toDouble()
-                sumL += lap
-                sumL2 += lap * lap
-                count++
-            }
-        }
-        if (count == 0) return 0f
-        val mean = sumL / count
-        val variance = (sumL2 / count - mean * mean).toFloat().coerceAtLeast(0f)
-        if (variance < focusScoreMin) focusScoreMin = variance
-        if (variance > focusScoreMax) focusScoreMax = variance
-        val range = focusScoreMax - focusScoreMin
-        return if (range > 0f) ((variance - focusScoreMin) / range * 100f) else 50f
-    }
-
-    fun resetFocusRange() {
-        focusScoreMin = Float.MAX_VALUE
-        focusScoreMax = Float.MIN_VALUE
-        _focusScore.value = null
     }
 
     fun resetBitShiftDetection(forceDeclaredLayout: Boolean = false) {
