@@ -14,7 +14,7 @@ class FitsSequenceWriterTest {
     fun `writes each frame as its own FITS file without close`() {
         val dir = Files.createTempDirectory("indigo-fits-seq").toFile()
         try {
-            val writer = FitsSequenceWriter(dir)
+            val writer = FitsSequenceWriter(dir, imageType = "DARK")
             writer.exposureSeconds = 0.01f
             writer.gain = 100f
             writer.open()
@@ -28,6 +28,10 @@ class FitsSequenceWriterTest {
             assertEquals(2, writer.currentFrameCount)
             val header = first.readBytes().decodeToString()
             assertTrue(header.contains("SIMPLE"))
+            for (file in listOf(first, second)) {
+                val card = file.readBytes().decodeToString().chunked(80).single { it.startsWith("IMAGETYP") }
+                assertTrue(card.contains("'DARK'"))
+            }
             assertTrue(header.contains("END"))
         } finally {
             dir.deleteRecursively()

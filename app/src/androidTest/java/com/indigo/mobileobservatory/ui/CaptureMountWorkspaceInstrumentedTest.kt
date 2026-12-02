@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -90,6 +91,125 @@ class CaptureMountWorkspaceInstrumentedTest {
     private fun togglePad() {
         compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
         compose.onNodeWithTag("capture-mount-pad-toggle").performClick()
+    }
+
+    @Test fun captureMenusShareTargetsAndFrameTypeSurvivesAChangeOfSubject() {
+        app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+            .edit().remove("pointing_camera_source").commit()
+        val tools = compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools))
+        val choose = app.getString(R.string.wf_choose_target)
+        val jupiter = app.getString(R.string.capture_target_jupiter)
+        val light = app.getString(R.string.capture_frame_light)
+        val dark = app.getString(R.string.capture_target_dark)
+        val frameType = compose.onNodeWithTag("record-frame-type")
+        val subject = compose.onNodeWithTag("record-target-selector")
+        assertNull(vm.captureSelection.value.targetName)
+
+        // The chooser also works before the camera is connected.
+        tools.performClick()
+        compose.onNodeWithText(choose).performClick()
+        val results = compose.onNodeWithTag("target-results")
+        val solarChip = compose.onNodeWithText(app.getString(R.string.target_library_solar_system))
+        val deepSkyChip = compose.onNodeWithText(app.getString(R.string.target_library_all_deep_sky))
+        val guide = app.getString(R.string.target_library_guide)
+        val jupiterRow = compose.onNode(hasText(jupiter) and hasAnyAncestor(hasTestTag("target-results")))
+        deepSkyChip.assertIsSelected()
+        assertTrue(solarChip.getUnclippedBoundsInRoot().right <= deepSkyChip.getUnclippedBoundsInRoot().left)
+        jupiterRow.assertDoesNotExist()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText(guide).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText(guide).onFirst().assertIsDisplayed()
+        solarChip.performClick().assertIsSelected()
+        jupiterRow.assertIsDisplayed().assertHasClickAction()
+        val rowWidth = jupiterRow.getUnclippedBoundsInRoot().width.value
+        assertEquals(results.getUnclippedBoundsInRoot().width.value, rowWidth, 1f)
+        val saturnRow = compose.onNodeWithText(app.getString(R.string.capture_target_saturn)).assertIsDisplayed()
+        val afterJupiter = jupiterRow.getUnclippedBoundsInRoot().bottom.value
+        assertEquals("Solar filter should show adjacent planet cards", 8f,
+            saturnRow.getUnclippedBoundsInRoot().top.value - afterJupiter, 1f)
+        val moon = app.getString(R.string.capture_target_moon)
+        results.performScrollToNode(hasText(moon))
+        compose.onNodeWithText(moon).assertTextContains(app.getString(R.string.target_library_satellite))
+        compose.onNode(hasSetTextAction()).performTextInput("jUpItEr")
+        deepSkyChip.performClick().assertIsSelected()
+        assertEquals("", compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        solarChip.performClick()
+        compose.onNode(hasSetTextAction()).assertTextContains("jUpItEr")
+        jupiterRow.assertIsDisplayed().performClick()
+        connect()
+        frameType.assertTextContains(light)
+        subject.assertTextContains(jupiter)
+        frameType.performClick()
+        compose.onNodeWithText(dark).performClick()
+        assertEquals("DARK", vm.captureSelection.value.fileLabel)
+
+        subject.performClick()
+        deepSkyChip.assertIsSelected()
+        solarChip.performClick()
+        jupiterRow.assertContentDescriptionContains(app.getString(R.string.selected_target))
+        deepSkyChip.performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("M42")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        val orion = hasText("M 42 ·", substring = true)
+        compose.waitUntil(15_000) { compose.onAllNodes(orion).fetchSemanticsNodes().isNotEmpty() }
+        results.performScrollToNode(orion)
+        val guideButton = compose.onNode(hasText(guide) and hasAnyAncestor(orion))
+        val guideBounds = guideButton.performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        val info = compose.onAllNodesWithTag("target-result-details", useUnmergedTree = true).onFirst().getUnclippedBoundsInRoot()
+        val actions = compose.onAllNodesWithTag("target-result-actions", useUnmergedTree = true).onFirst().getUnclippedBoundsInRoot()
+        assertTrue("Actions must stay to the right of the catalog information", actions.left >= info.right)
+        assertEquals(info.top.value + info.height.value / 2, actions.top.value + actions.height.value / 2, 1f)
+        val title = compose.onNode(orion, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val type = compose.onNodeWithText(app.getString(R.string.catalog_type_cluster_nebula), useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        if (info.width.value >= title.width.value + type.width.value + 7f) {
+            assertTrue("A short catalog type belongs beside the name", type.left >= title.right && type.top < title.bottom)
+        }
+        val sequence = compose.onAllNodes(hasText(app.getString(R.string.sequence_add_from_star_map)) and hasAnyAncestor(orion))
+        if (sequence.fetchSemanticsNodes().isNotEmpty()) {
+            val add = sequence.onFirst().getUnclippedBoundsInRoot()
+            assertTrue(guideBounds.height.value >= 47.5f && add.height.value >= 47.5f)
+            if (rowWidth < 520f) {
+                assertTrue("The phone layout puts Guide above Add to sequence", guideBounds.bottom <= add.top)
+                assertEquals(guideBounds.left.value + guideBounds.width.value / 2,
+                    add.left.value + add.width.value / 2, 1f)
+            } else {
+                assertTrue(add.left >= guideBounds.right)
+            }
+            sequence.onFirst().performTouchInput { click() }
+            compose.waitUntil(5_000) { vm.sequenceSkyPick.value?.name?.startsWith("M 42 ·") == true }
+            results.assertIsDisplayed()
+            assertEquals("Jupiter", vm.captureSelection.value.targetName)
+        }
+        compose.onNode(orion, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        compose.waitUntil(5_000) { vm.captureSelection.value.targetName?.startsWith("M 42 ·") == true }
+        frameType.assertTextContains(dark)
+        subject.assertTextContains("M 42 ·", substring = true)
+
+        compose.runOnIdle { compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitUntil(5_000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+        frameType.performClick()
+        compose.onNodeWithText(light).performClick()
+        assertTrue(vm.captureSelection.value.fileLabel.startsWith("M 42 ·"))
+        tools.performClick()
+        compose.onNode(hasText(choose) and orion).performClick()
+        deepSkyChip.assertIsSelected()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        subject.assertTextContains("M 42 ·", substring = true)
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).assertIsDisplayed()
+        subject.performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("M42")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitUntil(15_000) { compose.onAllNodes(orion).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasText(guide) and hasAnyAncestor(orion)).performScrollTo().performClick()
+        val phoneSource = hasText(app.getString(R.string.wfp_source_phone)) and hasClickAction()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(phoneSource or hasTestTag("push-task-target")).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (compose.onAllNodes(phoneSource).fetchSemanticsNodes().isNotEmpty()) compose.onNode(phoneSource).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("push-task-target").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("push-task-target").assertIsDisplayed().assertTextContains("M 42 ·", substring = true)
     }
 
     @Test fun virtualPlanetCorrectionUsesTheMainCameraAndKeepsRecording() {

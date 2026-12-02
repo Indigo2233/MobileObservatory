@@ -10,7 +10,7 @@
     <string name="wf_videos">录像</string>
     <string name="wf_media_empty">拍摄的照片、录像和保存的叠加结果会显示在这里。</string>
     <string name="wf_go_capture">前往拍摄</string>
-    <string name="wf_choose_target">选择观测目标</string>
+    <string name="wf_choose_target">选择目标</string>
     <string name="wf_preparation">观测准备</string>
     <string name="wf_pointing_setup">指向相机校准</string>
     <string name="wf_pointing_unavailable">手机与镜筒标定尚未接入。当前手机引导为实验功能，不能验证镜筒指向。</string>

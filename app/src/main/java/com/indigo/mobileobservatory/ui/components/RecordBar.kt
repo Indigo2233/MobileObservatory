@@ -1,15 +1,10 @@
 package com.indigo.mobileobservatory.ui.components
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -17,6 +12,8 @@ import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -27,71 +24,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.R
-import com.indigo.mobileobservatory.camera.CaptureTargetNames
+import com.indigo.mobileobservatory.camera.CaptureSelection
+import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.util.ImageUtils
 
-@Composable
-private fun FormatToggle(
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(6.dp)
-    val activeColor = MaterialTheme.colorScheme.primary
-    val activeBg = MaterialTheme.colorScheme.primaryContainer
-    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-    val inactiveBg = Color.Transparent
-
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), shape)
-            .height(40.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        options.forEachIndexed { index, option ->
-            if (index > 0) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                )
-            }
-            val isActive = option == selected
-            Box(
-                modifier = Modifier
-                    .background(if (isActive) activeBg else inactiveBg)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Tab
-                    ) { onSelect(option) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    option,
-                    fontSize = 12.sp,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isActive) activeColor else inactiveColor
-                )
-            }
-        }
-    }
-}
 
 enum class RecordLimitType { NONE, FRAMES, TIME }
 data class RecordLimit(val type: RecordLimitType, val value: Int) {
@@ -267,7 +214,6 @@ private fun RecordLimitSelector(
     var expanded by remember { mutableStateOf(false) }
     var customFrames by remember { mutableStateOf(false) }
     var customDuration by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(6.dp)
 
     if (customFrames) CustomFrameLimitDialog(
         initial = limit,
@@ -281,32 +227,12 @@ private fun RecordLimitSelector(
     )
     
     Box {
-        Box(
-            modifier = Modifier
-                .clip(shape)
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button
-                ) { expanded = true }
-                .height(40.dp)
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.limit_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    limit.displayText(),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (limit.type == RecordLimitType.NONE) 
-                        MaterialTheme.colorScheme.onSurfaceVariant 
-                    else MaterialTheme.colorScheme.primary
-                )
-            }
-        }
+        CaptureSetting(
+            label = stringResource(R.string.limit_label),
+            value = limit.displayText(),
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("record-limit")
+        )
         
         DropdownMenu(
             expanded = expanded,
@@ -400,36 +326,100 @@ private fun RecordLimitSelector(
 }
 
 @Composable
-private fun TargetSelector(targetName: String, onTargetNameChange: (String) -> Unit) {
+private fun FrameTypeSelector(
+    frameType: CalibrationType?, enabled: Boolean, onFrameType: (CalibrationType?) -> Unit, modifier: Modifier
+) {
     var expanded by remember { mutableStateOf(false) }
-    val normalizedTarget = CaptureTargetNames.canonical(targetName)
-    val targets = CaptureTargetNames.solarSystemTargets + CaptureTargetNames.calibrationTargets
-    val choices = if (normalizedTarget !in targets) listOf(normalizedTarget) + targets else targets
-    Box {
-        OutlinedButton(
+    Box(modifier) {
+        CaptureSetting(
+            label = stringResource(R.string.capture_frame_type_label),
+            value = frameTypeLabel(frameType),
             onClick = { expanded = true },
-            modifier = Modifier.height(34.dp).testTag("record-target-selector"),
-            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp)
-        ) {
-            Text("${stringResource(R.string.target_label)} ${targetDisplayName(normalizedTarget)}", maxLines = 1, fontSize = 12.sp)
-        }
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().testTag("record-frame-type")
+        )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             PopupWindowBackHandler(enabled = expanded) { expanded = false }
-            choices.forEach { target ->
-                DropdownMenuItem(text = { Text(targetDisplayName(target)) }, onClick = {
-                    onTargetNameChange(target)
+            (listOf(null) + CalibrationType.entries).forEach { type ->
+                DropdownMenuItem(text = { Text(frameTypeLabel(type)) }, onClick = {
+                    onFrameType(type)
                     expanded = false
-                })
+                }, trailingIcon = { if (frameType == type) Icon(Icons.Default.Check, null) })
             }
         }
     }
 }
 
+/** The caption and current value share one touch target. Long subject names cannot displace adjacent controls. */
 @Composable
-private fun targetDisplayName(code: String): String = when (code) {
-    "BIAS" -> stringResource(R.string.capture_target_bias)
-    "DARK" -> stringResource(R.string.capture_target_dark)
-    "FLAT" -> stringResource(R.string.capture_target_flat)
+private fun CaptureSetting(
+    label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier,
+    enabled: Boolean = true, opensLibrary: Boolean = false
+) {
+    val colors = MaterialTheme.colorScheme
+    val clickLabel = if (opensLibrary) stringResource(R.string.wf_choose_target) else null
+    val button = modifier.clip(MaterialTheme.shapes.small)
+        .clickable(enabled = enabled, role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
+        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 2.dp)
+    val captionColor = if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.38f)
+    val valueColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f)
+    val arrow = if (opensLibrary) Icons.Default.ChevronRight else Icons.Default.ExpandMore
+    Column(
+        modifier = button,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = captionColor, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(arrow, contentDescription = null, modifier = Modifier.size(14.dp), tint = captionColor)
+        }
+        Text(value, style = MaterialTheme.typography.labelLarge,
+            color = valueColor,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun CaptureSettingsLayout(
+    modifier: Modifier,
+    limitValue: String,
+    subjectControls: @Composable RowScope.() -> Unit,
+    outputControls: @Composable RowScope.() -> Unit
+) {
+    BoxWithConstraints(modifier.testTag("record-settings")) {
+        val density = LocalDensity.current
+        val fontScale = density.fontScale.coerceAtLeast(1f)
+        val limitText = rememberTextMeasurer().measure(limitValue, MaterialTheme.typography.labelLarge, maxLines = 1)
+        val limitWidth = maxOf(48.dp * fontScale, with(density) { limitText.size.width.toDp() } + 4.dp)
+        // Four weighted cells (the subject gets 1.4 shares) and the full, possibly custom, limit.
+        val minWidthForOneRow = 52.dp * fontScale * (3f + SUBJECT_WEIGHT) + limitWidth
+        if (maxWidth < minWidthForOneRow) {
+            Column {
+                Row(Modifier.fillMaxWidth(), content = subjectControls)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = outputControls)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                subjectControls()
+                outputControls()
+            }
+        }
+    }
+}
+
+private const val SUBJECT_WEIGHT = 1.4f
+
+@Composable
+private fun frameTypeLabel(type: CalibrationType?): String = stringResource(when (type) {
+    null -> R.string.capture_frame_light
+    CalibrationType.BIAS -> R.string.capture_target_bias
+    CalibrationType.DARK -> R.string.capture_target_dark
+    CalibrationType.FLAT -> R.string.capture_target_flat
+})
+
+@Composable
+internal fun captureTargetDisplayName(code: String): String = when (code) {
     "Jupiter" -> stringResource(R.string.capture_target_jupiter)
     "Saturn" -> stringResource(R.string.capture_target_saturn)
     "Mars" -> stringResource(R.string.capture_target_mars)
@@ -437,22 +427,22 @@ private fun targetDisplayName(code: String): String = when (code) {
     "Mercury" -> stringResource(R.string.capture_target_mercury)
     "Moon" -> stringResource(R.string.capture_target_moon)
     "Sun" -> stringResource(R.string.capture_target_sun)
-    "" -> "—"
     else -> code
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 fun RecordBar(
     isRecording: Boolean,
     frameCount: Int,
     durationMs: Long,
     bytesWritten: Long,
-    targetName: String,
+    selection: CaptureSelection,
     captureFormatLabel: String,
     recordFormatLabel: String,
     recordLimit: RecordLimit,
-    onTargetNameChange: (String) -> Unit,
+    selectionEditable: Boolean,
+    onFrameType: (CalibrationType?) -> Unit,
+    onChooseTarget: () -> Unit,
     onStartRecord: () -> Unit,
     onStopRecord: () -> Unit,
     onCapture: () -> Unit,
@@ -460,7 +450,8 @@ fun RecordBar(
     onSelectRecordFormat: (String) -> Unit,
     onSelectRecordLimit: (RecordLimit) -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
+    portrait: Boolean,
+    panelExpanded: Boolean,
     onOpenLibrary: () -> Unit = {},
     isFinalizing: Boolean = false,
     liveFrameCount: Int? = null,
@@ -468,155 +459,80 @@ fun RecordBar(
     limitPaused: Boolean = false,
     onContinueWithoutLimit: () -> Unit = {}
 ) {
-    if (compact) {
-        Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 4.dp)) {
+    val actions: @Composable () -> Unit = {
+        OutlinedIconButton(onClick = onCapture, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Camera, stringResource(R.string.capture_desc), Modifier.size(22.dp))
+        }
+        OutlinedIconButton(onClick = if (isRecording) onStopRecord else onStartRecord,
+            enabled = !isFinalizing, modifier = Modifier.size(48.dp)) {
+            if (isFinalizing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            else Icon(if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                stringResource(if (isRecording) R.string.stop_recording else R.string.start_recording),
+                Modifier.size(30.dp), tint = MaterialTheme.colorScheme.error)
+        }
+    }
+    if (!portrait && !panelExpanded) {
+        Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+            .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
+            if (isRecording) Text(ImageUtils.formatDuration(durationMs), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (isFinalizing) Text(stringResource(R.string.recording_finishing), Modifier.testTag("record-finalizing"),
+                style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            actions()
+        }
+        return
+    }
+    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+        if (!portrait) Divider()
+        // When the right panel is short or text is large, keep the shutter row pinned.
+        val settingsSpace = if (portrait) Modifier else Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+        Column(settingsSpace.fillMaxWidth().padding(horizontal = if (portrait) 12.dp else 4.dp)) {
             if (isFinalizing) Text(stringResource(R.string.recording_finishing), Modifier.testTag("record-finalizing"),
                 style = MaterialTheme.typography.labelMedium)
             else if (isRecording) Text(stringResource(R.string.recording_status, ImageUtils.formatDuration(durationMs), frameCount,
                 ImageUtils.formatFileSize(bytesWritten)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
-            else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TargetSelector(targetName, onTargetNameChange)
-                CompactFormatMenu(stringResource(R.string.capture_photo_label), listOf("JPG", "FITS"), captureFormatLabel, onSelectCaptureFormat)
-                CompactFormatMenu(stringResource(R.string.capture_video_label), listOf("SER", "PSER", "MP4", "FITS"), recordFormatLabel, onSelectRecordFormat)
-                RecordLimitSelector(
-                    recordLimit,
-                    onSelectRecordLimit,
-                    liveFrameCount,
-                    liveExposureSeconds,
-                    limitPaused,
-                    onContinueWithoutLimit
+            else CaptureSettingsLayout(Modifier.fillMaxWidth(), limitValue = recordLimit.displayText(), subjectControls = {
+                FrameTypeSelector(selection.calibration, selectionEditable, onFrameType, Modifier.weight(1f))
+                CaptureSetting(
+                    label = stringResource(R.string.target),
+                    value = selection.targetName?.let { captureTargetDisplayName(it) } ?: stringResource(R.string.select),
+                    onClick = onChooseTarget, enabled = selectionEditable, opensLibrary = true,
+                    modifier = Modifier.weight(SUBJECT_WEIGHT).testTag("record-target-selector")
                 )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onOpenLibrary, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.PhotoLibrary, stringResource(R.string.wf_media))
-                }
-                OutlinedIconButton(onClick = onCapture, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Camera, stringResource(R.string.capture_desc), Modifier.size(22.dp))
-                }
-                OutlinedIconButton(onClick = if (isRecording) onStopRecord else onStartRecord,
-                    enabled = !isFinalizing, modifier = Modifier.size(48.dp)) {
-                    if (isFinalizing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    else Icon(if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                        stringResource(if (isRecording) R.string.stop_recording else R.string.start_recording),
-                        Modifier.size(30.dp), tint = MaterialTheme.colorScheme.error)
-                }
-            }
+            }, outputControls = {
+                CaptureFormatSelector(stringResource(R.string.capture_photo_label), listOf("JPG", "FITS"),
+                    captureFormatLabel, onSelectCaptureFormat, Modifier.weight(1f))
+                CaptureFormatSelector(stringResource(R.string.capture_video_label), listOf("SER", "PSER", "MP4", "FITS"),
+                    recordFormatLabel, onSelectRecordFormat, Modifier.weight(1f))
+                RecordLimitSelector(recordLimit, onSelectRecordLimit, liveFrameCount, liveExposureSeconds,
+                    limitPaused, onContinueWithoutLimit)
+            })
         }
-        return
-    }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isFinalizing) {
-            Text(stringResource(R.string.recording_finishing), Modifier.testTag("record-finalizing"),
-                style = MaterialTheme.typography.labelSmall)
-        } else if (isRecording) {
-            Column {
-                Text(
-                    stringResource(
-                        R.string.recording_status,
-                        ImageUtils.formatDuration(durationMs),
-                        frameCount,
-                        ImageUtils.formatFileSize(bytesWritten)
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp
-                    ),
-                    color = Color(0xFFFF6666)
-                )
+        Row(Modifier.fillMaxWidth().padding(vertical = if (portrait) 4.dp else 0.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onOpenLibrary, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.PhotoLibrary, stringResource(R.string.wf_media))
             }
-        } else {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TargetSelector(targetName, onTargetNameChange)
-                FormatToggle(listOf("JPG", "FITS"), captureFormatLabel, onSelectCaptureFormat)
-                FormatToggle(listOf("SER", "PSER", "MP4", "FITS"), recordFormatLabel, onSelectRecordFormat)
-                RecordLimitSelector(
-                    recordLimit,
-                    onSelectRecordLimit,
-                    liveFrameCount,
-                    liveExposureSeconds,
-                    limitPaused,
-                    onContinueWithoutLimit
-                )
-            }
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
-                    .clickable { onCapture() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.Camera,
-                    contentDescription = stringResource(R.string.capture_desc),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .border(
-                        2.dp,
-                        if (isRecording) Color(0xFFFF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        CircleShape
-                    )
-                    .clickable(enabled = !isFinalizing) { if (isRecording) onStopRecord() else onStartRecord() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (isFinalizing) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                } else if (isRecording) {
-                    Icon(
-                        Icons.Default.Stop,
-                        contentDescription = stringResource(R.string.stop_recording),
-                        tint = Color(0xFFFF4444),
-                        modifier = Modifier.size(30.dp)
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.FiberManualRecord,
-                        contentDescription = stringResource(R.string.start_recording),
-                        tint = Color(0xFFFF4444),
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
+            actions()
         }
     }
 }
 
 @Composable
-private fun CompactFormatMenu(label: String, formats: List<String>, selected: String, onSelect: (String) -> Unit) {
+private fun CaptureFormatSelector(
+    label: String, formats: List<String>, selected: String, onSelect: (String) -> Unit,
+    modifier: Modifier
+) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-            Text("$label $selected", style = MaterialTheme.typography.labelMedium)
-            Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp))
-        }
+    Box(modifier) {
+        CaptureSetting(label, selected, { open = true }, Modifier.fillMaxWidth())
         DropdownMenu(open, onDismissRequest = { open = false }) {
             PopupWindowBackHandler(enabled = open) { open = false }
-            formats.forEach { format -> DropdownMenuItem(text = { Text(format) }, onClick = { onSelect(format); open = false }) }
+            formats.forEach { format ->
+                DropdownMenuItem(text = { Text(format) }, onClick = { onSelect(format); open = false },
+                    trailingIcon = { if (format == selected) Icon(Icons.Default.Check, null) })
+            }
         }
     }
 }

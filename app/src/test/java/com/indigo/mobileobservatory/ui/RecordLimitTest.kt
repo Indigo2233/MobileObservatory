@@ -21,7 +21,7 @@ class RecordLimitTest {
         ).first { it.isFile }.readText()
         val selector = source.substring(
             source.indexOf("private fun RecordLimitSelector"),
-            source.indexOf("private fun TargetSelector")
+            source.indexOf("private fun FrameTypeSelector")
         )
         assertTrue(!selector.contains("customEnabled"))
         assertTrue(selector.contains("custom_frame_limit"))

@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.camera
 
+import com.indigo.mobileobservatory.stacking.CalibrationType
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -18,8 +19,27 @@ class CaptureTargetNamesTest {
 
     @Test
     fun `blank defaults while catalog targets remain intact`() {
-        assertEquals(CaptureTargetNames.DEFAULT, CaptureTargetNames.canonical("  "))
+        assertEquals("LIGHT", CaptureTargetNames.canonical("  "))
         assertEquals("M42 · Orion Nebula", CaptureTargetNames.canonical(" M42 · Orion Nebula "))
+    }
+
+    @Test
+    fun `untargeted lights and calibration detours keep distinct file labels`() {
+        val fresh = CaptureSelection()
+        assertEquals(null, fresh.targetName)
+        assertEquals("LIGHT", fresh.fileLabel)
+        val jupiter = fresh.withTarget("Ju")
+        for (type in CalibrationType.entries) {
+            val calibration = jupiter.copy(calibration = type)
+            assertEquals(type.name, calibration.fileLabel)
+            assertEquals(type.name, calibration.imageType)
+            assertEquals(calibration, jupiter.withTarget(type.name.lowercase()))
+            assertEquals("Jupiter", calibration.copy(calibration = null).fileLabel)
+            val renamed = calibration.withTarget("M 42")
+            assertEquals(type, renamed.calibration)
+            assertEquals("M 42", renamed.copy(calibration = null).fileLabel)
+        }
+        assertEquals("C_2026", fresh.withTarget("C/2026").fileLabel)
     }
 
     @Test

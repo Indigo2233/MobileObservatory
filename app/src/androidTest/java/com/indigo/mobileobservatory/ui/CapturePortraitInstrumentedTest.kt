@@ -11,9 +11,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -207,7 +210,44 @@ class CapturePortraitInstrumentedTest {
         compose.waitUntil(5_000) { vm.exposureUs.value == 500_000f }
         rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
         compose.onNodeWithTag("capture-settings-open").assertIsNotDisplayed()
+        val preview = compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot()
+        val viewport = compose.onNodeWithTag("capture-viewport").getUnclippedBoundsInRoot()
+        val dockNode = compose.onNodeWithTag("landscape-capture-dock")
+        val dock = dockNode.getUnclippedBoundsInRoot()
+        val panel = compose.onNodeWithTag("capture-parameter-panel").getUnclippedBoundsInRoot()
+        val badge = compose.onNodeWithTag("landscape-simulation-badge").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(viewport.top.value, preview.top.value, 0.5f)
+        assertEquals(viewport.bottom.value, preview.bottom.value, 0.5f)
+        assertEquals(preview.right.value, dock.left.value, 0.5f)
+        assertEquals(panel.left.value, dock.left.value, 0.5f)
+        assertEquals(panel.bottom.value, dock.top.value, 0.5f)
+        assertEquals(viewport.bottom.value, dock.bottom.value, 0.5f)
+        assertTrue(badge.top >= preview.top && badge.bottom <= preview.bottom)
+        val shutter = compose.onNode(hasContentDescription(app.getString(R.string.capture_desc)) and
+            hasAnyAncestor(hasTestTag("landscape-capture-dock")))
+        val record = compose.onNodeWithContentDescription(app.getString(R.string.start_recording))
+        val toggle = compose.onNodeWithContentDescription(app.getString(R.string.toggle_panel))
+        listOf("record-frame-type", "record-target-selector", "record-limit").forEach {
+            compose.onNode(hasTestTag(it) and hasAnyAncestor(hasTestTag("landscape-capture-dock"))).assertIsDisplayed()
+        }
+        assertTrue(shutter.assertIsDisplayed().getUnclippedBoundsInRoot().left >= dock.left)
+        assertTrue(record.assertIsDisplayed().getUnclippedBoundsInRoot().left >= dock.left)
         evidence("landscape")
+        toggle.performClick()
+        val widerPreview = compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot()
+        val rail = dockNode.getUnclippedBoundsInRoot()
+        assertTrue(widerPreview.width > preview.width)
+        assertEquals(preview.height.value, widerPreview.height.value, 0.5f)
+        assertEquals(widerPreview.right.value, rail.left.value, 0.5f)
+        assertEquals(viewport.bottom.value, rail.bottom.value, 0.5f)
+        assertTrue(shutter.assertIsDisplayed().getUnclippedBoundsInRoot().left >= rail.left)
+        evidence("landscape-collapsed")
+        record.assertIsDisplayed().performClick()
+        compose.waitUntil(8_000) { vm.isRecording.value && vm.recordingFrameCount.value > 0 }
+        compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).assertIsDisplayed().performClick()
+        compose.waitUntil(8_000) { !vm.isRecording.value && !vm.recordingFinalizing.value }
+        toggle.performClick()
+        compose.onNodeWithTag("record-frame-type").assertIsDisplayed()
         rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
         compose.onNodeWithTag("capture-settings-open").assertIsDisplayed()
         assertSame(camera, vm.cameraManager.activeCamera)
@@ -230,7 +270,7 @@ class CapturePortraitInstrumentedTest {
     @Test fun formatAndLimitMenusReturnToCaptureWithSystemBack() {
         startDemo()
         listOf(R.string.capture_photo_label to "JPG", R.string.capture_video_label to vm.recordFormat.value.name).forEach { (label, format) ->
-            compose.onNodeWithText("${app.getString(label)} $format").performClick()
+            compose.onNode(hasText(app.getString(label)) and hasText(format)).performClick()
             compose.onNodeWithText("FITS").assertIsDisplayed()
             systemBack()
             compose.waitUntil(3_000) { compose.onAllNodesWithText("FITS").fetchSemanticsNodes().isEmpty() }
@@ -241,6 +281,45 @@ class CapturePortraitInstrumentedTest {
         systemBack()
         compose.waitUntil(3_000) { compose.onAllNodesWithText(app.getString(R.string.no_limit)).fetchSemanticsNodes().isEmpty() }
         assertFalse(compose.activity.isFinishing)
+    }
+
+    @Test fun recordSettingsFitWithoutSwipingWithLongValuesAndLargeText() {
+        startDemo()
+        val settings = compose.onNodeWithTag("record-settings")
+        val controls = listOf(
+            compose.onNodeWithTag("record-frame-type"),
+            compose.onNodeWithTag("record-target-selector"),
+            compose.onNodeWithText(app.getString(R.string.capture_photo_label)),
+            compose.onNodeWithText(app.getString(R.string.capture_video_label)),
+            compose.onNodeWithTag("record-limit")
+        )
+        val horizontalScroll = SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)
+        fun bounds() = controls.map { control ->
+            control.assertIsDisplayed().assertHasClickAction()
+            control.assert(!hasAnyAncestor(horizontalScroll))
+            val area = settings.getUnclippedBoundsInRoot()
+            control.getUnclippedBoundsInRoot().also {
+                assertTrue("Setting outside the bar: $it in $area", it.left >= area.left && it.right <= area.right)
+                assertTrue("Small touch target: $it", it.width >= 47.5.dp && it.height >= 47.5.dp)
+            }
+        }
+        val normal = bounds()
+        assertEquals(1, normal.map { it.top }.distinct().size)
+        normal.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left) }
+        compose.runOnIdle {
+            vm.setTargetName("NGC 869 · Double Cluster in Perseus")
+            vm.setRecordLimit(RecordLimit(RecordLimitType.FRAMES, 2_000_000_000))
+        }
+        val longValues = bounds()
+        longValues.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left || a.bottom <= b.top) }
+        controls.last().assertTextContains("2000000000f")
+        compose.runOnIdle { fontScale.value = 2f }
+        val large = bounds()
+        assertTrue("Large text needs a second row", large[2].top >= large[0].bottom)
+        controls.last().performClick()
+        compose.onNodeWithText(app.getString(R.string.no_limit)).assertIsDisplayed().performClick()
+        controls.last().assertTextContains("∞")
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).assertIsDisplayed()
     }
 
     @Test fun simulatorLimitsAndExitCleanUpAndNoDuplicateNightToggleAppears() {

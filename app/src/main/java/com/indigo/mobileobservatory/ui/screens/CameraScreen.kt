@@ -43,6 +43,7 @@ import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.util.FileLogger
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -56,7 +57,6 @@ internal fun CaptureWorkspaceScreen(
     onSequence: () -> Unit,
     onSolarScan: () -> Unit,
     onSolarReconstruction: () -> Unit,
-    selectedTarget: String?,
     onCurrentFrameSolve: (File) -> Unit
 ) {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
@@ -115,7 +115,7 @@ internal fun CaptureWorkspaceScreen(
     val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsStateWithPageLifecycle()
     val recordingBytes by viewModel.recordingBytes.collectAsStateWithPageLifecycle()
-    val targetName by viewModel.targetName.collectAsStateWithPageLifecycle()
+    val captureSelection by viewModel.captureSelection.collectAsStateWithPageLifecycle()
     val captureFormat by viewModel.captureFormat.collectAsStateWithPageLifecycle()
     val recordFormat by viewModel.recordFormat.collectAsStateWithPageLifecycle()
     val recordLimit by viewModel.recordLimit.collectAsStateWithPageLifecycle()
@@ -123,6 +123,9 @@ internal fun CaptureWorkspaceScreen(
     val previewPaused by viewModel.previewPaused.collectAsStateWithPageLifecycle()
     val captureNotice by viewModel.captureNotice.collectAsStateWithPageLifecycle()
     val recordingFinalizing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
+    val sequencePhase = if (SequenceFeature.ENABLED) viewModel.sequenceRuntime.state.collectAsStateWithPageLifecycle().value.phase else null
+    val selectionEditable = viewModel.canEditCaptureSelection(isRecording || recordingFinalizing, liveStackState.phase,
+        sequencePhase == SequencePhase.Running || sequencePhase == SequencePhase.Paused)
     val focusAssistEnabled by viewModel.focusAssistEnabled.collectAsStateWithPageLifecycle()
     val lp750Enabled by viewModel.lp750PreviewEnabled.collectAsStateWithPageLifecycle()
     val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
@@ -342,11 +345,39 @@ internal fun CaptureWorkspaceScreen(
         }
     }
 
-    Column(
-                modifier = Modifier
-                    .fillMaxSize()
-            ) {
-        if (simulated) Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+    val recordControls: @Composable () -> Unit = {
+        RecordBar(
+            isRecording = isRecording,
+            frameCount = recordingFrameCount,
+            durationMs = recordingDurationMs,
+            bytesWritten = recordingBytes,
+            selection = captureSelection,
+            captureFormatLabel = captureFormat.name,
+            recordFormatLabel = recordFormat.name,
+            recordLimit = recordLimit,
+            selectionEditable = selectionEditable,
+            onFrameType = viewModel::setCaptureFrameType,
+            onChooseTarget = onTargets,
+            onStartRecord = { viewModel.startRecording() },
+            onStopRecord = { viewModel.stopRecording() },
+            onCapture = { viewModel.capture() },
+            onSelectCaptureFormat = { viewModel.setCaptureFormat(it) },
+            onSelectRecordFormat = { viewModel.setRecordFormat(it) },
+            onSelectRecordLimit = { viewModel.setRecordLimit(it) },
+            portrait = portrait,
+            panelExpanded = showPanel,
+            onOpenLibrary = { viewModel.openPlayer() },
+            isFinalizing = recordingFinalizing,
+            liveFrameCount = liveStackState.accepted.toInt(),
+            liveExposureSeconds = liveStackState.exposureSeconds,
+            limitPaused =
+                liveStackState.phase == com.indigo.mobileobservatory.stacking.LiveStackPhase.PAUSED &&
+                liveStackState.reason == com.indigo.mobileobservatory.stacking.LiveStackSession.CAPTURE_LIMIT_REASON,
+            onContinueWithoutLimit = viewModel::continueLiveStackAfterCaptureLimit
+        )
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (simulated && portrait) Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.sim_camera_badge), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = viewModel::stopSimulatedCamera) { Text(stringResource(R.string.sim_camera_stop)) }
@@ -420,6 +451,24 @@ internal fun CaptureWorkspaceScreen(
                                 )
                             }
 
+                            if (simulated && !portrait) {
+                                val exit = stringResource(R.string.sim_camera_stop)
+                                Surface(
+                                    modifier = Modifier.testTag("landscape-simulation-badge")
+                                        .clickable(onClickLabel = exit, role = androidx.compose.ui.semantics.Role.Button,
+                                            onClick = viewModel::stopSimulatedCamera),
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(R.string.sim_camera_compact_badge),
+                                            style = MaterialTheme.typography.labelSmall)
+                                        Icon(Icons.Default.Close, exit, Modifier.size(14.dp))
+                                    }
+                                }
+                            }
                             val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
                             PlanetTrackingBadge(tracking, isRecording) { planetDialog = true }
                             if (isRecording) {
@@ -576,7 +625,8 @@ internal fun CaptureWorkspaceScreen(
                     showCenterMarker = showCenterMarker,
                     lp750Enabled = lp750Enabled,
                     lp750Available = (interpretedFrameFormat ?: pixelFormat).isBayer,
-                    selectedTarget = selectedTarget,
+                    selectedTarget = captureSelection.targetName?.let { captureTargetDisplayName(it) },
+                    chooseTargetEnabled = selectionEditable,
                     currentFrameSolveBusy = currentFrameSolveBusy,
                     onFitToView = { viewResetTrigger++ },
                     onActualPixels = { nativePreviewTrigger++ },
@@ -740,7 +790,7 @@ internal fun CaptureWorkspaceScreen(
                     )
                 }
             }
-        })
+        }, landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null)
 
         if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -788,36 +838,8 @@ internal fun CaptureWorkspaceScreen(
             }
         }
 
-        // Bottom record bar
-        if (connectionState is ConnectionState.Connected) {
-            RecordBar(
-                isRecording = isRecording,
-                frameCount = recordingFrameCount,
-                durationMs = recordingDurationMs,
-                bytesWritten = recordingBytes,
-                targetName = targetName,
-                captureFormatLabel = captureFormat.name,
-                recordFormatLabel = recordFormat.name,
-                recordLimit = recordLimit,
-                onTargetNameChange = { viewModel.setTargetName(it) },
-                onStartRecord = { viewModel.startRecording() },
-                onStopRecord = { viewModel.stopRecording() },
-                onCapture = { viewModel.capture() },
-                onSelectCaptureFormat = { viewModel.setCaptureFormat(it) },
-                onSelectRecordFormat = { viewModel.setRecordFormat(it) },
-                onSelectRecordLimit = { viewModel.setRecordLimit(it) },
-                compact = portrait,
-                onOpenLibrary = { viewModel.openPlayer() },
-                isFinalizing = recordingFinalizing,
-                liveFrameCount = liveStackState.accepted.toInt(),
-                liveExposureSeconds = liveStackState.exposureSeconds,
-                limitPaused =
-                    liveStackState.phase == com.indigo.mobileobservatory.stacking.LiveStackPhase.PAUSED &&
-                    liveStackState.reason == com.indigo.mobileobservatory.stacking.LiveStackSession.CAPTURE_LIMIT_REASON,
-                onContinueWithoutLimit = viewModel::continueLiveStackAfterCaptureLimit
-            )
-        }
-            }
+        if (portrait && connectionState is ConnectionState.Connected) recordControls()
+    }
 
     if (showFocalLengthDialog) AlertDialog(
         onDismissRequest = { showFocalLengthDialog = false },

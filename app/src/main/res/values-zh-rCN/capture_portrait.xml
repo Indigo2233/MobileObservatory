@@ -9,6 +9,7 @@
     <string name="sim_camera_start">试用模拟相机</string>
     <string name="sim_camera_stop">退出模拟</string>
     <string name="sim_camera_badge">模拟画面 · 不保存文件</string>
+    <string name="sim_camera_compact_badge">模拟 · 不保存</string>
     <string name="sim_camera_disconnect_first">请先断开当前相机，再启用模拟相机。</string>
     <string name="sim_camera_resume">请先恢复模拟预览。</string>
     <string name="sim_camera_recording">正在模拟录像，不写入文件</string>
