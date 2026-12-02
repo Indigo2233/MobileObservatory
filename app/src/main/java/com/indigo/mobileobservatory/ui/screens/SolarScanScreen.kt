@@ -328,76 +328,77 @@ private fun HardwareScanTab(
         }
         if (state.manualTrialPreparing) {
             mountSetup()
-            return@Column
-        }
-        if (!failed) state.message?.let { Text(it) }
-        if (!state.manualTrialRecording) SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
-            state.slitTracking, viewModel::setSlitMode)
-        if (state.hardwareActive) return@Column
-        Text(stringResource(R.string.solar_hardware_instructions), style = MaterialTheme.typography.bodySmall)
-        SolarTrialActions(
-            manualBlocker = manualBlocker, timedBlocker = timedBlocker, failure = state.message.takeIf { failed },
-            timedExpanded = timedExpanded, onToggleTimed = { timedExpanded = !timedExpanded },
-            onTrial = { viewModel.startTrial(camera, it) }, onPrepareManual = viewModel::prepareManualTrial,
-            timedSetup = {
-                mountSetup()
-                if (!state.busy) positionMount(false, false)
-            }
-        )
-        state.lastManualTrialFile?.let { file ->
-            TextButton(onClick = { onReconstruct(file) }, enabled = !state.busy) {
-                Text(stringResource(R.string.solar_trial_reconstruct_recording))
-            }
-        }
-        if (timedExpanded) {
-            trials.forEach { trial ->
-                Text(stringResource(
-                    R.string.solar_hardware_trial_summary,
-                    stringResource(if (trial.motion.direction == MountDirection.WEST) R.string.solar_hardware_west
-                        else R.string.solar_hardware_east),
-                    trial.motion.motionMs / 1_000.0,
-                    trial.coverage.leftMargin,
-                    trial.coverage.rightMargin
-                ))
-            }
-            if (!paired) Text(stringResource(R.string.solar_hardware_pair_required))
-            if (paired) {
-                OutlinedTextField(
-                    value = countText,
-                    onValueChange = { input ->
-                        if (input.length <= SOLAR_REPEAT_SWEEP_COUNTS.last.toString().length &&
-                            input.all(Char::isDigit)
-                        ) countText = input
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.busy,
-                    singleLine = true,
-                    isError = countText.isNotEmpty() && count == null,
-                    label = { Text(stringResource(R.string.solar_hardware_count)) },
-                    supportingText = {
-                        Text(stringResource(
-                            R.string.solar_hardware_count_range,
-                            SOLAR_REPEAT_SWEEP_COUNTS.first,
-                            SOLAR_REPEAT_SWEEP_COUNTS.last
-                        ))
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+        } else {
+            if (!failed) state.message?.let { Text(it) }
+            if (!state.manualTrialRecording) SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
+                state.slitTracking, viewModel::setSlitMode)
+            if (!state.hardwareActive) {
+                Text(stringResource(R.string.solar_hardware_instructions), style = MaterialTheme.typography.bodySmall)
+                SolarTrialActions(
+                    manualBlocker = manualBlocker, timedBlocker = timedBlocker, failure = state.message.takeIf { failed },
+                    timedExpanded = timedExpanded, onToggleTimed = { timedExpanded = !timedExpanded },
+                    onTrial = { viewModel.startTrial(camera, it) }, onPrepareManual = viewModel::prepareManualTrial,
+                    timedSetup = {
+                        mountSetup()
+                        if (!state.busy) positionMount(false, false)
+                    }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (option in listOf(2, 4, 6)) {
-                        FilterChip(selected = count == option, onClick = { countText = option.toString() },
-                            enabled = !state.busy, label = { Text(option.toString()) })
+                state.lastManualTrialFile?.let { file ->
+                    TextButton(onClick = { onReconstruct(file) }, enabled = !state.busy) {
+                        Text(stringResource(R.string.solar_trial_reconstruct_recording))
                     }
                 }
-            }
-            if (!state.reconstructionSettings.hasRequiredDispersion) {
-                Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
-            }
-            Button(onClick = { confirm = true }, enabled = canRepeat) {
-                Text(stringResource(R.string.solar_hardware_auto))
+                if (timedExpanded) {
+                    trials.forEach { trial ->
+                        Text(stringResource(
+                            R.string.solar_hardware_trial_summary,
+                            stringResource(if (trial.motion.direction == MountDirection.WEST) R.string.solar_hardware_west
+                                else R.string.solar_hardware_east),
+                            trial.motion.motionMs / 1_000.0,
+                            trial.coverage.leftMargin,
+                            trial.coverage.rightMargin
+                        ))
+                    }
+                    if (!paired) Text(stringResource(R.string.solar_hardware_pair_required))
+                    if (paired) {
+                        OutlinedTextField(
+                            value = countText,
+                            onValueChange = { input ->
+                                if (input.length <= SOLAR_REPEAT_SWEEP_COUNTS.last.toString().length &&
+                                    input.all(Char::isDigit)
+                                ) countText = input
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !state.busy,
+                            singleLine = true,
+                            isError = countText.isNotEmpty() && count == null,
+                            label = { Text(stringResource(R.string.solar_hardware_count)) },
+                            supportingText = {
+                                Text(stringResource(
+                                    R.string.solar_hardware_count_range,
+                                    SOLAR_REPEAT_SWEEP_COUNTS.first,
+                                    SOLAR_REPEAT_SWEEP_COUNTS.last
+                                ))
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (option in listOf(2, 4, 6)) {
+                                FilterChip(selected = count == option, onClick = { countText = option.toString() },
+                                    enabled = !state.busy, label = { Text(option.toString()) })
+                            }
+                        }
+                    }
+                    if (!state.reconstructionSettings.hasRequiredDispersion) {
+                        Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
+                    }
+                    Button(onClick = { confirm = true }, enabled = canRepeat) {
+                        Text(stringResource(R.string.solar_hardware_auto))
+                    }
+                }
+                RecentRuns(state.runs, onOpenResult)
             }
         }
-        RecentRuns(state.runs, onOpenResult)
     }
     if (confirm && count != null) {
         AlertDialog(
