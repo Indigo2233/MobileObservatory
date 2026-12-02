@@ -1680,9 +1680,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
     internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String) {
+        val rate = mountModule.mountSlewRate.value
+        val tracking = mountModule.mountTrackingRate.value
         if ((direction != MountDirection.EAST && direction != MountDirection.WEST) ||
-            !mountModule.canSolarSweep || mountModule.mountTrackingRate.value != MountTrackingRate.SOLAR ||
-            SolarSweepRate.entries.none { it.mountRate == mountModule.mountSlewRate.value }) return
+            !mountModule.canSolarSweep || tracking != MountTrackingRate.SOLAR ||
+            SolarSweepRate.entries.none { it.mountRate == rate }
+        ) {
+            FileLogger.w(TAG, "Solar manual hold blocked: direction=$direction tracking=$tracking rate=R${rate.index} mount=${mountModule.canSolarSweep}")
+            return
+        }
+        FileLogger.i(TAG, "Solar manual hold requested: direction=$direction rate=R${rate.index}")
         mountModule.startMountManualMove(direction, ownerToken)
     }
     internal fun releaseSolarManualMove(ownerToken: String) = mountModule.releaseManualHold(ownerToken)
@@ -4480,7 +4487,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (solarCadence != null && (source is SimulatedCamera ||
                 source is com.indigo.mobileobservatory.simulation.VirtualCamera)
         ) return@synchronized
-        FileLogger.i(TAG, "Recording requested format=${_recordFormat.value} camera=${source?.cameraInfo?.name} " +
+        FileLogger.i(TAG, "Recording requested format=$fmt camera=${source?.cameraInfo?.name} " +
             "roi=${source?.currentRoi} pixels=${source?.currentPixelFormat} capturing=${source?.isCapturing?.value} " +
             "cfaBusy=${_cameraCfaApplying.value} referenceBusy=${pointingCaptureOwned.get()} " +
             "recording=${_isRecording.value} writerBusy=${recordingWriteSession != null} license=${License.canRecord}")
@@ -4731,18 +4738,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal val canSolarSweep: Boolean get() = mountModule.canSolarSweep
 
-    internal suspend fun withSolarMount(operation: suspend (com.indigo.mobileobservatory.mount.SolarMountMotion) -> Unit) {
+    internal suspend fun <T> withSolarCapture(operation: suspend () -> T): T {
         synchronized(guideOperationLock) {
             check(!_guideRunning.value && !_guideCalibrating.value && !_guideAutoStarting.value &&
                 !guideTasks.busy && auxiliaryCaptureOwned.compareAndSet(false, true)
-            ) { "Stop guiding and wait for any guide or auxiliary task to finish." }
+            ) { app.getString(R.string.solar_trial_capture_busy) }
         }
         try {
-            mountModule.runSolarMotion(operation)
+            return operation()
         } finally {
             auxiliaryCaptureOwned.set(false)
         }
     }
+
+    internal suspend fun withSolarMount(operation: suspend (com.indigo.mobileobservatory.mount.SolarMountMotion) -> Unit) =
+        withSolarCapture { mountModule.runSolarMotion(operation) }
 
     internal class SolarSerRecording(
         val file: File,

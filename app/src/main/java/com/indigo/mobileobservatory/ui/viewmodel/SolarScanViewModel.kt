@@ -89,7 +89,6 @@ data class SolarScanUiState(
     val hardwareActive: Boolean = false,
     val trialMoving: Boolean = false,
     val manualTrialRecording: Boolean = false,
-    val solarRateFallback: Boolean = false,
     val lastManualTrialFile: File? = null,
     val slitMode: SolarSlitMode = SolarSlitMode.OFF,
     val slitTracking: SolarSlitModeRecord? = null,
@@ -198,7 +197,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 calibratedSetup = setup
                 val result = SolarHardwareCapture(camera, setup, mount, ::inspectSweepSpectrum).capture(
                     direction, null, finish,
-                    onMoving = { _state.update { it.copy(trialMoving = true) } },
+                    onMoving = { _state.update { it.copy(trialMoving = true, phase = SolarScanPhase.RECORDING) } },
                     onSettling = { _state.update { it.copy(trialMoving = false, phase = SolarScanPhase.SETTLING) } },
                     onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } }
                 )
@@ -223,18 +222,25 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun startManualTrial(camera: CameraViewModel) {
-        if (!_state.value.solarRateFallback || _state.value.busy || operation?.isCompleted == false || repository == null) return
+        if (_state.value.busy || operation?.isCompleted == false || repository == null) return
         val finish = CompletableDeferred<Unit>()
         trialFinish = finish
         launchHardware(1, manualTrial = true) { _, _ ->
             currentCoroutineContext().ensureActive()
             val key = camera.solarCaptureKey()
-            val recording = camera.startSolarSer(key, measureTiming = false)
-            awaitManualSolarTrial(finish,
-                onReady = { _state.update { it.copy(manualTrialRecording = true) } },
-                checkRecording = { camera.checkSolarSer(recording, key) },
-                closeRecording = { camera.finishSolarSer(recording) }
-            )
+            val recording = camera.withSolarCapture {
+                val recording = camera.startSolarSer(key, measureTiming = false)
+                FileLogger.i("SolarScan", "Manual trial recording opened: ${recording.file.name}")
+                awaitManualSolarTrial(finish,
+                    onReady = { _state.update { it.copy(manualTrialRecording = true, phase = SolarScanPhase.RECORDING) } },
+                    checkRecording = { camera.checkSolarSer(recording, key) },
+                    closeRecording = {
+                        _state.update { it.copy(manualTrialRecording = false) }
+                        camera.finishSolarSer(recording)
+                    }
+                )
+                recording
+            }
             currentCoroutineContext().ensureActive()
             val app = getApplication<Application>()
             check(SERReader(recording.file).use { it.open() }) {
@@ -433,10 +439,9 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     private fun launchHardware(count: Int, manualTrial: Boolean = false, run: suspend (SolarNativeObserver, AtomicBoolean) -> String) {
         if (_state.value.busy || operation?.isCompleted == false || repository == null) return
         _state.update { it.copy(busy = true, hardwareActive = true, message = null, progress = 0f,
-            phase = SolarScanPhase.RECORDING, currentLeg = 1, totalLegs = count, completedLegs = 0,
+            phase = SolarScanPhase.PREFLIGHT, currentLeg = 1, totalLegs = count, completedLegs = 0,
             currentDirection = null, slitTracking = null, slitHistory = emptyList(),
-            lastManualTrialFile = null, manualTrialRecording = false,
-            solarRateFallback = manualTrial && it.solarRateFallback) }
+            lastManualTrialFile = null, manualTrialRecording = false) }
         operation = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val job = checkNotNull(coroutineContext[Job])
             val app = getApplication<Application>()
@@ -452,15 +457,19 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 _state.update { it.copy(phase = SolarScanPhase.CANCELLED,
                     message = failureMessage(app.getString(R.string.solar_hardware_cancelled))) }
             } catch (error: Exception) {
-                FileLogger.e("SolarScan", "Hardware scan failed", error)
+                FileLogger.e("SolarScan", if (manualTrial) "Manual trial failed" else "Timed scan failed", error)
                 val reason = when (error) {
                     is SolarSweepFailure -> app.getString(error.messageRes, *error.details)
                     is SolarSlitMotionFailure -> app.getString(error.reason)
                     else -> error.message.orEmpty()
                 }
+                val message = when {
+                    (error as? SolarSweepFailure)?.offerManual == true -> reason
+                    manualTrial -> app.getString(R.string.solar_trial_manual_failed, reason)
+                    else -> app.getString(R.string.solar_hardware_failed, reason)
+                }
                 _state.update { it.copy(phase = if (job.isActive) SolarScanPhase.FAILED else SolarScanPhase.CANCELLED,
-                    solarRateFallback = if (manualTrial) it.solarRateFallback else (error as? SolarSweepFailure)?.offerManual == true,
-                    message = failureMessage(app.getString(R.string.solar_hardware_failed, reason))) }
+                    message = failureMessage(message)) }
             } finally {
                 try {
                     runCatching { refreshInternal() }

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -45,32 +46,37 @@ class SolarSlitControlsTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test fun trialActionsExplainDisabledCameraAndKeepTheFailureBesideBothRetryDirections() {
+    @Test fun manualTrialIsAvailableBeforeAnyTimedTrialAndAfterARateMismatch() {
         val directions = mutableListOf<MountDirection>()
         var blocker by mutableStateOf<Int?>(R.string.solar_trial_camera_required)
         var failure by mutableStateOf<String?>(null)
+        var timedExpanded by mutableStateOf(false)
         var manualStarts = 0
         compose.setContent {
             Column {
-                SolarTrialActions(blocker, failure, offerManual = failure != null, manualReady = blocker == null,
+                SolarTrialActions(manualBlocker = blocker, timedBlocker = blocker, failure = failure,
+                    timedExpanded = timedExpanded, onToggleTimed = { timedExpanded = !timedExpanded },
                     onTrial = { directions += it; failure = "Rate mismatch" }, onManual = { manualStarts++ })
             }
         }
         val west = compose.onNodeWithText(context.getString(R.string.solar_hardware_west))
         val east = compose.onNodeWithText(context.getString(R.string.solar_hardware_east))
         val manual = compose.onNodeWithText(context.getString(R.string.solar_trial_record_ser))
-        west.assertIsNotEnabled()
-        east.assertIsNotEnabled()
-        manual.assertDoesNotExist()
+        val timed = compose.onNodeWithTag("solar-timed-trial-options")
+        west.assertDoesNotExist()
+        east.assertDoesNotExist()
+        manual.assertIsNotEnabled()
         compose.onNodeWithText(context.getString(R.string.solar_trial_camera_required)).assertIsDisplayed()
         compose.runOnIdle { blocker = null }
+        manual.assertIsEnabled().performClick()
+        timed.performClick()
         west.performClick()
         compose.onNodeWithText("Rate mismatch").assertIsDisplayed()
         east.performClick()
         manual.performClick()
         compose.runOnIdle {
             assertEquals(listOf(MountDirection.WEST, MountDirection.EAST), directions)
-            assertEquals(1, manualStarts)
+            assertEquals(2, manualStarts)
         }
     }
 

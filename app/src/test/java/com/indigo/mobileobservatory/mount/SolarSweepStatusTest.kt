@@ -8,6 +8,15 @@ import org.junit.Test
 class SolarSweepStatusTest {
     private val find = MountSlewRate.RATE_16X
 
+    @Test fun classicStatusFromFieldAllowsManualRateButRejectsTimedSweep() {
+        val reply = "Npz/ET160"
+        assertTrue(solarMountStatus(reply, expected = null, onStepX = false).still)
+        val failure = assertThrows(SolarSweepFailure::class.java) { solarMountStatus(reply, find, false) }
+        assertEquals(R.string.solar_trial_separate_rates, failure.messageRes)
+        assertArrayEquals(arrayOf(6, 1), failure.details)
+        assertTrue(failure.offerManual)
+    }
+
     @Test fun distinguishesClassicTimedRateFromManualRateAndStoredOnStepXPreset() {
         for (rate in listOf(find, MountSlewRate.RATE_24X)) {
             val shared = "NpOET${rate.index}${rate.index}0"

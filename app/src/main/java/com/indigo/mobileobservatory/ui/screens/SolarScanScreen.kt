@@ -25,6 +25,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -70,9 +72,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -220,6 +224,7 @@ private fun HardwareScanTab(
     val recording by camera.isRecording.collectAsStateWithLifecycle()
     val finalizing by camera.recordingFinalizing.collectAsStateWithLifecycle()
     val trials by viewModel.trials.collectAsStateWithLifecycle()
+    var timedExpanded by rememberSaveable { mutableStateOf(false) }
     val mountAvailable = mountConnection is MountConnectionState.Connected && mountCapabilities.manualMove && camera.canSolarSweep
     val solarTracking = trackingRate == MountTrackingRate.SOLAR
     val cameraBlocker = when {
@@ -228,28 +233,31 @@ private fun HardwareScanTab(
         recording || finalizing -> R.string.solar_trial_recording_busy
         else -> null
     }
-    val equipmentBlocker = cameraBlocker ?: when {
-        state.busy -> R.string.solar_trial_task_busy
+    val manualBlocker = cameraBlocker ?: R.string.solar_trial_task_busy.takeIf { state.busy }
+    val mountSetupBlocker = when {
         !mountAvailable -> R.string.solar_trial_mount_required
+        !solarTracking -> R.string.solar_hardware_tracking_required
+        SolarSweepRate.entries.none { it.mountRate == rate } -> R.string.solar_trial_rate_required
+        else -> null
+    }
+    val timedBlocker = manualBlocker ?: mountSetupBlocker ?: when {
         mountBusy || motion.isActive -> R.string.mount_busy
         else -> null
     }
-    val ready = equipmentBlocker == null
-    val supportedRate = SolarSweepRate.entries.any { it.mountRate == rate }
-    val canTrial = ready && solarTracking && supportedRate
-    val trialBlocker = equipmentBlocker ?: when {
-        !solarTracking -> R.string.solar_hardware_tracking_required
-        !canTrial -> R.string.solar_trial_rate_required
-        else -> null
-    }
+    val canSetRate = mountAvailable && !state.busy && !mountBusy && !motion.isActive
     val failed = state.phase == SolarScanPhase.FAILED && !state.hardwareActive
     val paired = trials.size == 2 && trials[0].motion.pairsWith(trials[1].motion)
     var countText by rememberSaveable { mutableStateOf("2") }
     val count = countText.toIntOrNull()?.takeIf { it in SOLAR_REPEAT_SWEEP_COUNTS }
-    val canRepeat = canTrial && paired && count != null && state.reconstructionSettings.hasRequiredDispersion
+    val canRepeat = timedBlocker == null && paired && count != null && state.reconstructionSettings.hasRequiredDispersion
     var confirm by rememberSaveable { mutableStateOf(false) }
+    val setupScroll = rememberScrollState()
+    val activeScroll = rememberScrollState()
+    LaunchedEffect(state.hardwareActive) {
+        if (!state.hardwareActive) activeScroll.scrollTo(0)
+    }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(if (state.hardwareActive) activeScroll else setupScroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (state.hardwareActive) {
@@ -265,13 +273,12 @@ private fun HardwareScanTab(
                 }
             }
             if (state.manualTrialRecording) {
-                Text(stringResource(if (mountAvailable && solarTracking && supportedRate) R.string.solar_trial_ra_hint
-                    else R.string.solar_trial_handset_only),
-                    style = MaterialTheme.typography.bodySmall)
-                if (mountAvailable) key(mountRevision.connection) {
+                if (mountSetupBlocker == null) key(mountRevision.connection) {
                     val holds = remember { mutableMapOf<MountDirection, String>() }
-                    CaptureMountPad(rate, enabled = !mountBusy && solarTracking && supportedRate && !motion.isStopping &&
-                        (motion.type == MountMotionType.IDLE || motion.ownerToken in holds.values),
+                    val ownMove = motion.type == MountMotionType.MANUAL && motion.ownerToken in holds.values
+                    val padEnabled = !mountBusy && !motion.isStopping && (!motion.isActive || ownMove)
+                    Text(stringResource(R.string.solar_trial_ra_hint), style = MaterialTheme.typography.bodySmall)
+                    CaptureMountPad(rate, enabled = padEnabled,
                         onMoveStart = { direction ->
                             val token = UUID.randomUUID().toString()
                             holds[direction] = token
@@ -279,6 +286,12 @@ private fun HardwareScanTab(
                         },
                         onMoveStop = { direction -> holds.remove(direction)?.let(camera::releaseSolarManualMove) },
                         onRateChange = camera::setMountSlewRate, raOnly = true)
+                    if (!padEnabled) Text(stringResource(if (motion.isStopping) R.string.solar_scan_phase_stopping
+                        else R.string.mount_busy), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(stringResource(R.string.solar_trial_handset_only), style = MaterialTheme.typography.bodySmall)
+                    if (mountAvailable) Text(stringResource(mountSetupBlocker),
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -313,20 +326,19 @@ private fun HardwareScanTab(
                 }
             }
         }
-        Text(stringResource(R.string.solar_hardware_instructions))
-        if (!mountAvailable) Text(stringResource(R.string.solar_hardware_manual_hint), style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.solar_hardware_instructions), style = MaterialTheme.typography.bodySmall)
+        if (mountAvailable) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (option in SolarSweepRate.entries) {
                 FilterChip(selected = rate == option.mountRate, onClick = { camera.setMountSlewRate(option.mountRate) },
-                    enabled = ready, label = { Text(stringResource(
+                    enabled = canSetRate, label = { Text(stringResource(
                         if (option == SolarSweepRate.FIND) R.string.solar_hardware_find_rate
                         else R.string.solar_hardware_fast_rate
                     )) })
             }
         }
         SolarTrialActions(
-            blocker = trialBlocker, failure = state.message.takeIf { failed },
-            offerManual = state.solarRateFallback, manualReady = cameraBlocker == null && !state.busy,
+            manualBlocker = manualBlocker, timedBlocker = timedBlocker, failure = state.message.takeIf { failed },
+            timedExpanded = timedExpanded, onToggleTimed = { timedExpanded = !timedExpanded },
             onTrial = { viewModel.startTrial(camera, it) }, onManual = { viewModel.startManualTrial(camera) }
         )
         state.lastManualTrialFile?.let { file ->
@@ -334,51 +346,53 @@ private fun HardwareScanTab(
                 Text(stringResource(R.string.solar_trial_reconstruct_recording))
             }
         }
-        trials.forEach { trial ->
-            Text(stringResource(
-                R.string.solar_hardware_trial_summary,
-                stringResource(if (trial.motion.direction == MountDirection.WEST) R.string.solar_hardware_west
-                    else R.string.solar_hardware_east),
-                trial.motion.motionMs / 1_000.0,
-                trial.coverage.leftMargin,
-                trial.coverage.rightMargin
-            ))
-        }
-        if (trials.isNotEmpty() && !paired) Text(stringResource(R.string.solar_hardware_pair_required))
-        if (paired) {
-            OutlinedTextField(
-                value = countText,
-                onValueChange = { input ->
-                    if (input.length <= SOLAR_REPEAT_SWEEP_COUNTS.last.toString().length &&
-                        input.all(Char::isDigit)
-                    ) countText = input
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !state.busy,
-                singleLine = true,
-                isError = countText.isNotEmpty() && count == null,
-                label = { Text(stringResource(R.string.solar_hardware_count)) },
-                supportingText = {
-                    Text(stringResource(
-                        R.string.solar_hardware_count_range,
-                        SOLAR_REPEAT_SWEEP_COUNTS.first,
-                        SOLAR_REPEAT_SWEEP_COUNTS.last
-                    ))
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (option in listOf(2, 4, 6)) {
-                    FilterChip(selected = count == option, onClick = { countText = option.toString() },
-                        enabled = !state.busy, label = { Text(option.toString()) })
+        if (timedExpanded) {
+            trials.forEach { trial ->
+                Text(stringResource(
+                    R.string.solar_hardware_trial_summary,
+                    stringResource(if (trial.motion.direction == MountDirection.WEST) R.string.solar_hardware_west
+                        else R.string.solar_hardware_east),
+                    trial.motion.motionMs / 1_000.0,
+                    trial.coverage.leftMargin,
+                    trial.coverage.rightMargin
+                ))
+            }
+            if (trials.isNotEmpty() && !paired) Text(stringResource(R.string.solar_hardware_pair_required))
+            if (paired) {
+                OutlinedTextField(
+                    value = countText,
+                    onValueChange = { input ->
+                        if (input.length <= SOLAR_REPEAT_SWEEP_COUNTS.last.toString().length &&
+                            input.all(Char::isDigit)
+                        ) countText = input
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.busy,
+                    singleLine = true,
+                    isError = countText.isNotEmpty() && count == null,
+                    label = { Text(stringResource(R.string.solar_hardware_count)) },
+                    supportingText = {
+                        Text(stringResource(
+                            R.string.solar_hardware_count_range,
+                            SOLAR_REPEAT_SWEEP_COUNTS.first,
+                            SOLAR_REPEAT_SWEEP_COUNTS.last
+                        ))
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (option in listOf(2, 4, 6)) {
+                        FilterChip(selected = count == option, onClick = { countText = option.toString() },
+                            enabled = !state.busy, label = { Text(option.toString()) })
+                    }
                 }
             }
-        }
-        if (!state.reconstructionSettings.hasRequiredDispersion) {
-            Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
-        }
-        Button(onClick = { confirm = true }, enabled = canRepeat) {
-            Text(stringResource(R.string.solar_hardware_auto))
+            if (!state.reconstructionSettings.hasRequiredDispersion) {
+                Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
+            }
+            Button(onClick = { confirm = true }, enabled = canRepeat) {
+                Text(stringResource(R.string.solar_hardware_auto))
+            }
         }
         RecentRuns(state.runs, onOpenResult)
     }
@@ -407,26 +421,43 @@ private fun HardwareScanTab(
 
 @Composable
 internal fun SolarTrialActions(
-    blocker: Int?, failure: String?, offerManual: Boolean, manualReady: Boolean,
+    manualBlocker: Int?, timedBlocker: Int?, failure: String?,
+    timedExpanded: Boolean, onToggleTimed: () -> Unit,
     onTrial: (MountDirection) -> Unit, onManual: () -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(enabled = blocker == null, onClick = { onTrial(MountDirection.WEST) }) {
-            Text(stringResource(R.string.solar_hardware_west))
-        }
-        Button(enabled = blocker == null, onClick = { onTrial(MountDirection.EAST) }) {
-            Text(stringResource(R.string.solar_hardware_east))
-        }
-    }
     if (failure != null) {
         Text(failure, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error)
     }
-    if (blocker != null) Text(stringResource(blocker), color = MaterialTheme.colorScheme.error,
+    Button(onClick = onManual, enabled = manualBlocker == null) {
+        Text(stringResource(R.string.solar_trial_record_ser))
+    }
+    if (manualBlocker != null) Text(stringResource(manualBlocker), color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodySmall)
-    if (offerManual) {
-        Text(stringResource(R.string.solar_trial_handset_hint), style = MaterialTheme.typography.bodySmall)
-        Button(onClick = onManual, enabled = manualReady) { Text(stringResource(R.string.solar_trial_record_ser)) }
+    val expandedLabel = stringResource(if (timedExpanded) R.string.solar_trial_options_expanded
+        else R.string.solar_trial_options_collapsed)
+    TextButton(onClick = onToggleTimed, modifier = Modifier
+        .testTag("solar-timed-trial-options").semantics { stateDescription = expandedLabel }) {
+        Text(stringResource(R.string.solar_trial_timed_options))
+        Icon(if (timedExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = null)
+    }
+    if (timedExpanded) {
+        if (timedBlocker != null && timedBlocker != manualBlocker) {
+            Text(stringResource(timedBlocker), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (timedBlocker == null) {
+            Text(stringResource(R.string.solar_trial_timed_hint), style = MaterialTheme.typography.bodySmall)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(enabled = timedBlocker == null, onClick = { onTrial(MountDirection.WEST) }) {
+                Text(stringResource(R.string.solar_hardware_west))
+            }
+            TextButton(enabled = timedBlocker == null, onClick = { onTrial(MountDirection.EAST) }) {
+                Text(stringResource(R.string.solar_hardware_east))
+            }
+        }
     }
 }
 
