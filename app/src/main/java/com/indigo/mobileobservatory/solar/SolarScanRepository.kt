@@ -189,12 +189,52 @@ class SolarScanRepository(
         writeManifest(directory, relocateProducts(record, directory))
     }
 
-    fun listTasks(): List<SolarScanTaskRecord> {
-        if (!solarRoot.isDirectory) return emptyList()
-        return solarRoot.listFiles().orEmpty()
+    fun listTasks(): List<SolarScanTaskRecord> = listTaskDirectories(solarRoot)
+
+    internal fun listTrashedTasks(): List<SolarScanTaskRecord> = listTaskDirectories(historyTrash)
+
+    private val historyTrash get() = File(recordingsDir, HISTORY_TRASH_NAME)
+
+    private fun listTaskDirectories(root: File): List<SolarScanTaskRecord> =
+        root.listFiles().orEmpty()
             .filter { it.isDirectory }
-            .mapNotNull(::readTask)
-            .sortedByDescending { it.createdAtUtc }
+            .mapNotNull { directory -> runCatching { findHistoryTask(root, directory.name) }.getOrNull() }
+            .sortedByDescending { it.completedAtUtc ?: it.createdAtUtc }
+
+    internal fun trashResult(id: String): Boolean {
+        val task = findHistoryTask(solarRoot, id) ?: return false
+        val directory = task.resultDirectory
+        return MediaTrash.moveIf(directory, historyTrash, commit = { move ->
+            withExclusiveProducts(directory, move)
+        }) {
+            !recoveryPermit(id).exists()
+        }
+    }
+
+    internal fun restoreResult(id: String): Boolean {
+        val task = findHistoryTask(historyTrash, id) ?: return false
+        return MediaTrash.restore(task.resultDirectory, solarRoot, listOf(solarRoot))
+    }
+
+    internal fun deleteTrashedResult(id: String): Boolean {
+        val task = findHistoryTask(historyTrash, id) ?: return false
+        return MediaTrash.deleteIf(task.resultDirectory, commit = { delete ->
+            withExclusiveProducts(task.resultDirectory, delete)
+        }) { true }
+    }
+
+    private fun withExclusiveProducts(directory: File, action: () -> Boolean): Boolean {
+        val descendants = Files.walk(directory.toPath()).use { paths ->
+            paths.iterator().asSequence().drop(1).map { it.toFile() }.toList()
+        }
+        return MediaUsageRegistry.withExclusiveMedia(descendants, action)
+    }
+
+    private fun findHistoryTask(root: File, id: String): SolarScanTaskRecord? {
+        if (!id.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{2,95}"))) return null
+        val directory = File(root, id)
+        if (directory.canonicalFile != File(root.canonicalFile, id)) return null
+        return readTask(directory)?.takeIf { it.id == id }
     }
 
     fun readTask(directory: File): SolarScanTaskRecord? = runCatching {
@@ -1154,6 +1194,7 @@ class SolarScanRepository(
     companion object {
         private val logger = Logger.getLogger(SolarScanRepository::class.java.name)
         const val MANIFEST_NAME = "solar-scan.json"
+        internal const val HISTORY_TRASH_NAME = ".solar-trash"
         const val SCHEMA = "indigo-solar-scan-1"
         internal const val DISPOSITION_CANCELLED = "source_disposition:cancelled"
     }

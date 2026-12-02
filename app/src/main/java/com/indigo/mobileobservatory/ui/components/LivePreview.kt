@@ -70,7 +70,8 @@ fun LivePreview(
     trackingCenter: Offset? = null,
     focusWindow: Roi? = null,
     onFocusPosition: ((Float, Float) -> Unit)? = null,
-    focusPanelSize: IntSize = IntSize.Zero
+    focusPanelSize: IntSize = IntSize.Zero,
+    backResetEnabled: Boolean = true
 ) {
     val offsetSaver = remember {
         Saver<Offset, List<Float>>(save = { listOf(it.x, it.y) }, restore = { Offset(it[0], it[1]) })
@@ -129,7 +130,7 @@ fun LivePreview(
     DisposableEffect(Unit) { onDispose { updateRegion?.invoke(0, 0, null, 1) } }
 
     val transformed = !choosingFocus && bitmap != null && (actualPixels || scale != 1f || offset != Offset.Zero)
-    BackHandler(enabled = transformed, onBack = resetView)
+    BackHandler(enabled = backResetEnabled && transformed, onBack = resetView)
     val zoomDescription = when {
         choosingFocus && onFocusPosition == null -> stringResource(R.string.focus_zoom_crop)
         actualPixels && !choosingFocus -> stringResource(R.string.preview_actual_pixels)

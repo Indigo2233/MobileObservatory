@@ -40,6 +40,7 @@ WF 本轮实现细节与证据边界：
 | 文档 | 代码 | 还缺什么 |
 |---|---|---|
 | [太阳线扫与狭缝纠偏](SOLAR_SCAN_IMPLEMENTATION.md#狭缝方向纠偏) | 关闭、只检测、自动回正，支持逐趟查看偏移曲线 | 真实 SHG 与 OnStep 的纠偏方向、换向回差、残差和 STOP |
+| [太阳线扫交互策划案](SOLAR_SCAN_INTERACTION_PLAN.md) | 实机采集、手动重建、历史与回收站 | 遵循策划案的设备、返回和数据边界 |
 | [`PLAYERONE_CAMERA_PLAN.md`](PLAYERONE_CAMERA_PLAN.md) | M0–M4 | 单机真机基本通过；双路无第二台暂缓。升级 SDK 前看 [archive SONAME](archive/PLAYERONE_CAMERA_PLAN.md) |
 | [`CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md`](CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md) | M1–M4 | 天文相机增益真机。单反 ISO 改走 DSLR 方案 |
 | [`EXPOSURE_CONTROL_FIX_PLAN.md`](EXPOSURE_CONTROL_FIX_PLAN.md) | M1–M4 | LX 量程与输入框真机 |

@@ -1507,6 +1507,42 @@ class SolarScanFeatureTest {
         }
     }
 
+    @Test fun historyMoveAndRestoreKeepsSourceAndRespectsProductLease() {
+        val root = java.nio.file.Files.createTempDirectory("solar-history").toFile()
+        try {
+            val (repository, task, source) = committedScan(root, SolarSourcePolicy.KEEP)
+            val product = File(checkNotNull(task.legs.single().reconstruction?.displayPng))
+            assertFalse(repository.trashResult(task.id))
+            repository.revokeRecoveryPermit(task.id)
+            com.indigo.mobileobservatory.media.MediaUsageRegistry.acquire(product).use {
+                assertFalse(repository.trashResult(task.id))
+            }
+            assertTrue(repository.trashResult(task.id))
+            assertTrue(repository.listTasks().isEmpty())
+            assertEquals(task.id, repository.listTrashedTasks().single().id)
+            assertTrue(source.isFile)
+            assertFalse(product.exists())
+            assertTrue(repository.restoreResult(task.id))
+            assertEquals(task.id, repository.listTasks().single().id)
+            assertTrue(repository.listTrashedTasks().isEmpty())
+            assertTrue(product.isFile)
+            assertTrue(source.isFile)
+            assertFalse(repository.deleteTrashedResult(task.id))
+            assertTrue(repository.trashResult(task.id))
+            val trashed = repository.listTrashedTasks().single()
+            val trashedProduct = File(checkNotNull(trashed.legs.single().reconstruction?.displayPng))
+            com.indigo.mobileobservatory.media.MediaUsageRegistry.acquire(trashedProduct).use {
+                assertFalse(repository.deleteTrashedResult(task.id))
+            }
+            assertTrue(repository.deleteTrashedResult(task.id))
+            assertFalse(repository.restoreResult(task.id))
+            assertFalse(trashed.resultDirectory.exists())
+            assertTrue(source.isFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private val automaticDispositions = listOf(
         SolarSourcePolicy.DELETE_AFTER_COMMIT to SolarSourceDispositionState.DELETED,
         SolarSourcePolicy.TRASH_AFTER_SEVEN_DAYS to SolarSourceDispositionState.MOVED_TO_TRASH

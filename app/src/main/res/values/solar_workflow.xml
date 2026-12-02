@@ -1,0 +1,29 @@
+<resources>
+    <string name="solar_history">History</string>
+    <string name="solar_history_trash_empty">No solar results in Trash.</string>
+    <string name="solar_history_retention">Solar results stay in Trash for seven days.</string>
+    <plurals name="solar_history_trash_confirm">
+        <item quantity="one">Move %d task and its app results to Trash? Original SER recordings and exported gallery copies are kept.</item>
+        <item quantity="other">Move %d tasks and their app results to Trash? Original SER recordings and exported gallery copies are kept.</item>
+    </plurals>
+    <string name="solar_history_trashed">Moved to Trash: %1$d</string>
+    <string name="solar_history_restored">Restored: %1$d</string>
+    <string name="solar_history_partial">Updated %1$d. Could not update %2$d. Close any open results and try again.</string>
+    <string name="solar_history_failed">Could not update history. Check storage and try again.</string>
+    <string name="solar_history_delete">Delete permanently</string>
+    <string name="solar_history_deleted">Permanently deleted: %1$d</string>
+    <plurals name="solar_history_delete_confirm">
+        <item quantity="one">Permanently delete %d task and its app results? Original SER recordings and exported gallery copies are kept.</item>
+        <item quantity="other">Permanently delete %d tasks and their app results? Original SER recordings and exported gallery copies are kept.</item>
+    </plurals>
+    <string name="solar_demo_open">Try without equipment</string>
+    <string name="solar_demo_exit">Exit scan demo</string>
+    <string name="solar_demo_notice">Scan demo · Simulated spectrum and mount. No recordings are saved.</string>
+    <string name="solar_show_direction_pad">Show direction pad</string>
+    <string name="solar_hide_direction_pad">Hide direction pad</string>
+    <string name="solar_choose_ser">Choose SER</string>
+    <string name="solar_reconstruction_options">Output and correction</string>
+    <string name="solar_spectrum_placeholder">Choose a SER recording to preview its spectrum.</string>
+    <string name="solar_spectrum_unavailable">The spectrum is not ready. Run automatic line selection to retry.</string>
+    <string name="solar_reconstruction_status">Reconstruction status</string>
+</resources>

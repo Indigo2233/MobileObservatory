@@ -105,6 +105,22 @@ object MediaUsageRegistry {
         }
     }
 
+    internal fun withExclusiveMedia(files: Collection<File>, action: () -> Boolean): Boolean {
+        val keys = files.map(::identity).distinct().sorted()
+        val acquired = mutableListOf<ReentrantLock>()
+        return try {
+            for (key in keys) {
+                val lock = lock(key)
+                if (!lock.tryLock()) return false
+                acquired += lock
+                if (hasUsage(key)) return false
+            }
+            action()
+        } finally {
+            acquired.asReversed().forEach { it.unlock() }
+        }
+    }
+
     private fun hasUsage(key: String): Boolean {
         synchronized(leases) {
             if (leases.getOrDefault(key, 0) > 0) return true

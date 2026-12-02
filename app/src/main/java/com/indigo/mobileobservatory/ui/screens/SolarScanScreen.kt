@@ -1,16 +1,19 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,12 +32,13 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -43,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -59,15 +64,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +91,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.ConnectionState
@@ -102,6 +117,7 @@ import com.indigo.mobileobservatory.solar.SolarScanLegRecord
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanUiState
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.recording.VideoFileInfo
 import com.indigo.mobileobservatory.ui.components.LivePreview
 import com.indigo.mobileobservatory.ui.components.CaptureMountPad
 import com.indigo.mobileobservatory.util.ImageUtils
@@ -110,12 +126,16 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 internal enum class SolarTab {
     HARDWARE,
-    RECONSTRUCT
+    RECONSTRUCT,
+    HISTORY
 }
 
 internal fun isSolarSourceBusy(selected: File?, recording: File?): Boolean =
@@ -133,16 +153,32 @@ internal fun SolarScanScreen(
     onTabSelected: (SolarTab) -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val tab = when {
-        state.hardwareActive || state.manualTrialPreparing -> SolarTab.HARDWARE
-        selectedTab != null -> selectedTab
-        state.selectedFile != null -> SolarTab.RECONSTRUCT
-        else -> SolarTab.HARDWARE
+    var demonstration by rememberSaveable { mutableStateOf(false) }
+    var demoPhase by rememberSaveable { mutableStateOf(SolarDemoPhase.READY) }
+    var chosenTab by rememberSaveable(selectedTab) { mutableStateOf(selectedTab) }
+    val selectTab: (SolarTab) -> Unit = {
+        if (it != SolarTab.HARDWARE) demoPhase = SolarDemoPhase.READY
+        chosenTab = it
+        onTabSelected(it)
     }
+    val tabStates = rememberSaveableStateHolder()
+    val tab = if (state.hardwareActive || state.manualTrialPreparing) SolarTab.HARDWARE
+        else chosenTab ?: if (state.selectedFile != null) SolarTab.RECONSTRUCT else SolarTab.HARDWARE
     DisposableEffect(viewModel) { onDispose { viewModel.cancelHardware() } }
     val foreground = rememberPageForeground()
     BackHandler(enabled = foreground && state.manualTrialPreparing, onBack = viewModel::leaveManualTrialPreparation)
-    val hostBack = if (state.manualTrialPreparing) viewModel::leaveManualTrialPreparation else onBack
+    BackHandler(enabled = foreground && state.hardwareActive, onBack = viewModel::cancelHardware)
+    val exitDemo = {
+        if (demoPhase == SolarDemoPhase.READY) demonstration = false
+        demoPhase = SolarDemoPhase.READY
+    }
+    BackHandler(enabled = foreground && demonstration && tab == SolarTab.HARDWARE, onBack = exitDemo)
+    val hostBack = when {
+        state.hardwareActive -> viewModel::cancelHardware
+        state.manualTrialPreparing -> viewModel::leaveManualTrialPreparation
+        demonstration && tab == SolarTab.HARDWARE -> exitDemo
+        else -> onBack
+    }
     val host = LocalView.current
     DisposableEffect(host, state.hardwareActive) {
         val previous = host.keepScreenOn
@@ -172,39 +208,42 @@ internal fun SolarScanScreen(
                 .padding(padding)
         ) {
             TabRow(selectedTabIndex = tab.ordinal) {
-                Tab(
-                    selected = tab == SolarTab.HARDWARE,
-                    onClick = { onTabSelected(SolarTab.HARDWARE) },
-                    text = { Text(stringResource(R.string.solar_hardware_tab)) }
-                )
-                Tab(
-                    selected = tab == SolarTab.RECONSTRUCT,
-                    enabled = !state.hardwareActive && !state.manualTrialPreparing,
-                    onClick = { onTabSelected(SolarTab.RECONSTRUCT) },
-                    text = { Text(stringResource(R.string.solar_scan_reconstruct)) }
-                )
-            }
-            if (state.busy) {
-                LinearProgressIndicator(
-                    progress = state.progress.coerceIn(0f, 1f),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            when (tab) {
-                SolarTab.HARDWARE -> HardwareScanTab(state, viewModel, camera, onOpenResult) { file ->
-                    viewModel.selectSource(file)
-                    onTabSelected(SolarTab.RECONSTRUCT)
+                SolarTab.entries.forEach { item ->
+                    Tab(
+                        selected = tab == item,
+                        enabled = tab == item || !state.hardwareActive && !state.manualTrialPreparing,
+                        onClick = { selectTab(item) },
+                        text = { Text(stringResource(when (item) {
+                            SolarTab.HARDWARE -> R.string.solar_hardware_tab
+                            SolarTab.RECONSTRUCT -> R.string.solar_scan_reconstruct
+                            SolarTab.HISTORY -> R.string.solar_history
+                        })) }
+                    )
                 }
-                SolarTab.RECONSTRUCT -> ReconstructionTab(
-                    state,
-                    viewModel,
-                    onOpenResult,
-                    busySource
-                )
+            }
+            tabStates.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    SolarTab.HARDWARE -> HardwareScanTab(state, viewModel, camera, demonstration, demoPhase,
+                        onDemoPhase = { demoPhase = it }, onToggleDemo = {
+                            demoPhase = SolarDemoPhase.READY
+                            demonstration = !demonstration
+                        }, onHistory = {
+                        selectTab(SolarTab.HISTORY)
+                    }) { file ->
+                        viewModel.selectSource(file)
+                        selectTab(SolarTab.RECONSTRUCT)
+                    }
+                    SolarTab.RECONSTRUCT -> ReconstructionTab(state, viewModel, onOpenResult, busySource)
+                    SolarTab.HISTORY -> SolarHistoryTab(
+                        state, onOpenResult = onOpenResult, onUpdate = viewModel::updateHistory
+                    )
+                }
             }
         }
     }
 }
+
+private enum class SolarDemoPhase { READY, PREPARE, RECORD, TIMED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -212,15 +251,19 @@ private fun HardwareScanTab(
     state: SolarScanUiState,
     viewModel: SolarScanViewModel,
     camera: CameraViewModel,
-    onOpenResult: (File) -> Unit,
+    demonstration: Boolean,
+    demoPhase: SolarDemoPhase,
+    onDemoPhase: (SolarDemoPhase) -> Unit,
+    onToggleDemo: () -> Unit,
+    onHistory: () -> Unit,
     onReconstruct: (File) -> Unit
 ) {
-    val preview by camera.previewBitmap.collectAsStateWithLifecycle()
+    val cameraPreview by camera.previewBitmap.collectAsStateWithLifecycle()
     val roi by camera.roi.collectAsStateWithLifecycle()
-    val rate by camera.mountSlewRate.collectAsStateWithLifecycle()
+    val cameraRate by camera.mountSlewRate.collectAsStateWithLifecycle()
     val motion by camera.mountMotionState.collectAsStateWithLifecycle()
     val mountBusy by camera.mountBusy.collectAsStateWithLifecycle()
-    val trackingRate by camera.mountTrackingRate.collectAsStateWithLifecycle()
+    val cameraTrackingRate by camera.mountTrackingRate.collectAsStateWithLifecycle()
     val cameraConnection by camera.connectionState.collectAsStateWithLifecycle()
     val mountConnection by camera.mountConnectionState.collectAsStateWithLifecycle()
     val mountCapabilities by camera.mountPointingCapabilities.collectAsStateWithLifecycle()
@@ -229,10 +272,46 @@ private fun HardwareScanTab(
     val recording by camera.isRecording.collectAsStateWithLifecycle()
     val finalizing by camera.recordingFinalizing.collectAsStateWithLifecycle()
     val trials by viewModel.trials.collectAsStateWithLifecycle()
-    var timedExpanded by rememberSaveable { mutableStateOf(false) }
-    val mountAvailable = mountConnection is MountConnectionState.Connected && mountCapabilities.manualMove && camera.canSolarSweep
+    var timedExpanded by rememberSaveable(demonstration) { mutableStateOf(false) }
+    var padHidden by rememberSaveable(demonstration) { mutableStateOf(false) }
+    var previewReset by rememberSaveable { mutableIntStateOf(0) }
+    val foreground = rememberPageForeground()
+    var demoRate by rememberSaveable { mutableStateOf(SolarSweepRate.FIND.mountRate) }
+    var demoDirection by remember { mutableStateOf<MountDirection?>(null) }
+    var demoX by rememberSaveable(demonstration) { mutableStateOf(0.65f) }
+    var demoY by rememberSaveable(demonstration) { mutableStateOf(0f) }
+    val demoBitmap = remember(demonstration, demoX, demoY) {
+        if (demonstration) solarDemoSpectrum(demoX, demoY) else null
+    }
+    LaunchedEffect(demonstration, demoDirection, demoPhase, demoRate, foreground) {
+        val direction = demoDirection ?: return@LaunchedEffect
+        if (!demonstration || !foreground) return@LaunchedEffect
+        val step = if (demoRate == SolarSweepRate.FAST.mountRate) 0.055f else 0.026f
+        while (isActive) {
+            delay(40)
+            when (direction) {
+                MountDirection.EAST -> demoX = (demoX + step).coerceAtMost(1.3f)
+                MountDirection.WEST -> demoX = (demoX - step).coerceAtLeast(-1.3f)
+                MountDirection.NORTH -> demoY = (demoY + step).coerceAtMost(0.7f)
+                MountDirection.SOUTH -> demoY = (demoY - step).coerceAtLeast(-0.7f)
+            }
+            if (demoPhase == SolarDemoPhase.TIMED && abs(demoX) >= 1.3f) break
+        }
+    }
+    LaunchedEffect(demoPhase, foreground) {
+        if (demoPhase != SolarDemoPhase.TIMED || !foreground) demoDirection = null
+    }
+    val preview = if (demonstration) demoBitmap else cameraPreview
+    val rate = if (demonstration) demoRate else cameraRate
+    val trackingRate = if (demonstration) MountTrackingRate.SOLAR else cameraTrackingRate
+    val mountAvailable = demonstration ||
+        mountConnection is MountConnectionState.Connected && mountCapabilities.manualMove && camera.canSolarSweep
+    val preparing = if (demonstration) demoPhase == SolarDemoPhase.PREPARE else state.manualTrialPreparing
+    val manualRecording = if (demonstration) demoPhase == SolarDemoPhase.RECORD else state.manualTrialRecording
+    val active = if (demonstration) manualRecording || demoPhase == SolarDemoPhase.TIMED else state.hardwareActive
     val solarTracking = trackingRate == MountTrackingRate.SOLAR
     val cameraBlocker = when {
+        demonstration -> null
         cameraConnection !is ConnectionState.Connected -> R.string.solar_trial_camera_required
         paused || preview == null -> R.string.solar_trial_preview_required
         recording || finalizing -> R.string.solar_trial_recording_busy
@@ -246,17 +325,22 @@ private fun HardwareScanTab(
         else -> null
     }
     val timedBlocker = manualBlocker ?: mountSetupBlocker ?: when {
+        demonstration -> R.string.solar_trial_wait_for_stop.takeIf { demoDirection != null }
         mountBusy || motion.isActive -> R.string.mount_busy
         else -> null
     }
-    val canSetRate = mountAvailable && !state.busy && !mountBusy && !motion.isActive
+    val canSetRate = if (demonstration) demoDirection == null else mountAvailable && !state.busy && !mountBusy && !motion.isActive
     val mountSetup: @Composable () -> Unit = {
         SolarTrialMountSetup(mountAvailable, trackingRate, canSetRate, rate,
-            onSolarTracking = { camera.setMountTrackingRate(MountTrackingRate.SOLAR) },
-            onRateChange = camera::setMountSlewRate)
+            onSolarTracking = { if (!demonstration) camera.setMountTrackingRate(MountTrackingRate.SOLAR) },
+            onRateChange = { if (demonstration) demoRate = it else camera.setMountSlewRate(it) })
     }
-    val positionMount: @Composable (Boolean, Boolean) -> Unit = { manual, raOnly ->
-        if (mountSetupBlocker == null) key(mountRevision.connection) {
+    val positionMount: @Composable (Boolean, Boolean, Modifier) -> Unit = { manual, raOnly, modifier ->
+        if (demonstration) {
+            CaptureMountPad(rate, enabled = true,
+                onMoveStart = { demoDirection = it }, onMoveStop = { if (demoDirection == it) demoDirection = null },
+                onRateChange = null, raOnly = raOnly, modifier = modifier)
+        } else if (mountSetupBlocker == null) key(mountRevision.connection) {
             val holds = remember { mutableMapOf<MountDirection, String>() }
             val ownMove = motion.type == MountMotionType.MANUAL && motion.ownerToken in holds.values
             val padEnabled = !mountBusy && !motion.isStopping && (!motion.isActive || ownMove)
@@ -267,18 +351,19 @@ private fun HardwareScanTab(
                     viewModel.holdTrialMove(camera, direction, token, manual)
                 },
                 onMoveStop = { direction -> holds.remove(direction)?.let(camera::releaseSolarManualMove) },
-                onRateChange = null, raOnly = raOnly)
-            if (state.manualTrialRecording && !padEnabled) Text(stringResource(if (motion.isStopping)
-                R.string.solar_scan_phase_stopping else R.string.mount_busy), style = MaterialTheme.typography.bodySmall)
+                onRateChange = null, raOnly = raOnly, modifier = modifier)
         }
     }
-    val manualControlsVisible = state.manualTrialPreparing || state.manualTrialRecording
+    val manualControlsVisible = preparing || manualRecording
+    val padRelevant = manualControlsVisible || timedExpanded && !active
+    LaunchedEffect(padRelevant) { if (!padRelevant) padHidden = false }
     val manualRecordBlocker = manualBlocker ?: when {
+        demonstration -> R.string.solar_trial_wait_for_stop.takeIf { demoDirection != null }
         motion.isStopping -> R.string.solar_scan_phase_stopping
         mountBusy || motion.isActive -> R.string.solar_trial_wait_for_stop
         else -> null
     }
-    val failed = state.phase == SolarScanPhase.FAILED && !state.hardwareActive
+    val failed = !demonstration && state.phase == SolarScanPhase.FAILED && !state.hardwareActive
     val paired = trials.size == 2 && trials[0].motion.pairsWith(trials[1].motion)
     var countText by rememberSaveable { mutableStateOf("2") }
     val count = countText.toIntOrNull()?.takeIf { it in SOLAR_REPEAT_SWEEP_COUNTS }
@@ -286,15 +371,51 @@ private fun HardwareScanTab(
     var confirm by rememberSaveable { mutableStateOf(false) }
     val setupScroll = rememberScrollState()
     val activeScroll = rememberScrollState()
-    val inTrial = state.hardwareActive || state.manualTrialPreparing
+    val landscapeSetupScroll = rememberScrollState()
+    val landscapeActiveScroll = rememberScrollState()
+    val inTrial = active || preparing
     LaunchedEffect(inTrial) {
-        if (!inTrial) activeScroll.scrollTo(0)
+        if (!inTrial) {
+            activeScroll.scrollTo(0)
+            landscapeActiveScroll.scrollTo(0)
+        }
     }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(if (inTrial) activeScroll else setupScroll).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (state.hardwareActive && !state.manualTrialRecording) {
+    val livePreview: @Composable (Modifier, Boolean) -> Unit = { modifier, sideBySide ->
+        Box(modifier.clipToBounds().background(Color.Black).testTag("solar-live-preview")) {
+            LivePreview(
+                bitmap = preview, proposedRoi = roi.takeUnless { demonstration }, sourceRoi = roi.takeUnless { demonstration },
+                resetTrigger = previewReset, modifier = Modifier.fillMaxSize(), backResetEnabled = foreground
+            )
+            if (preview == null) Text(
+                stringResource(cameraBlocker ?: R.string.solar_trial_preview_required),
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center).padding(12.dp)
+            )
+            Row(Modifier.align(if (sideBySide) Alignment.TopStart else Alignment.TopEnd).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (padRelevant && mountSetupBlocker == null) {
+                    SolarPreviewButton(
+                        if (padHidden) R.string.solar_show_direction_pad else R.string.solar_hide_direction_pad,
+                        Icons.Default.Gamepad,
+                        onClick = { padHidden = !padHidden }
+                    )
+                }
+                SolarPreviewButton(R.string.fit_to_view, Icons.Default.FitScreen, enabled = preview != null) { previewReset++ }
+            }
+            if (foreground && padRelevant && !padHidden) positionMount(
+                manualControlsVisible, manualRecording,
+                Modifier.align(Alignment.BottomEnd).padding(6.dp)
+            )
+        }
+    }
+    val scanControls: @Composable () -> Unit = {
+        if (demonstration) {
+            Text(stringResource(R.string.solar_demo_notice), color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (demonstration && demoPhase == SolarDemoPhase.TIMED) {
+            Button(onClick = { onDemoPhase(SolarDemoPhase.READY) }) { Text(stringResource(R.string.solar_hardware_finish)) }
+        } else if (state.hardwareActive && !manualRecording && !demonstration) {
             TaskStatusCard(state, hardware = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = viewModel::cancel) { Text(stringResource(R.string.solar_scan_stop)) }
@@ -305,50 +426,57 @@ private fun HardwareScanTab(
         }
         if (manualControlsVisible) {
             SolarManualTrialControls(
-                recording = state.manualTrialRecording,
+                recording = manualRecording,
                 canUseArrows = mountSetupBlocker == null,
                 startBlocker = manualRecordBlocker,
-                onStart = { viewModel.startManualTrialRecording(camera) },
-                onFinish = viewModel::finishManualTrial
-            ) { raOnly ->
-                positionMount(true, raOnly)
+                onStart = {
+                    if (demonstration) onDemoPhase(SolarDemoPhase.RECORD) else viewModel.startManualTrialRecording(camera)
+                },
+                onFinish = {
+                    if (demonstration) onDemoPhase(SolarDemoPhase.READY) else viewModel.finishManualTrial()
+                }
+            ) {
                 if (mountSetupBlocker != null && mountAvailable) {
                     Text(stringResource(mountSetupBlocker), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        if (preview != null) {
-            LivePreview(
-                bitmap = preview,
-                proposedRoi = roi,
-                sourceRoi = roi,
-                modifier = Modifier.fillMaxWidth().height(190.dp),
-                preferFullWidth = true
-            )
-        }
-        if (state.manualTrialPreparing) {
+        if (preparing) {
             mountSetup()
         } else {
-            if (!failed) state.message?.let { Text(it) }
-            if (!state.manualTrialRecording) SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
+            if (!failed && !demonstration) state.message?.let { Text(it) }
+            if (!active) {
+                TextButton(onClick = onToggleDemo, enabled = !state.busy) {
+                    Text(stringResource(if (demonstration) R.string.solar_demo_exit else R.string.solar_demo_open))
+                }
+            }
+            if (!manualRecording && !demonstration) SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
                 state.slitTracking, viewModel::setSlitMode)
-            if (!state.hardwareActive) {
+            if (!active) {
                 Text(stringResource(R.string.solar_hardware_instructions), style = MaterialTheme.typography.bodySmall)
                 SolarTrialActions(
                     manualBlocker = manualBlocker, timedBlocker = timedBlocker, failure = state.message.takeIf { failed },
                     timedExpanded = timedExpanded, onToggleTimed = { timedExpanded = !timedExpanded },
-                    onTrial = { viewModel.startTrial(camera, it) }, onPrepareManual = viewModel::prepareManualTrial,
+                    onTrial = { direction ->
+                        if (demonstration) {
+                            demoX = if (direction == MountDirection.WEST) 1.2f else -1.2f
+                            demoDirection = direction
+                            onDemoPhase(SolarDemoPhase.TIMED)
+                        } else viewModel.startTrial(camera, direction)
+                    },
+                    onPrepareManual = {
+                        if (demonstration) onDemoPhase(SolarDemoPhase.PREPARE) else viewModel.prepareManualTrial()
+                    },
                     timedSetup = {
                         mountSetup()
-                        if (!state.busy) positionMount(false, false)
                     }
                 )
-                state.lastManualTrialFile?.let { file ->
+                state.lastManualTrialFile?.takeUnless { demonstration }?.let { file ->
                     TextButton(onClick = { onReconstruct(file) }, enabled = !state.busy) {
                         Text(stringResource(R.string.solar_trial_reconstruct_recording))
                     }
                 }
-                if (timedExpanded) {
+                if (timedExpanded && !demonstration) {
                     trials.forEach { trial ->
                         Text(stringResource(
                             R.string.solar_hardware_trial_summary,
@@ -396,7 +524,30 @@ private fun HardwareScanTab(
                         Text(stringResource(R.string.solar_hardware_auto))
                     }
                 }
-                RecentRuns(state.runs, onOpenResult)
+                if (!demonstration && state.phase == SolarScanPhase.COMPLETED && state.runs.isNotEmpty()) {
+                    TextButton(onClick = onHistory) { Text(stringResource(R.string.solar_history)) }
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth >= 440.dp && maxHeight < 320.dp) {
+            Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                livePreview(Modifier.weight(1f).fillMaxHeight(), true)
+                Column(Modifier.weight(1f).fillMaxHeight()
+                    .verticalScroll(if (inTrial) landscapeActiveScroll else landscapeSetupScroll),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    scanControls()
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(if (inTrial) activeScroll else setupScroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                livePreview(Modifier.fillMaxWidth().height(212.dp), false)
+                scanControls()
             }
         }
     }
@@ -421,6 +572,31 @@ private fun HardwareScanTab(
             }
         )
     }
+}
+
+private fun solarDemoSpectrum(ra: Float, dec: Float): Bitmap {
+    val width = 320
+    val height = 96
+    val coverage = (1.35f - abs(ra)).coerceIn(0f, 0.8f)
+    val center = (0.5f + dec * 0.25f) * width
+    val halfWidth = width * coverage / 2
+    val limb = FloatArray(width) { x -> ((halfWidth - abs(x - center)) / 10f).coerceIn(0f, 1f) }
+    val band = FloatArray(height) { y ->
+        val illumination = (1f - abs(y - 48f) / 48f).coerceIn(0f, 1f)
+        val absorption = when (y) {
+            in 48..51 -> 0.3f
+            in 25..26, in 66..67 -> 0.65f
+            else -> 1f
+        }
+        215f * illumination * absorption
+    }
+    val pixels = IntArray(width * height) { index ->
+        val x = index % width
+        val y = index / width
+        val level = (6 + limb[x] * band[y] + (x * 17 + y * 23) % 6).toInt()
+        android.graphics.Color.rgb(level, level, level)
+    }
+    return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -472,9 +648,6 @@ internal fun SolarManualTrialControls(
         canUseArrows -> R.string.solar_trial_prepare_arrows
         else -> R.string.solar_trial_prepare_handset
     }
-    Text(stringResource(instruction), style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-    movement(recording)
     if (recording) {
         Button(onClick = onFinish) { Text(stringResource(R.string.solar_trial_finish_recording)) }
     } else {
@@ -484,6 +657,9 @@ internal fun SolarManualTrialControls(
         if (startBlocker != null) Text(stringResource(startBlocker), color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall)
     }
+    Text(stringResource(instruction), style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    movement(recording)
 }
 
 @Composable
@@ -529,6 +705,28 @@ internal fun SolarTrialActions(
 }
 
 @Composable
+private fun SolarPreviewButton(label: Int, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    FilledTonalIconButton(onClick = onClick, enabled = enabled) {
+        Icon(icon, contentDescription = stringResource(label))
+    }
+}
+
+private fun solarPhaseLabel(phase: SolarScanPhase): Int = when (phase) {
+    SolarScanPhase.IDLE -> R.string.solar_scan_phase_idle
+    SolarScanPhase.PREFLIGHT -> R.string.solar_scan_phase_preflight
+    SolarScanPhase.ANALYZING -> R.string.solar_scan_phase_analyzing
+    SolarScanPhase.MOVING_TO_START -> R.string.solar_scan_phase_moving
+    SolarScanPhase.RECORDING -> R.string.solar_scan_phase_recording
+    SolarScanPhase.SETTLING -> R.string.solar_scan_phase_settling
+    SolarScanPhase.RECONSTRUCTING -> R.string.solar_scan_phase_reconstructing
+    SolarScanPhase.COMMITTING -> R.string.solar_scan_phase_committing
+    SolarScanPhase.COMPLETED -> R.string.solar_scan_phase_completed
+    SolarScanPhase.STOPPING -> R.string.solar_scan_phase_stopping
+    SolarScanPhase.CANCELLED -> R.string.solar_scan_phase_cancelled
+    SolarScanPhase.FAILED -> R.string.solar_scan_phase_failed
+}
+
+@Composable
 private fun TaskStatusCard(state: SolarScanUiState, hardware: Boolean = false) {
     if (state.phase == SolarScanPhase.IDLE) return
     Card {
@@ -542,22 +740,7 @@ private fun TaskStatusCard(state: SolarScanUiState, hardware: Boolean = false) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    stringResource(
-                        when (state.phase) {
-                            SolarScanPhase.IDLE -> R.string.solar_scan_phase_idle
-                            SolarScanPhase.PREFLIGHT -> R.string.solar_scan_phase_preflight
-                            SolarScanPhase.ANALYZING -> R.string.solar_scan_phase_analyzing
-                            SolarScanPhase.MOVING_TO_START -> R.string.solar_scan_phase_moving
-                            SolarScanPhase.RECORDING -> R.string.solar_scan_phase_recording
-                            SolarScanPhase.SETTLING -> R.string.solar_scan_phase_settling
-                            SolarScanPhase.RECONSTRUCTING -> R.string.solar_scan_phase_reconstructing
-                            SolarScanPhase.COMMITTING -> R.string.solar_scan_phase_committing
-                            SolarScanPhase.COMPLETED -> R.string.solar_scan_phase_completed
-                            SolarScanPhase.STOPPING -> R.string.solar_scan_phase_stopping
-                            SolarScanPhase.CANCELLED -> R.string.solar_scan_phase_cancelled
-                            SolarScanPhase.FAILED -> R.string.solar_scan_phase_failed
-                        }
-                    ),
+                    stringResource(solarPhaseLabel(state.phase)),
                     style = MaterialTheme.typography.titleSmall
                 )
                 if (state.totalLegs > 0 && state.currentLeg > 0) {
@@ -590,72 +773,7 @@ private fun TaskStatusCard(state: SolarScanUiState, hardware: Boolean = false) {
 }
 
 @Composable
-private fun RecentRuns(runs: List<SolarScanTaskRecord>, onOpenResult: (File) -> Unit) {
-    Text(stringResource(R.string.solar_scan_recent_runs), style = MaterialTheme.typography.titleMedium)
-    if (runs.isEmpty()) {
-        Text(stringResource(R.string.solar_scan_no_runs), color = MaterialTheme.colorScheme.outline)
-        return
-    }
-    runs.groupBy { it.batchId ?: it.id }.values.take(8).forEach { group ->
-        val run = group.first()
-        if (run.batchId != null) {
-            RecentHardwareBatch(group, onOpenResult)
-            return@forEach
-        }
-        Card {
-            Row(
-                Modifier.fillMaxWidth().padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(run.title, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        stringResource(
-                            R.string.solar_scan_run_summary,
-                            run.legs.size,
-                            run.legs.sumOf { it.recordingFrames }
-                        ),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        formatInstant(run.completedAtUtc ?: run.createdAtUtc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    run.legs.mapNotNull { it.coverage }.firstOrNull()?.let { coverage ->
-                        Text(
-                            stringResource(
-                                R.string.solar_scan_coverage_report,
-                                coverage.startBlankArcsec,
-                                coverage.endBlankArcsec,
-                                coverage.stableCoverageFraction * 100.0
-                            ),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (coverage.accelerationOverlapsDisk || coverage.decelerationOverlapsDisk) {
-                            Text(
-                                stringResource(R.string.solar_scan_coverage_warning),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                    run.warnings.forEach { warning ->
-                        Text(
-                            warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
-            run.legs.forEach { leg -> SolarResultProducts(leg, onOpenResult) }
-        }
-    }
-}
-
-@Composable
-private fun SolarResultProducts(leg: SolarScanLegRecord, onOpenResult: (File) -> Unit) {
+internal fun SolarResultProducts(leg: SolarScanLegRecord, onOpenResult: (File) -> Unit) {
     val result = leg.reconstruction ?: return
     val products = SolarOutputProduct.entries.mapNotNull { product ->
         val file = result.pathFor(product)?.let(::File)?.takeIf(File::isFile)
@@ -673,64 +791,6 @@ private fun SolarResultProducts(leg: SolarScanLegRecord, onOpenResult: (File) ->
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RecentHardwareBatch(group: List<SolarScanTaskRecord>, onOpenResult: (File) -> Unit) {
-    val latest = group.first()
-    var showResults by rememberSaveable(latest.batchId) { mutableStateOf(false) }
-    Card {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.solar_hardware_auto), style = MaterialTheme.typography.titleSmall)
-                Text(
-                    stringResource(R.string.solar_scan_run_summary, group.size,
-                        group.sumOf { run -> run.legs.sumOf { it.recordingFrames } }),
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(formatInstant(latest.completedAtUtc ?: latest.createdAtUtc),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-            }
-            TextButton(onClick = { showResults = true }) {
-                Text(stringResource(R.string.solar_scan_open_result))
-            }
-        }
-    }
-    if (showResults) {
-        AlertDialog(
-            onDismissRequest = { showResults = false },
-            title = { Text(stringResource(R.string.solar_hardware_auto)) },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    items(group.sortedBy { it.legs.firstOrNull()?.number }, key = { it.id }) { run ->
-                        Column {
-                            Text(run.title, style = MaterialTheme.typography.titleSmall)
-                            run.legs.forEach { leg ->
-                                SolarSlitRunMode(leg.slitTracking, leg.slitReports.lastOrNull()?.status)
-                                SolarSlitDiagnostics(leg.slitReports)
-                                SolarResultProducts(leg) { file ->
-                                    showResults = false
-                                    onOpenResult(file)
-                                }
-                            }
-                            run.warnings.forEach { warning ->
-                                Text(
-                                    warning,
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showResults = false }) { Text(stringResource(R.string.close)) }
-            }
-        )
-    }
-}
-
 @Composable
 private fun ReconstructionTab(
     state: SolarScanUiState,
@@ -738,173 +798,272 @@ private fun ReconstructionTab(
     onOpenResult: (File) -> Unit,
     busySource: File?
 ) {
-    val availableFiles = state.files.filterNot {
-        it.file.absoluteFile == busySource?.absoluteFile
-    }
     val selectedBusy = isSolarSourceBusy(state.selectedFile, busySource)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Card {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.solar_scan_source), style = MaterialTheme.typography.titleMedium)
-                if (availableFiles.isEmpty()) {
-                    Text(stringResource(R.string.solar_scan_no_sources))
-                } else {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 210.dp)) {
-                        items(availableFiles, key = { it.file.absolutePath }) { info ->
-                            val selected = state.selectedFile?.absoluteFile == info.file.absoluteFile
-                            Surface(
-                                tonalElevation = if (selected) 4.dp else 0.dp,
-                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-                                else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = !state.busy) {
-                                    viewModel.selectSource(info.file)
-                                },
-                            ) {
-                                Column(Modifier.padding(10.dp)) {
-                                    Text(info.name, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        "${info.format} · ${ImageUtils.formatFileSize(info.size)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.outline
-                                    )
+    val canAnalyze = !state.busy && !selectedBusy && state.selectedFile != null
+    var panel by rememberSaveable { mutableStateOf<ReconstructionPanel?>(null) }
+    val files = remember(state.files, busySource) {
+        state.files.filterNot { it.file.absoluteFile == busySource?.absoluteFile }
+    }
+    val status = when {
+        selectedBusy -> stringResource(R.string.solar_scan_source_busy)
+        state.busy -> stringResource(solarPhaseLabel(state.phase))
+        state.message != null -> state.message
+        state.selectedFile == null -> stringResource(R.string.solar_spectrum_placeholder)
+        state.preview == null -> stringResource(R.string.solar_spectrum_unavailable)
+        !state.reconstructionSettings.hasRequiredDispersion -> stringResource(R.string.solar_reconstruct_doppler_hint)
+        else -> null
+    }
+    val formScroll = rememberScrollState()
+    val controls: @Composable (Modifier, Boolean) -> Unit = { modifier, showPreview ->
+        Column(modifier) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(formScroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.selectedFile?.name ?: stringResource(R.string.solar_scan_source),
+                        modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(enabled = !state.busy, onClick = { panel = ReconstructionPanel.SOURCE }) {
+                        Text(stringResource(R.string.solar_choose_ser))
+                    }
+                }
+                if (showPreview) SpectrumPreview(state, enabled = canAnalyze, onSelect = viewModel::analyzeSelected)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.solar_reconstruct_pick_line),
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = canAnalyze, onClick = { viewModel.analyzeSelected() }) {
+                        Text(stringResource(R.string.solar_reconstruct_reset_line))
+                    }
+                }
+                SolarNumberField(stringResource(R.string.solar_scan_offset),
+                    state.reconstructionSettings.lineShiftPixels, Modifier.fillMaxWidth(), canAnalyze) { value ->
+                    viewModel.updateReconstruction { it.copy(lineShiftPixels = value) }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !state.busy, onClick = { panel = ReconstructionPanel.OPTIONS }) {
+                        Text(stringResource(R.string.solar_reconstruction_options))
+                    }
+                    TextButton(enabled = state.lastReconstruction != null, onClick = { panel = ReconstructionPanel.RESULT }) {
+                        Text(stringResource(R.string.solar_scan_open_result))
+                    }
+                }
+                Text(stringResource(R.string.solar_scan_manual_keeps_source),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Surface(tonalElevation = 3.dp) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    LinearProgressIndicator(
+                        progress = if (state.busy) state.progress.coerceIn(0f, 1f) else 0f,
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = if (state.busy) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        trackColor = Color.Transparent
+                    )
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(status.orEmpty(), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = status != null || state.analysis != null,
+                            onClick = { panel = ReconstructionPanel.STATUS }) {
+                            Text(stringResource(R.string.solar_reconstruction_status))
+                        }
+                    }
+                    Button(
+                        onClick = { if (state.busy) viewModel.cancel() else viewModel.reconstructSelected() },
+                        enabled = state.busy || canAnalyze && state.preview != null &&
+                            state.reconstructionSettings.hasRequiredDispersion,
+                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action")
+                    ) {
+                        Icon(if (state.busy) Icons.Default.Stop else Icons.Default.Image, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(if (state.busy) R.string.solar_scan_stop else R.string.solar_scan_reconstruct_action))
+                    }
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth >= 440.dp && maxHeight < 320.dp) {
+            Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SpectrumPreview(state, enabled = canAnalyze,
+                    modifier = Modifier.weight(1f).fillMaxHeight(), onSelect = viewModel::analyzeSelected)
+                controls(Modifier.weight(1f).fillMaxHeight(), false)
+            }
+        } else {
+            controls(Modifier.fillMaxSize(), true)
+        }
+    }
+
+    when (panel) {
+        ReconstructionPanel.SOURCE -> SolarSourceDialog(files, state.selectedFile, onDismiss = { panel = null }) { file ->
+            viewModel.selectSource(file)
+            panel = null
+        }
+        ReconstructionPanel.OPTIONS -> Dialog(
+            onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(.94f).height(560.dp)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.solar_reconstruction_options), Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { panel = null }) { Text(stringResource(R.string.close)) }
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        ReconstructionSettingsCard(state, viewModel)
+                    }
+                }
+            }
+        }
+        ReconstructionPanel.RESULT -> state.lastReconstruction?.let { result ->
+            SolarResultsDialog(listOf(result), { panel = null }) { file ->
+                panel = null
+                onOpenResult(file)
+            }
+        }
+        ReconstructionPanel.STATUS -> AlertDialog(
+            onDismissRequest = { panel = null },
+            title = { Text(stringResource(R.string.solar_reconstruction_status)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    status?.let { Text(it) }
+                    state.analysis?.let { analysis ->
+                        Text("${stringResource(R.string.solar_scan_confidence)} · ${"%.1f".format(analysis.confidence * 100)}%")
+                        Text("${stringResource(R.string.solar_scan_line_depth)} · ${"%.1f".format(analysis.lineDepth * 100)}%")
+                        Text("${stringResource(R.string.solar_scan_valid_columns)} · ${analysis.validColumns}")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { panel = null }) { Text(stringResource(R.string.close)) } }
+        )
+        null -> Unit
+    }
+}
+
+private enum class ReconstructionPanel { SOURCE, OPTIONS, RESULT, STATUS }
+
+@Composable
+private fun SolarSourceDialog(
+    files: List<VideoFileInfo>,
+    selected: File?,
+    onDismiss: () -> Unit,
+    onSelect: (File) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.solar_choose_ser)) },
+        text = {
+            if (files.isEmpty()) Text(stringResource(R.string.solar_scan_no_sources))
+            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                items(files, key = { it.file.absolutePath }) { info ->
+                    val active = selected?.absoluteFile == info.file.absoluteFile
+                    Surface(
+                        color = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(info.file) }
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(info.name, style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(ImageUtils.formatFileSize(info.size), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } }
+    )
+}
+
+@Composable
+internal fun SpectrumPreview(
+    state: SolarScanUiState,
+    enabled: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth().height(174.dp),
+    onSelect: (SolarLineSeed) -> Unit
+) {
+    val bitmap = state.preview
+    val width = state.sourceWidth.takeIf { it > 0 } ?: bitmap?.width ?: 1
+    val height = state.sourceHeight.takeIf { it > 0 } ?: bitmap?.height ?: 1
+    val source = state.selectedFile?.absolutePath
+    var zoom by rememberSaveable(source, width, height) { mutableStateOf(1f) }
+    var panX by rememberSaveable(source, width, height) { mutableStateOf(0f) }
+    var panY by rememberSaveable(source, width, height) { mutableStateOf(0f) }
+    val select by rememberUpdatedState(onSelect)
+
+    Box(modifier.clipToBounds().background(Color.Black)
+        .testTag("solar-spectrum-preview").semantics { stateDescription = "${(zoom * 100).roundToInt()}%" }) {
+        if (bitmap == null) {
+            Text(stringResource(when {
+                state.busy -> solarPhaseLabel(state.phase)
+                state.selectedFile != null -> R.string.solar_spectrum_unavailable
+                else -> R.string.solar_spectrum_placeholder
+            }), Modifier.align(Alignment.Center).padding(horizontal = 12.dp), color = Color.White)
+        } else {
+            Box(Modifier.fillMaxSize()
+                .pointerInput(enabled, source, width, height) {
+                    if (enabled) detectTapGestures { point ->
+                        spectrumSourceAt(point, size, zoom, Offset(panX, panY), width, height)?.let(select)
+                    }
+                }
+                .pointerInput(source, width, height) {
+                    detectTransformGestures { centroid, drag, magnification, _ ->
+                        val nextZoom = (zoom * magnification).coerceIn(1f, 10f)
+                        val anchor = centroid - Offset(size.width / 2f, size.height / 2f)
+                        val nextPan = anchor + (Offset(panX, panY) - anchor) * (nextZoom / zoom) + drag
+                        val maxX = size.width * (nextZoom - 1f) / 2f
+                        val maxY = size.height * (nextZoom - 1f) / 2f
+                        zoom = nextZoom
+                        panX = nextPan.x.coerceIn(-maxX, maxX)
+                        panY = nextPan.y.coerceIn(-maxY, maxY)
+                    }
+                }
+            ) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = panX
+                    translationY = panY
+                }) {
+                    Image(bitmap.asImageBitmap(), stringResource(R.string.solar_reconstruct_spectrum),
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                    val primary = MaterialTheme.colorScheme.primary
+                    val secondary = MaterialTheme.colorScheme.tertiary
+                    state.analysis?.let { analysis ->
+                        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                            fun tracePath(offset: Double): Path = Path().apply {
+                                for (x in 0 until analysis.trace.width) {
+                                    val px = (x + 0.5f) / width * size.width
+                                    val py = ((analysis.trace.rowAt(x) + offset + 0.5) / height * size.height).toFloat()
+                                    if (x == 0) moveTo(px, py) else lineTo(px, py)
                                 }
                             }
+                            drawPath(tracePath(0.0), primary, style = Stroke(width = 2.5f / zoom))
+                            val offset = state.reconstructionSettings.lineShiftPixels
+                            if (offset != 0.0) drawPath(tracePath(offset), secondary, style = Stroke(width = 2.5f / zoom))
                         }
                     }
                 }
             }
         }
-        if (state.preview != null) Card {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.solar_reconstruct_spectrum), style = MaterialTheme.typography.titleMedium)
-                SpectrumPreview(state, enabled = !state.busy && !selectedBusy, onSelect = viewModel::analyzeSelected)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.solar_reconstruct_pick_line),
-                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !state.busy && !selectedBusy, onClick = { viewModel.analyzeSelected() }) {
-                        Text(stringResource(R.string.solar_reconstruct_reset_line))
-                    }
-                }
-                SolarNumberField(stringResource(R.string.solar_scan_offset),
-                    state.reconstructionSettings.lineShiftPixels, Modifier.fillMaxWidth(), !state.busy) { value ->
-                    viewModel.updateReconstruction { it.copy(lineShiftPixels = value) }
-                }
-            }
-        }
-        if (selectedBusy) {
-            Text(
-                stringResource(R.string.solar_scan_source_busy),
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-        state.analysis?.let { analysis ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(stringResource(R.string.solar_scan_analysis), style = MaterialTheme.typography.titleMedium)
-                    Text("${stringResource(R.string.solar_scan_confidence)}: ${"%.1f".format(analysis.confidence * 100)}%")
-                    Text("${stringResource(R.string.solar_scan_line_depth)}: ${"%.1f".format(analysis.lineDepth * 100)}%")
-                    Text("${stringResource(R.string.solar_scan_valid_columns)}: ${analysis.validColumns}")
-                }
-            }
-        }
-        ReconstructionSettingsCard(state, viewModel)
-        state.message?.let { message ->
-            Surface(
-                color = if (state.phase == SolarScanPhase.FAILED ||
-                    state.phase == SolarScanPhase.CANCELLED
-                ) MaterialTheme.colorScheme.errorContainer
-                else MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Text(message, Modifier.fillMaxWidth().padding(12.dp))
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = viewModel::reconstructSelected,
-                enabled = !state.busy && state.selectedFile != null && state.preview != null && !selectedBusy &&
-                    state.reconstructionSettings.hasRequiredDispersion
-            ) {
-                Icon(Icons.Default.Image, null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.solar_scan_reconstruct_action))
-            }
-            if (state.busy) {
-                TextButton(onClick = viewModel::cancel) {
-                    Icon(Icons.Default.Stop, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.solar_scan_stop))
-                }
-            }
-        }
-        Text(
-            stringResource(R.string.solar_scan_manual_keeps_source),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline
-        )
-        state.lastReconstruction?.let { result ->
-            Card {
-                result.legs.forEach { leg -> SolarResultProducts(leg, onOpenResult) }
-                result.warnings.forEach { warning ->
-                    Text(warning, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error)
-                }
+        Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+            SolarPreviewButton(R.string.fit_to_view, Icons.Default.FitScreen, enabled = bitmap != null) {
+                zoom = 1f
+                panX = 0f
+                panY = 0f
             }
         }
     }
 }
 
-@Composable
-private fun SpectrumPreview(state: SolarScanUiState, enabled: Boolean, onSelect: (SolarLineSeed) -> Unit) {
-    val bitmap = state.preview ?: return
-    val sourceHeight = state.sourceHeight.takeIf { it > 0 } ?: bitmap.height
-    val sourceWidth = state.sourceWidth.takeIf { it > 0 } ?: bitmap.width
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height((maxWidth * (bitmap.height.toFloat() / bitmap.width)).coerceIn(88.dp, 220.dp))
-                .clipToBounds()
-                .background(Color.Black)
-                .pointerInput(enabled, sourceWidth, sourceHeight, onSelect) {
-                    if (enabled) detectTapGestures { position ->
-                        val x = (position.x * sourceWidth / size.width).toInt().coerceIn(0, sourceWidth - 1)
-                        val y = (position.y * sourceHeight / size.height).toInt().coerceIn(0, sourceHeight - 1)
-                        onSelect(SolarLineSeed(x, y))
-                    }
-                }
-        ) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = stringResource(R.string.solar_scan_source),
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.FillBounds
-            )
-            val primary = MaterialTheme.colorScheme.primary
-            val secondary = MaterialTheme.colorScheme.tertiary
-            state.analysis?.let { analysis ->
-                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                    val width = size.width
-                    val height = size.height
-                    fun tracePath(offset: Double): Path = Path().apply {
-                        for (x in 0 until analysis.trace.width) {
-                            val px = (x + 0.5f) / sourceWidth * width
-                            val py = ((analysis.trace.rowAt(x) + offset + 0.5) / sourceHeight * height).toFloat()
-                            if (x == 0) moveTo(px, py) else lineTo(px, py)
-                        }
-                    }
-                    drawPath(tracePath(0.0), primary, style = Stroke(width = 2.5f))
-                    val offset = state.reconstructionSettings.lineShiftPixels
-                    if (offset != 0.0) drawPath(tracePath(offset), secondary, style = Stroke(width = 2.5f))
-                }
-            }
-        }
-    }
+internal fun spectrumSourceAt(
+    point: Offset, viewport: IntSize, zoom: Float, pan: Offset, width: Int, height: Int
+): SolarLineSeed? {
+    if (viewport.width <= 0 || viewport.height <= 0) return null
+    val center = Offset(viewport.width / 2f, viewport.height / 2f)
+    val local = (point - center - pan) / zoom + center
+    if (local.x < 0f || local.x >= viewport.width || local.y < 0f || local.y >= viewport.height) return null
+    return SolarLineSeed((local.x * width / viewport.width).toInt(), (local.y * height / viewport.height).toInt())
 }
 
 @Composable
@@ -991,236 +1150,237 @@ private fun ReconstructionSettingsCard(
                 Text(stringResource(R.string.solar_scan_correction))
                 Text(if (advanced) " −" else " +")
             }
-            if (!advanced) return@Column
-            SolarNumberField(stringResource(R.string.solar_scan_stretch), settings.frameStride.toDouble(),
-                Modifier.fillMaxWidth(), enabled) { value ->
-                if (value in 1.0..64.0 && value % 1.0 == 0.0) {
-                    viewModel.updateReconstruction { it.copy(frameStride = value.toInt()) }
-                }
-            }
-            SolarNumberField(stringResource(R.string.solar_reconstruct_crop_factor), settings.cropFactor ?: 0.0,
-                Modifier.fillMaxWidth(), enabled) { value ->
-                if (value == 0.0 || value in 1.0..2.0) {
-                    viewModel.updateReconstruction { it.copy(cropFactor = value.takeIf { it > 0 }) }
-                }
-            }
-            SolarNumberField(
-                stringResource(R.string.solar_reconstruct_rotation), settings.rotationDegrees.toDouble(),
-                Modifier.fillMaxWidth(), enabled
-            ) { value ->
-                if (value in 0.0..270.0 && value % 90.0 == 0.0) {
-                    viewModel.updateReconstruction { it.copy(rotationDegrees = value.toInt()) }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = settings.correctDisk, enabled = enabled, onCheckedChange = { checked ->
-                    viewModel.updateReconstruction { it.copy(correctDisk = checked) }
-                })
-                Text(stringResource(R.string.solar_reconstruct_correct_disk))
-            }
-            if (SolarOutputProduct.NEGATIVE_PNG in settings.products) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = settings.invertProminences, enabled = enabled, onCheckedChange = { checked ->
-                        viewModel.updateReconstruction { it.copy(invertProminences = checked) }
-                    })
-                    Text(stringResource(R.string.solar_reconstruct_invert_prominences))
-                }
-                SolarNumberField(stringResource(R.string.solar_reconstruct_prominence_strength),
-                    settings.prominenceStrength.toDouble(), enabled = enabled) { strength ->
-                    if (strength in 1.0..100.0) viewModel.updateReconstruction {
-                        it.copy(prominenceStrength = strength.toInt())
+            if (advanced) {
+                SolarNumberField(stringResource(R.string.solar_scan_stretch), settings.frameStride.toDouble(),
+                    Modifier.fillMaxWidth(), enabled) { value ->
+                    if (value in 1.0..64.0 && value % 1.0 == 0.0) {
+                        viewModel.updateReconstruction { it.copy(frameStride = value.toInt()) }
                     }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.OFF,
-                    onClick = {
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(
-                                    bandingAxis = SolarBandingAxis.OFF,
-                                    bandingWidthPixels = null
-                                )
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.solar_scan_banding_off)) },
-                    enabled = enabled
-                )
-                FilterChip(
-                    selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.AUTO,
-                    onClick = {
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(
-                                    bandingAxis = SolarBandingAxis.AUTO
-                                )
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.solar_scan_banding_auto)) },
-                    enabled = enabled
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.VERTICAL,
-                    onClick = {
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(
-                                    bandingAxis = SolarBandingAxis.VERTICAL
-                                )
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.solar_scan_banding_vertical)) },
-                    enabled = enabled
-                )
-                FilterChip(
-                    selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.HORIZONTAL,
-                    onClick = {
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(
-                                    bandingAxis = SolarBandingAxis.HORIZONTAL
-                                )
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.solar_scan_banding_horizontal)) },
-                    enabled = enabled
-                )
-            }
-            if (settings.scanCorrection.bandingAxis != SolarBandingAxis.OFF) {
+                SolarNumberField(stringResource(R.string.solar_reconstruct_crop_factor), settings.cropFactor ?: 0.0,
+                    Modifier.fillMaxWidth(), enabled) { value ->
+                    if (value == 0.0 || value in 1.0..2.0) {
+                        viewModel.updateReconstruction { it.copy(cropFactor = value.takeIf { it > 0 }) }
+                    }
+                }
+                SolarNumberField(
+                    stringResource(R.string.solar_reconstruct_rotation), settings.rotationDegrees.toDouble(),
+                    Modifier.fillMaxWidth(), enabled
+                ) { value ->
+                    if (value in 0.0..270.0 && value % 90.0 == 0.0) {
+                        viewModel.updateReconstruction { it.copy(rotationDegrees = value.toInt()) }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = settings.scanCorrection.bandingWidthPixels != null,
-                        onCheckedChange = { custom ->
+                    Checkbox(checked = settings.correctDisk, enabled = enabled, onCheckedChange = { checked ->
+                        viewModel.updateReconstruction { it.copy(correctDisk = checked) }
+                    })
+                    Text(stringResource(R.string.solar_reconstruct_correct_disk))
+                }
+                if (SolarOutputProduct.NEGATIVE_PNG in settings.products) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = settings.invertProminences, enabled = enabled, onCheckedChange = { checked ->
+                            viewModel.updateReconstruction { it.copy(invertProminences = checked) }
+                        })
+                        Text(stringResource(R.string.solar_reconstruct_invert_prominences))
+                    }
+                    SolarNumberField(stringResource(R.string.solar_reconstruct_prominence_strength),
+                        settings.prominenceStrength.toDouble(), enabled = enabled) { strength ->
+                        if (strength in 1.0..100.0) viewModel.updateReconstruction {
+                            it.copy(prominenceStrength = strength.toInt())
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.OFF,
+                        onClick = {
                             viewModel.updateReconstruction {
                                 it.copy(
                                     scanCorrection = it.scanCorrection.copy(
-                                        bandingWidthPixels = if (custom) 15 else null
+                                        bandingAxis = SolarBandingAxis.OFF,
+                                        bandingWidthPixels = null
+                                    )
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.solar_scan_banding_off)) },
+                        enabled = enabled
+                    )
+                    FilterChip(
+                        selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.AUTO,
+                        onClick = {
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    scanCorrection = it.scanCorrection.copy(
+                                        bandingAxis = SolarBandingAxis.AUTO
+                                    )
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.solar_scan_banding_auto)) },
+                        enabled = enabled
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.VERTICAL,
+                        onClick = {
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    scanCorrection = it.scanCorrection.copy(
+                                        bandingAxis = SolarBandingAxis.VERTICAL
+                                    )
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.solar_scan_banding_vertical)) },
+                        enabled = enabled
+                    )
+                    FilterChip(
+                        selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.HORIZONTAL,
+                        onClick = {
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    scanCorrection = it.scanCorrection.copy(
+                                        bandingAxis = SolarBandingAxis.HORIZONTAL
+                                    )
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.solar_scan_banding_horizontal)) },
+                        enabled = enabled
+                    )
+                }
+                if (settings.scanCorrection.bandingAxis != SolarBandingAxis.OFF) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = settings.scanCorrection.bandingWidthPixels != null,
+                            onCheckedChange = { custom ->
+                                viewModel.updateReconstruction {
+                                    it.copy(
+                                        scanCorrection = it.scanCorrection.copy(
+                                            bandingWidthPixels = if (custom) 15 else null
+                                        )
+                                    )
+                                }
+                            },
+                            enabled = enabled
+                        )
+                        Text(stringResource(R.string.solar_scan_banding_width_custom))
+                    }
+                    settings.scanCorrection.bandingWidthPixels?.let { width ->
+                        SolarNumberField(
+                            stringResource(R.string.solar_scan_banding_width),
+                            width.toDouble(),
+                            Modifier.fillMaxWidth(),
+                            enabled = enabled
+                        ) { value ->
+                            val pixels = value.roundToInt()
+                            if (pixels in 7..51 && pixels % 2 == 1) {
+                                viewModel.updateReconstruction {
+                                    it.copy(
+                                        scanCorrection = it.scanCorrection.copy(
+                                            bandingWidthPixels = pixels
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.scanCorrection.alignScanRows,
+                        onCheckedChange = { checked ->
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    scanCorrection = it.scanCorrection.copy(alignScanRows = checked)
+                                )
+                            }
+                        },
+                        enabled = enabled
+                    )
+                    Text(stringResource(R.string.solar_scan_align_rows))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.scanCorrection.correctPeriodicOscillation,
+                        onCheckedChange = { checked ->
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    scanCorrection = it.scanCorrection.copy(
+                                        correctPeriodicOscillation = checked
                                     )
                                 )
                             }
                         },
                         enabled = enabled
                     )
-                    Text(stringResource(R.string.solar_scan_banding_width_custom))
+                    Text(stringResource(R.string.solar_scan_periodic_oscillation))
                 }
-                settings.scanCorrection.bandingWidthPixels?.let { width ->
+                Text(
+                    stringResource(R.string.solar_scan_flat_correction),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.flat.synthetic,
+                        onCheckedChange = { checked ->
+                            viewModel.updateReconstruction {
+                                it.copy(
+                                    flat = it.flat.copy(
+                                        synthetic = checked,
+                                        physicalSourcePath = if (checked) null else it.flat.physicalSourcePath
+                                    )
+                                )
+                            }
+                        },
+                        enabled = enabled
+                    )
+                    Text(stringResource(R.string.solar_scan_synthetic_flat))
+                }
+                if (settings.flat.synthetic) {
                     SolarNumberField(
-                        stringResource(R.string.solar_scan_banding_width),
-                        width.toDouble(),
+                        stringResource(R.string.solar_scan_synthetic_strength),
+                        settings.flat.syntheticStrength.toDouble(),
                         Modifier.fillMaxWidth(),
                         enabled = enabled
                     ) { value ->
-                        val pixels = value.roundToInt()
-                        if (pixels in 7..51 && pixels % 2 == 1) {
+                        val strength = value.roundToInt()
+                        if (strength in 1..100) {
                             viewModel.updateReconstruction {
-                                it.copy(
-                                    scanCorrection = it.scanCorrection.copy(
-                                        bandingWidthPixels = pixels
-                                    )
-                                )
+                                it.copy(flat = it.flat.copy(syntheticStrength = strength))
                             }
                         }
                     }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = settings.scanCorrection.alignScanRows,
-                    onCheckedChange = { checked ->
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(alignScanRows = checked)
-                            )
-                        }
-                    },
-                    enabled = enabled
+                PhysicalFlatPicker(
+                    state = state,
+                    settings = settings,
+                    enabled = enabled,
+                    viewModel = viewModel
                 )
-                Text(stringResource(R.string.solar_scan_align_rows))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = settings.scanCorrection.correctPeriodicOscillation,
-                    onCheckedChange = { checked ->
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                scanCorrection = it.scanCorrection.copy(
-                                    correctPeriodicOscillation = checked
-                                )
-                            )
-                        }
-                    },
-                    enabled = enabled
-                )
-                Text(stringResource(R.string.solar_scan_periodic_oscillation))
-            }
-            Text(
-                stringResource(R.string.solar_scan_flat_correction),
-                style = MaterialTheme.typography.titleSmall
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = settings.flat.synthetic,
-                    onCheckedChange = { checked ->
-                        viewModel.updateReconstruction {
-                            it.copy(
-                                flat = it.flat.copy(
-                                    synthetic = checked,
-                                    physicalSourcePath = if (checked) null else it.flat.physicalSourcePath
-                                )
-                            )
-                        }
-                    },
-                    enabled = enabled
-                )
-                Text(stringResource(R.string.solar_scan_synthetic_flat))
-            }
-            if (settings.flat.synthetic) {
-                SolarNumberField(
-                    stringResource(R.string.solar_scan_synthetic_strength),
-                    settings.flat.syntheticStrength.toDouble(),
-                    Modifier.fillMaxWidth(),
-                    enabled = enabled
-                ) { value ->
-                    val strength = value.roundToInt()
-                    if (strength in 1..100) {
-                        viewModel.updateReconstruction {
-                            it.copy(flat = it.flat.copy(syntheticStrength = strength))
-                        }
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.flipHorizontal,
+                        onCheckedChange = { value -> viewModel.updateReconstruction {
+                            it.copy(flipHorizontal = value)
+                        } },
+                        enabled = enabled
+                    )
+                    Text(stringResource(R.string.solar_scan_flip_horizontal))
                 }
-            }
-            PhysicalFlatPicker(
-                state = state,
-                settings = settings,
-                enabled = enabled,
-                viewModel = viewModel
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = settings.flipHorizontal,
-                    onCheckedChange = { value -> viewModel.updateReconstruction {
-                        it.copy(flipHorizontal = value)
-                    } },
-                    enabled = enabled
-                )
-                Text(stringResource(R.string.solar_scan_flip_horizontal))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = settings.flipVertical,
-                    onCheckedChange = { value -> viewModel.updateReconstruction {
-                        it.copy(flipVertical = value)
-                    } },
-                    enabled = enabled
-                )
-                Text(stringResource(R.string.solar_scan_flip_vertical))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.flipVertical,
+                        onCheckedChange = { value -> viewModel.updateReconstruction {
+                            it.copy(flipVertical = value)
+                        } },
+                        enabled = enabled
+                    )
+                    Text(stringResource(R.string.solar_scan_flip_vertical))
+                }
             }
         }
     }
@@ -1398,7 +1558,7 @@ private fun formatNumber(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString()
     else "%.4f".format(value).trimEnd('0').trimEnd('.')
 
-private fun formatInstant(value: String): String = runCatching {
+internal fun formatInstant(value: String): String = runCatching {
     DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
         .withZone(ZoneId.systemDefault())
         .format(Instant.parse(value))

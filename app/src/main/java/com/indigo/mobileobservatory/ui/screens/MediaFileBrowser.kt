@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -482,7 +483,6 @@ internal fun MediaFileBrowser(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaFileRow(
     info: VideoFileInfo,
@@ -494,10 +494,6 @@ private fun MediaFileRow(
     enabled: Boolean,
     actions: @Composable () -> Unit
 ) {
-    val selectLabel = stringResource(R.string.media_batch_select)
-    val interaction = if (onClick == null) Modifier else Modifier.combinedClickable(
-        enabled = enabled, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = selectLabel
-    )
     val date = remember(info) {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(info.file.lastModified()))
     }
@@ -505,21 +501,47 @@ private fun MediaFileRow(
         trashExpiresAtMs
             ?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }
     }
-    Row(Modifier.fillMaxWidth().then(interaction)
-        .then(if (selecting) Modifier.semantics { selected = checked } else Modifier)
-        .heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(when (info.format) {
+    MediaListRow(
+        icon = when (info.format) {
             "SER", "PSER", "MP4" -> Icons.Default.Movie
             "JPG", "JPEG", "PNG" -> Icons.Default.Image
             else -> Icons.Default.Description
-        }, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        },
+        title = info.name,
+        subtitle = "$date · ${info.format} · ${ImageUtils.formatFileSize(info.size)}",
+        note = expiry?.let { stringResource(R.string.media_trash_expires, it) },
+        modifier = if (selecting) Modifier.semantics { selected = checked } else Modifier,
+        enabled = enabled, onClick = onClick, onLongClick = onLongClick, actions = actions
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun MediaListRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    note: String?,
+    enabled: Boolean,
+    onClick: (() -> Unit)?,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit
+) {
+    val selectLabel = stringResource(R.string.media_batch_select)
+    val interaction = if (onClick == null) Modifier else Modifier.combinedClickable(
+        enabled = enabled, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = selectLabel
+    )
+    Row(modifier.fillMaxWidth().then(interaction)
+        .heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(info.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("$date · ${info.format} · ${ImageUtils.formatFileSize(info.size)}", style = MaterialTheme.typography.bodySmall,
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            expiry?.let {
+            note?.let {
                 Text(
-                    stringResource(R.string.media_trash_expires, it),
+                    it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                     maxLines = 1,

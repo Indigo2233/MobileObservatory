@@ -1,0 +1,27 @@
+<resources>
+    <string name="solar_history">历史</string>
+    <string name="solar_history_trash_empty">回收站没有太阳线扫结果。</string>
+    <string name="solar_history_retention">太阳线扫结果在回收站保留七天。</string>
+    <plurals name="solar_history_trash_confirm">
+        <item quantity="other">将 %d 项任务及应用内产物移入回收站？原始 SER 和已导出的系统相册副本会保留。</item>
+    </plurals>
+    <string name="solar_history_trashed">已移入回收站 %1$d 项。</string>
+    <string name="solar_history_restored">已恢复 %1$d 项。</string>
+    <string name="solar_history_partial">已处理 %1$d 项，%2$d 项未能处理。请关闭打开或分享中的结果后重试。</string>
+    <string name="solar_history_failed">无法更新历史，请检查存储后重试。</string>
+    <string name="solar_history_delete">永久删除</string>
+    <string name="solar_history_deleted">已永久删除 %1$d 项。</string>
+    <plurals name="solar_history_delete_confirm">
+        <item quantity="other">永久删除 %d 项任务及应用内产物？原始 SER 和已导出的系统相册副本会保留。</item>
+    </plurals>
+    <string name="solar_demo_open">无设备试用</string>
+    <string name="solar_demo_exit">退出线扫演示</string>
+    <string name="solar_demo_notice">线扫演示 · 使用模拟光谱和赤道仪，试扫不保存录像。</string>
+    <string name="solar_show_direction_pad">显示方向盘</string>
+    <string name="solar_hide_direction_pad">隐藏方向盘</string>
+    <string name="solar_choose_ser">选择 SER</string>
+    <string name="solar_reconstruction_options">输出与校正</string>
+    <string name="solar_spectrum_placeholder">选择一段 SER 以预览光谱。</string>
+    <string name="solar_spectrum_unavailable">光谱尚未就绪。可重新执行自动选线。</string>
+    <string name="solar_reconstruction_status">重建状态</string>
+</resources>

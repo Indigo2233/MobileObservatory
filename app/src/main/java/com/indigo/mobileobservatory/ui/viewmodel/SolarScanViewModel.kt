@@ -68,6 +68,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal enum class SolarHistoryAction { TRASH, RESTORE, DELETE }
+
 data class SolarScanUiState(
     val files: List<VideoFileInfo> = emptyList(),
     val selectedFile: File? = null,
@@ -79,6 +81,9 @@ data class SolarScanUiState(
     val configuration: SolarScanConfiguration,
     val reconstructionSettings: SolarReconstructionSettings = SolarReconstructionSettings(),
     val runs: List<SolarScanTaskRecord> = emptyList(),
+    val trashedRuns: List<SolarScanTaskRecord> = emptyList(),
+    val historyUpdating: Boolean = false,
+    val historyMessage: String? = null,
     val busy: Boolean = false,
     val progress: Float = 0f,
     val phase: SolarScanPhase = SolarScanPhase.IDLE,
@@ -532,6 +537,53 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) { refreshInternal() }
     }
 
+    internal fun updateHistory(ids: List<String>, action: SolarHistoryAction) {
+        val repository = repository ?: return
+        if (ids.isEmpty() || _state.value.busy || _state.value.historyUpdating) return
+        _state.update { it.copy(historyUpdating = true, historyMessage = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                startupMaintenance.join()
+                val changed = ids.distinct().filter { id ->
+                    runCatching {
+                        when (action) {
+                            SolarHistoryAction.TRASH -> repository.trashResult(id)
+                            SolarHistoryAction.RESTORE -> repository.restoreResult(id)
+                            SolarHistoryAction.DELETE -> repository.deleteTrashedResult(id)
+                        }
+                    }.onFailure { FileLogger.e("SolarScan", "History update failed for $id", it) }
+                        .getOrDefault(false)
+                }.toSet()
+                refreshInternal()
+                val remaining = ids.distinct().size - changed.size
+                val message = getApplication<Application>().getString(
+                    if (remaining > 0) R.string.solar_history_partial
+                    else when (action) {
+                        SolarHistoryAction.TRASH -> R.string.solar_history_trashed
+                        SolarHistoryAction.RESTORE -> R.string.solar_history_restored
+                        SolarHistoryAction.DELETE -> R.string.solar_history_deleted
+                    },
+                    changed.size, remaining
+                )
+                _state.update {
+                    it.copy(
+                        historyMessage = message,
+                        lastReconstruction = it.lastReconstruction?.takeUnless { run ->
+                            action != SolarHistoryAction.RESTORE && run.id in changed
+                        }
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                FileLogger.e("SolarScan", "Could not refresh solar history", error)
+                _state.update { it.copy(historyMessage = getApplication<Application>().getString(R.string.solar_history_failed)) }
+            } finally {
+                _state.update { it.copy(historyUpdating = false) }
+            }
+        }
+    }
+
     fun selectSource(file: File) {
         if (_state.value.busy) return
         val requested = file.absoluteFile
@@ -864,6 +916,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(message = null) }
     }
 
+    @Synchronized
     private fun refreshInternal() {
         val files = MediaLibrary.list(
             recordingsDir,
@@ -871,7 +924,8 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             MediaCategory.SER_PSER
         ).filter { it.format == "SER" }
         val runs = repository?.listTasks().orEmpty()
-        _state.update { it.copy(files = files, runs = runs) }
+        val trashed = repository?.listTrashedTasks().orEmpty()
+        _state.update { it.copy(files = files, runs = runs, trashedRuns = trashed) }
     }
 
     private fun defaultConfiguration(): SolarScanConfiguration {
