@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_eyepiece_reply">Did you see the target in the eyepiece?</string>
+    <string name="sse_restore_camera">Allow camera access to update the telescope’s direction.</string>
+    <string name="sse_target_below_horizon">This target is below the horizon (%1$.1f° altitude). Choose another target for now.</string>
+</resources>

@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -314,9 +315,11 @@ class ObservingUiWiringTest {
         val screen = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PushToExperienceScreen.kt"
         )
-        assertTrue(screen.contains("FLAG_KEEP_SCREEN_ON"))
+        val activity = read("src/main/java/com/indigo/mobileobservatory/MainActivity.kt")
+        assertTrue(activity.contains("window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)"))
+        assertFalse(screen.contains("clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)"))
         assertTrue(screen.contains("PhoneSolveCaptureLadder.next"))
-        assertTrue(screen.contains("ModalBottomSheet"))
+        assertTrue(screen.contains("verificationState.consecutiveFailures > 0 -> R.string.sse_retry_now"))
         assertTrue(screen.contains("PushToSolveCopy.messageRes"))
         val copy = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PushToSolveCopy.kt"
@@ -518,7 +521,8 @@ class ObservingUiWiringTest {
         assertTrue(starMap.contains("onPrecisionGoto(target, currentPrecisionToleranceArcmin())"))
         assertTrue(hud.contains("R.string.precision_goto_tolerance"))
         assertTrue(math.contains("const val TOLERANCE_ARCMIN = 1.0"))
-        assertTrue(mount.contains("if (controller.supportsSync)"))
+        assertTrue(mount.contains("null -> controller.supportsSync")) // Original star-map/sequence centering policy.
+        assertTrue(mount.contains("if (writeSync())"))
         assertTrue(mount.contains("controller.syncTo(solved)"))
         assertTrue(mount.contains("PrecisionGotoMath.withinTolerance(errorArcmin, stopArcmin)"))
     }

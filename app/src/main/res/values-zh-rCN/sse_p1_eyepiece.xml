@@ -1,0 +1,16 @@
+<resources>
+    <string name="sse_recovery_first">还没有定位。停稳镜筒，拍一张看看指向哪里。</string>
+    <string name="sse_recovery_continue">继续推镜</string>
+    <string name="sse_recovery_locate">拍照定位</string>
+    <string name="sse_recovery_guiding">按箭头推镜，让目标进入目镜视场。</string>
+    <string name="sse_recovery_moved">停稳镜筒，再拍一张确认方向。</string>
+    <string name="sse_recovery_check_mount">碰过支架？检查原有对准</string>
+    <string name="sse_recovery_title">没看到%1$s？</string>
+    <string name="sse_recovery_low_power">先用倍率最低的目镜找一找。</string>
+    <string name="sse_recovery_expired">上次定位已过期。松开镜筒，再拍一张定位。</string>
+    <string name="sse_recovery_field">换过目镜？调整视场</string>
+    <string name="sse_recovery_align">碰过支架或总是指偏？重新对准</string>
+    <string name="sse_recovery_bright">暗目标看不清？用%1$s检查</string>
+    <string name="sse_recovery_return">回到%1$s</string>
+    <string name="sse_recovery_original">回到原目标</string>
+</resources>

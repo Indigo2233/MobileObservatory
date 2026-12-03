@@ -25,6 +25,33 @@ class PhonePoseAlignmentTest {
         val next = alignment.pose(moved, time, 10000)!!
         assertTrue(next.forward.angleDeg(pose.right * -1.0) < .03)
     }
+    @Test fun quickRelativeEstimateCarriesTheMarkedOffAxisRayButExpiresAtItsOriginalTime() {
+        val alignment = PhonePoseAlignment()
+        alignment.align(observation, sensor, site)
+        val markedRay = SkyVector(.15, -.22, 1.0).unit()
+        val marked = pose.project(markedRay).direction()
+        val guide = requireNotNull(QuickGuideRay.from(observation, marked, null))
+        val atStart = guide.project(observation, alignment.pose(sensor, time, 10000), 10000, true, emptyList())!!
+        assertEquals(0.0, atStart.vector().angleDeg(marked.vector()), 1e-5)
+        val moved = sensor.copy(opticalAxis = Direction3(1.0, 0.0, 0.0), elapsedMs = 11000L, timestampMs = time + 1000)
+        val newPose = requireNotNull(alignment.pose(moved, time + 1000, 11000))
+        val next = guide.project(observation, newPose, 11000, true, emptyList())!!
+        assertEquals(0.0, next.vector().angleDeg(newPose.project(markedRay)), 1e-6)
+        assertTrue(next.vector().angleDeg(marked.vector()) > 60.0)
+        assertNull(guide.project(null, newPose, 11000, true, emptyList()))
+        assertNull(guide.project(observation.copy(id = "other"), newPose, 11000, true, emptyList()))
+        assertNull(guide.project(observation, newPose, 11000, false, emptyList()))
+        assertNull(guide.project(observation, newPose, 20000, true, emptyList()))
+        val mirror = observation.copy(geometry = observation.geometry!!.copy(parity = ImageParity.MIRRORED))
+        assertNull(QuickGuideRay.from(mirror, marked, null))
+    }
+
+    @Test fun fusionJumpCancelsRelativeDirectionsButOrdinaryPushAndNoiseDoNot() {
+        assertTrue(QuickGuideRay.implausibleStep(25.0, .02))
+        assertFalse(QuickGuideRay.implausibleStep(1.0, .02))
+        assertFalse(QuickGuideRay.implausibleStep(.004, .02))
+    }
+
     @Test fun stationaryPhoneKeepsHorizonDirectionAsTheSkyMoves() {
         val alignment = PhonePoseAlignment()
         alignment.align(observation, sensor, site)

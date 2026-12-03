@@ -37,8 +37,20 @@ object CoordinateTransform {
         instant: Instant,
         site: ObserverSite,
         refraction: RefractionParameters?
-    ): TopocentricCoordinates {
+    ): TopocentricCoordinates = observedPosition(coordinates, site, refraction, ReductionContext.of(instant, site))
+
+    /** Project a catalog field at one instant without recalculating nutation for every star. */
+    internal fun fieldProjector(instant: Instant, site: ObserverSite): (EquatorialCoordinates) -> TopocentricCoordinates {
         val context = ReductionContext.of(instant, site)
+        return { coordinates -> observedPosition(coordinates, site, null, context) }
+    }
+
+    private fun observedPosition(
+        coordinates: EquatorialCoordinates,
+        site: ObserverSite,
+        refraction: RefractionParameters?,
+        context: ReductionContext
+    ): TopocentricCoordinates {
         val apparent = context.matrix * Vec3.ofSpherical(
             coordinates.raDeg.toRad(),
             coordinates.decDeg.toRad()
@@ -82,7 +94,7 @@ object CoordinateTransform {
         )
     }
 
-    private data class HourAngleCoordinates(val hourAngleRad: Double, val declinationRad: Double)
+    internal data class HourAngleCoordinates(val hourAngleRad: Double, val declinationRad: Double)
 
     private fun equatorialToHorizontal(
         hourAngleRad: Double,
@@ -100,7 +112,8 @@ object CoordinateTransform {
         return TopocentricCoordinates(altitude.toDeg(), normalize360(azimuth.toDeg()))
     }
 
-    private fun horizontalToEquatorial(
+    /** Apparent axes of a polar-aligned mount. Increasing right ascension decreases hour angle. */
+    internal fun horizontalToEquatorial(
         altitudeDeg: Double,
         azimuthDeg: Double,
         latitudeDeg: Double

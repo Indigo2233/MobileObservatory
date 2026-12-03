@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.astro.PushSolarBody
 import com.indigo.mobileobservatory.catalog.AssetDeepSkyCatalog
 import com.indigo.mobileobservatory.catalog.CatalogBrowseFilter
 import com.indigo.mobileobservatory.catalog.CatalogObject
@@ -79,12 +80,13 @@ fun TargetLibraryScreen(
     onAddToSequence: (CatalogObject) -> Unit = {},
     showSequenceActions: Boolean = true,
     onSelectSolarSystemTarget: ((String) -> Unit)? = null,
-    captureTargetName: String? = null
+    captureTargetName: String? = null,
+    onGuideSolarSystemTarget: ((String, String) -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (onSelectSolarSystemTarget != null) R.string.wf_choose_target else R.string.target_library_title)) },
+                title = { Text(stringResource(if (onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null) R.string.wf_choose_target else R.string.target_library_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Default.ArrowBack, stringResource(R.string.back))
@@ -103,7 +105,7 @@ fun TargetLibraryScreen(
             onAddToSequence = onAddToSequence,
             showSequenceActions = showSequenceActions,
             onSelectSolarSystemTarget = onSelectSolarSystemTarget,
-            captureTargetName = captureTargetName
+            captureTargetName = captureTargetName, onGuideSolarSystemTarget = onGuideSolarSystemTarget
         )
     }
 }
@@ -117,14 +119,15 @@ fun TargetLibraryContent(
     showSequenceActions: Boolean = true,
     modifier: Modifier = Modifier,
     onSelectSolarSystemTarget: ((String) -> Unit)? = null,
-    captureTargetName: String? = null
+    captureTargetName: String? = null,
+    onGuideSolarSystemTarget: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val catalog = remember { AssetDeepSkyCatalog(context.applicationContext) }
     val focusManager = LocalFocusManager.current
     var catalogQuery by rememberSaveable { mutableStateOf("") }
     var solarQuery by rememberSaveable { mutableStateOf("") }
-    val hasSolarTab = onSelectSolarSystemTarget != null
+    val hasSolarTab = onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null
     // A fresh visit opens the fixed-coordinate catalog. Null selects moving solar-system targets.
     var filter by rememberSaveable(hasSolarTab) { mutableStateOf<CatalogBrowseFilter?>(CatalogBrowseFilter.ALL) }
     val isSolar = filter == null && hasSolarTab
@@ -133,13 +136,15 @@ fun TargetLibraryContent(
     var results by remember(catalogQuery, filter, site) { mutableStateOf<List<CatalogObject>?>(null) }
     val search = query.trim()
     val solarTargets = if (isSolar) {
-        CaptureTargetNames.solarSystemTargets.map { it to captureTargetDisplayName(it) }.filter { (name, label) ->
+        val choices = if (onGuideSolarSystemTarget != null) PushSolarBody.entries.map { it.name }
+            else CaptureTargetNames.solarSystemTargets
+        choices.map { it to captureTargetDisplayName(it) }.filter { (name, label) ->
             name.contains(search, ignoreCase = true) || label.contains(search, ignoreCase = true)
         }
     } else emptyList()
 
     LaunchedEffect(Unit) {
-        if (!PhoneSiteProvider.hasPermission(context)) return@LaunchedEffect
+        if (!PhoneSiteProvider.canResolveSite(context)) return@LaunchedEffect
         site = runCatching {
             withContext(Dispatchers.Default) { PhoneSiteProvider.currentSite(context) }
         }.getOrNull()
@@ -219,10 +224,12 @@ fun TargetLibraryContent(
                             type = stringResource(when (name) {
                                 "Moon" -> R.string.target_library_satellite
                                 "Sun" -> R.string.target_library_star
+                                "Pluto" -> R.string.target_library_dwarf_planet
                                 else -> R.string.target_library_planet
                             }),
                             selected = captureTargetName == name,
-                            onClick = { onSelectSolarSystemTarget?.invoke(name) }
+                            onClick = { if (onGuideSolarSystemTarget != null) onGuideSolarSystemTarget(name, label)
+                                else onSelectSolarSystemTarget?.invoke(name) }
                         )
                     }
                 } else if (results == null) {

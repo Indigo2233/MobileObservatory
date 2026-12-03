@@ -61,13 +61,12 @@ class AstapRunner internal constructor(
         val started = System.currentTimeMillis()
         val task = kotlinx.coroutines.currentCoroutineContext()
         val gray = AstapGrayInput.inspect(inputFile)
-        val grayFile = gray?.let { input ->
-            File.createTempFile("astap_gray_", ".fits", context.cacheDir).also { file ->
-                file.delete()
-                input.write(file) { task.ensureActive() }
-            }
-        }
+        val grayFile = gray?.let { File.createTempFile("astap_gray_", ".fits", context.cacheDir) }
         try {
+            if (grayFile != null) {
+                check(grayFile.delete()) { "Could not prepare temporary grayscale FITS" }
+                gray.write(grayFile) { task.ensureActive() }
+            }
             val first = solveAttempt(grayFile ?: inputFile, fovDeg, mountCoordinates, searchRadiusDeg)
             val original = if (grayFile != null) {
                 first.copy(log = "attempt=cfa_bilinear_gray sourceDims=${gray.width}x${gray.height}\n" + first.log)
@@ -76,7 +75,10 @@ class AstapRunner internal constructor(
                     solveAttempt(inputFile, fovDeg, mountCoordinates, searchRadiusDeg, maxStars = maxStars)
                 }
             }
-            if (!astapNeedsSum2Retry(original) || grayFile != null) return@withContext original
+            if (!astapNeedsSum2Retry(original, sparseCfa = grayFile != null)) return@withContext original
+            // The fallback needs the original detector counts. Release the larger gray image first.
+            grayFile?.delete()
+            task.ensureActive()
             val sum = AstapSum2Input.inspect(inputFile) ?: return@withContext original
             val base = createAstapOutputBase(context.cacheDir)
             val temporary = File(base.parentFile, "input-sum2.fits")
@@ -285,6 +287,9 @@ class AstapRunner internal constructor(
 
 internal const val ASTAP_NATIVE_LIBRARY = "libastap_cli.so"
 
+private val selectedStars = Regex("(\\d+) stars?,\\s*\\d+ quads selected in the image", RegexOption.IGNORE_CASE)
+internal fun astapSelectedStars(log: String): Int? = selectedStars.find(log)?.groupValues?.get(1)?.toIntOrNull()
+
 /** Retry the same JPEG once when ASTAP's default star limit was reached without a match. */
 internal suspend fun retryDenseJpegSolve(
     inputFile: File,
@@ -293,8 +298,7 @@ internal suspend fun retryDenseJpegSolve(
 ): PlateSolveResult {
     if (first.success || (!inputFile.extension.equals("jpg", true) && !inputFile.extension.equals("jpeg", true)) ||
         !first.log.contains("No solution found", ignoreCase = true)) return first
-    val selected = Regex("(\\d+) stars?,\\s*\\d+ quads selected in the image", RegexOption.IGNORE_CASE)
-        .find(first.log)?.groupValues?.get(1)?.toIntOrNull() ?: return first
+    val selected = astapSelectedStars(first.log) ?: return first
     if (selected < 450) return first
     val second = retry(1000)
     return second.copy(elapsedMs = first.elapsedMs + second.elapsedMs,

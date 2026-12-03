@@ -1,0 +1,19 @@
+<resources>
+    <string name="sse_guide_axes">手动推镜方向</string>
+    <string name="sse_guide_dob">经纬架 / Dob</string>
+    <string name="sse_guide_eq">赤道架</string>
+    <string name="sse_guide_vibrate">接近或确认入镜时振动</string>
+    <string name="sse_guide_full">全屏推镜</string>
+    <string name="sse_guide_coarse">按箭头推镜</string>
+    <string name="sse_guide_fine">慢慢微调</string>
+    <string name="sse_guide_check_eyepiece">看低倍目镜</string>
+    <string name="sse_axis_dec_n">赤纬轴向北调 %1$s</string>
+    <string name="sse_axis_dec_s">赤纬轴向南调 %1$s</string>
+    <string name="sse_axis_ra_e">赤经轴向东调 %1$s</string>
+    <string name="sse_axis_ra_w">赤经轴向西调 %1$s</string>
+    <string name="sse_guide_relative">推镜中 · 姿态估算</string>
+    <string name="sse_guide_stop_to_check">按箭头推镜，停稳后拍星空复核。</string>
+    <string name="sse_chart_alt_scale">高度向上 · 图幅短边</string>
+    <string name="sse_chart_eq_scale">天北向上 · 图幅短边</string>
+    <string name="sse_eq_mount_hint">先粗对极。东、西、南、北指镜筒在天球上移动的方向。</string>
+</resources>

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -926,32 +927,10 @@ fun ControlPanel(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(stringResource(R.string.flip_rot), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(50.dp))
-                    FilterChip(
-                        selected = flipH,
-                        onClick = onFlipH,
-                        label = { Text("H", fontSize = 10.sp) },
-                        modifier = Modifier.height(28.dp)
-                    )
-                    FilterChip(
-                        selected = flipV,
-                        onClick = onFlipV,
-                        label = { Text("V", fontSize = 10.sp) },
-                        modifier = Modifier.height(28.dp)
-                    )
-                    FilterChip(
-                        selected = rotation != 0,
-                        onClick = { onRotation((rotation + 90) % 360) },
-                        label = { Text("${rotation}°", fontSize = 10.sp) },
-                        modifier = Modifier.height(28.dp)
-                    )
+                LabeledCameraOptions(stringResource(R.string.flip_rot)) {
+                    CameraOptionChip("H", flipH, onFlipH)
+                    CameraOptionChip("V", flipV, onFlipV)
+                    CameraOptionChip("${rotation}°", rotation != 0) { onRotation((rotation + 90) % 360) }
                 }
             }
         }
@@ -976,44 +955,19 @@ fun ControlPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.bin_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(50.dp)
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppBinning.OPTIONS.forEach { n ->
-                            FilterChip(
-                                selected = binning == n,
-                                onClick = { onBinningChange(n) },
-                                label = { Text("${n}×${n}", fontSize = 10.sp) },
-                                modifier = Modifier.height(28.dp)
-                            )
+                LabeledCameraOptions(stringResource(R.string.bin_label)) {
+                    AppBinning.OPTIONS.forEach { n ->
+                        CameraOptionChip("${n}×${n}", binning == n) { onBinningChange(n) }
+                    }
+                    if (binning > 1) {
+                        val mode = when {
+                            binningUsesHardware && binningUsesSoftware -> R.string.bin_mixed
+                            binningUsesHardware -> R.string.bin_hardware
+                            binningUsesSdk && binningUsesSoftware -> R.string.bin_sdk_mixed
+                            binningUsesSdk -> R.string.bin_sdk
+                            else -> R.string.bin_software
                         }
-                        if (binning > 1) {
-                            val mode = when {
-                                binningUsesHardware && binningUsesSoftware -> R.string.bin_mixed
-                                binningUsesHardware -> R.string.bin_hardware
-                                binningUsesSdk && binningUsesSoftware -> R.string.bin_sdk_mixed
-                                binningUsesSdk -> R.string.bin_sdk
-                                else -> R.string.bin_software
-                            }
-                            Text(
-                                stringResource(mode),
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(stringResource(mode), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -1362,6 +1316,30 @@ private fun MountDirectionButton(
             Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LabeledCameraOptions(label: String, options: @Composable () -> Unit) {
+    val spacing = Arrangement.spacedBy(4.dp)
+    FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = spacing, verticalArrangement = spacing,
+        maxItemsInEachRow = if (LocalDensity.current.fontScale >= 2f) 1 else 2
+    ) {
+        Text(label, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+        // Measure the choices as one group before deciding whether they fit beside the label.
+        FlowRow(Modifier.align(Alignment.CenterVertically), horizontalArrangement = spacing, verticalArrangement = spacing) {
+            options()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CameraOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(selected = selected, onClick = onClick,
+        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) })
 }
 
 @OptIn(ExperimentalLayoutApi::class)

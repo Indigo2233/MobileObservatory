@@ -115,6 +115,31 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
     private var proofField: VerificationField? = null
     private var eligibleAtMs = 0L
     private var firstFailureAtMs: Long? = null
+    private var retryField: RetryField? = null
+    private var sampledField: RetryField? = null
+
+    private data class RetryField(val direction: Direction3, val sensorSession: Long, val motionEpoch: Long,
+        val foldedImageUp: Direction3?, val settled: Boolean)
+
+    /** Relative pointing only schedules a new attempt; it never supplies optical proof. Require a
+     * net change from the failed view, not accumulated jitter, rotation about the lens or a gap. */
+    @Synchronized internal fun observeRetryField(direction: Direction3, sensorSession: Long, nowElapsedMs: Long,
+        foldedImageUp: Direction3? = null) {
+        val settled = motion == MotionPhase.STILL
+        // Rebase at the first valid sample of the new stream, before the first push finishes.
+        // Headings on opposite sides of a fusion restart are never comparable.
+        if (!settled && (firstFailureAtMs == null || activeTicket != null || retryField?.sensorSession == sensorSession)) return
+        val current = RetryField(direction, sensorSession, state.motionEpoch, foldedImageUp, settled)
+        if (settled) sampledField = current
+        if (firstFailureAtMs == null || activeTicket != null) return
+        val failed = retryField
+        if (failed == null || failed.sensorSession != sensorSession) {
+            retryField = current
+        } else if (settled && (!failed.settled || failed.motionEpoch != current.motionEpoch) && (failed.direction.angleDeg(direction) >= 1.5 ||
+                foldedImageUp != null && failed.foldedImageUp?.angleDeg(foldedImageUp)?.let { it >= 2.0 } == true)) {
+            retry(nowElapsedMs)
+        }
+    }
 
     @get:Synchronized val nextWakeAtMs: Long? get() = when {
         activeTicket != null -> activeTicket!!.requestedElapsedMs + policy.maxCapturePeriodMs
@@ -129,6 +154,7 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
         this.taskId = taskId
         this.calibrationVersion = calibrationVersion
         activeTicket = null; lastProof = null; proofField = null; firstFailureAtMs = null
+        sampledField = null; retryField = null
         eligibleAtMs = 0
         state = PushToVerificationState(taskGeneration = state.taskGeneration + 1, motionEpoch = state.motionEpoch)
     }
@@ -158,6 +184,7 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
         field: VerificationField, nowElapsedMs: Long): Boolean {
         if (!owns(ticket)) return false
         val reason = when {
+            nowElapsedMs - ticket.requestedElapsedMs >= policy.maxCapturePeriodMs -> "capture_timeout"
             motion != MotionPhase.STILL -> "exposure_motion"
             calibrationVersion.isBlank() || evidence.calibrationVersion != calibrationVersion || !evidence.calibrationValid -> "calibration_changed"
             !evidence.independentOpticalReference -> "not_independent_optical_reference"
@@ -168,7 +195,7 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
                 evidence.exposureEndElapsedMs > nowElapsedMs -> "observation_time"
             evidence.clockUncertaintyMs == null || !evidence.clockUncertaintyMs.isFinite() ||
                 evidence.clockUncertaintyMs !in 0.0..policy.maxClockUncertaintyMs -> "observation_clock_unknown"
-            nowElapsedMs - evidence.earliestObservedElapsedMs !in 0..policy.maxAbsoluteAgeMs -> "observation_stale"
+            nowElapsedMs - evidence.earliestObservedElapsedMs !in 0 until policy.maxAbsoluteAgeMs -> "observation_stale"
             evidence.exposureMotionDeg == null || !evidence.exposureMotionDeg.isFinite() ||
                 evidence.exposureMotionDeg < 0 || evidence.exposureMotionDeg > policy.maxExposureMotionDeg -> "exposure_motion"
             evidence.uncertaintyDeg == null || !evidence.uncertaintyDeg.isFinite() || evidence.uncertaintyDeg < 0 -> "unknown_error_budget"
@@ -182,6 +209,7 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
         lastProof = evidence
         proofField = field
         firstFailureAtMs = null
+        retryField = null
         eligibleAtMs = nowElapsedMs + policy.cooldownMs
         state = state.copy(needsReference = false, consecutiveFailures = 0, rejectionReason = "",
             phase = VerificationPhase.GUIDING, verifiedAtElapsedMs = null)
@@ -193,14 +221,38 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
         if (owns(ticket)) reject(ticket, nowElapsedMs, reason)
     }
 
+    /** A single-point crosshair can guide one stationary view. It is never independent proof
+     * of arrival. The caller enforces optical quality, frame identity and a ten-second display age. */
+    @Synchronized fun acceptQuickReading(ticket: VerificationTicket, nowElapsedMs: Long): Boolean {
+        tick(nowElapsedMs)
+        if (!owns(ticket)) return false
+        activeTicket = null
+        firstFailureAtMs = null
+        retryField = null
+        eligibleAtMs = nowElapsedMs + policy.cooldownMs
+        state = state.copy(phase = VerificationPhase.GUIDING, needsReference = false,
+            consecutiveFailures = 0, rejectionReason = "", verifiedAtElapsedMs = null)
+        return true
+    }
+
     @Synchronized fun requestReference() {
         lastProof = null; proofField = null
         state = state.copy(needsReference = true, verifiedAtElapsedMs = null,
             phase = if (activeTicket != null) VerificationPhase.VERIFYING else VerificationPhase.NEEDS_REFERENCE)
     }
 
+    /** A covered screen cancels the exposure without spending a failed sky attempt. */
+    @Synchronized fun abandonCapture(nowElapsedMs: Long) {
+        if (activeTicket == null) return
+        activeTicket = null
+        requestReference()
+        eligibleAtMs = maxOf(eligibleAtMs, nowElapsedMs + policy.cooldownMs)
+        tick(nowElapsedMs)
+    }
+
     @Synchronized fun retry(nowElapsedMs: Long) {
         activeTicket = null; firstFailureAtMs = null; eligibleAtMs = nowElapsedMs
+        retryField = null
         lastProof = null; proofField = null
         state = state.copy(needsReference = true, consecutiveFailures = 0, phase = VerificationPhase.NEEDS_REFERENCE,
             rejectionReason = "", verifiedAtElapsedMs = null)
@@ -245,7 +297,10 @@ class PushToVerificationSession(private val policy: VerificationPolicy = Verific
         if (!owns(ticket)) return
         activeTicket = null; lastProof = null; proofField = null
         val failures = state.consecutiveFailures + 1
-        if (firstFailureAtMs == null) firstFailureAtMs = nowElapsedMs
+        if (firstFailureAtMs == null) {
+            firstFailureAtMs = nowElapsedMs
+            retryField = sampledField?.takeIf { it.motionEpoch == ticket.motionEpoch }
+        }
         val multiplier = 1L shl (failures - 1).coerceAtMost(12)
         eligibleAtMs = nowElapsedMs + (policy.cooldownMs * multiplier).coerceAtMost(policy.maximumBackoffMs)
         state = state.copy(needsReference = true, consecutiveFailures = failures, rejectionReason = reason, verifiedAtElapsedMs = null)

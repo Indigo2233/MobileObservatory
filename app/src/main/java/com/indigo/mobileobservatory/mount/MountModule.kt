@@ -198,6 +198,8 @@ class MountModule(
 
     private val _precisionGotoProgress = MutableStateFlow(PrecisionGotoProgress())
     val precisionGotoProgress: StateFlow<PrecisionGotoProgress> = _precisionGotoProgress.asStateFlow()
+    private val _fieldSyncFields = MutableStateFlow<FieldMountSyncFields?>(null)
+    val fieldSyncFields = _fieldSyncFields.asStateFlow()
 
     @Volatile private var pendingMountUsbConnect = false
     private var mountCoordinatePollingJob: kotlinx.coroutines.Job? = null
@@ -1081,12 +1083,55 @@ class MountModule(
         toleranceArcmin: Double = PrecisionGotoMath.TOLERANCE_ARCMIN,
         ownerToken: String? = null,
         onFinished: suspend () -> Unit = {},
+        fieldRequest: FieldMountRequest? = null,
+        checkFieldOptics: () -> Unit = {},
+        fieldExposureMidpoint: () -> Long? = { null },
         captureAndSolve: suspend (hint: MountCoordinates?) -> MountCoordinates
     ): Boolean {
         if (!controller.isConnected) {
             return rejectPrecisionGoto(name, "Connect the mount before precision GOTO")
         }
-        val target = MountCoordinates(raHours = raHours, decDeg = decDeg)
+        val movingTarget = fieldRequest?.movingTarget
+        var target = movingTarget?.at(System.currentTimeMillis()) ?: MountCoordinates(raHours = raHours, decDeg = decDeg)
+        fun exposureTarget(): MountCoordinates = if (movingTarget == null) target
+            else movingTarget.at(checkNotNull(fieldExposureMidpoint()) { application.getString(R.string.field_mount_measure_again) })
+        var authorized = fieldRequest
+        fun validateFieldAction() {
+            val request = authorized ?: return
+            check(controller.isConnected && _mountConnectionState.value == MountConnectionState.Connected &&
+                _mountCoordinates.value != null && request.permitted(pointingCapabilities.value, modelRevision.value)) {
+                application.getString(R.string.field_mount_changed)
+            }
+            if (request.action == FieldMountAction.CHECK_POINTING) {
+                val fields = _fieldSyncFields.value
+                check(fields?.revision == request.revision && fields.independent(name, target)) {
+                    application.getString(R.string.field_mount_another)
+                }
+            }
+            checkFieldOptics()
+        }
+        try {
+            validateFieldAction()
+        } catch (error: IllegalStateException) {
+            return rejectPrecisionGoto(name, error.message.orEmpty())
+        }
+        fun writeSync() = when (fieldRequest?.action) {
+            null -> controller.supportsSync
+            FieldMountAction.SYNC_CENTER -> true
+            else -> false
+        }
+        suspend fun syncMeasured(solved: MountCoordinates) {
+            validateFieldAction()
+            val before = modelRevision.value
+            controller.syncTo(solved)
+            authorized?.let { request ->
+                val after = modelRevision.value
+                check(after == before.copy(model = before.model + 1)) { application.getString(R.string.field_mount_changed) }
+                _fieldSyncFields.value = FieldMountSyncFields.record(_fieldSyncFields.value, before, after, name, target, solved)
+                authorized = request.copy(revision = after)
+            }
+            refreshMountCoordinatesAfterCommand()
+        }
         val stopArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin)
         val started = motionRunner.start(
             state = MountMotionState(
@@ -1097,7 +1142,7 @@ class MountModule(
             ),
             onError = { error ->
                 val message = error.message ?: "Precision GOTO failed"
-                if (ownerToken == null || !controller.isConnected) {
+                if ((ownerToken == null && fieldRequest == null) || !controller.isConnected) {
                     _mountConnectionState.value = MountConnectionState.Error(message)
                 }
                 _mountMoveStatus.value = message
@@ -1114,7 +1159,20 @@ class MountModule(
             _mountBusy.value = true
             var command = target
             try {
+                if (fieldRequest != null && android.os.SystemClock.elapsedRealtime() > fieldRequest.referenceValidUntilElapsedMs) {
+                    validateFieldAction()
+                    publishPrecisionProgress(PrecisionGotoPhase.SOLVING, name, 0, maxIterations,
+                        message = application.getString(R.string.field_mount_rechecking))
+                    captureAndSolve(controller.readCoordinates())
+                    validateFieldAction()
+                }
                 for (iteration in 1..maxIterations) {
+                    if (movingTarget != null) {
+                        val atSlew = movingTarget.at(System.currentTimeMillis())
+                        // Carry the last measured pointing offset forward while the target itself moves.
+                        command = PrecisionGotoMath.correctiveCommand(command, atSlew, target)
+                        target = atSlew
+                    }
                     publishPrecisionProgress(
                         phase = PrecisionGotoPhase.SLEWING,
                         name = name,
@@ -1122,6 +1180,7 @@ class MountModule(
                         maxIterations = maxIterations,
                         message = "Slewing (pass $iteration/$maxIterations)"
                     )
+                    validateFieldAction()
                     controller.slewTo(command)
                     awaitGotoTarget(name, command)
 
@@ -1152,6 +1211,8 @@ class MountModule(
                         message = "Plate solving"
                     )
                     val solved = captureAndSolve(hint)
+                    target = exposureTarget()
+                    validateFieldAction()
                     val errorDeg = PrecisionGotoMath.angularSeparationDeg(target, solved)
                     val errorArcmin = PrecisionGotoMath.degreesToArcmin(errorDeg)
                     publishPrecisionProgress(
@@ -1164,10 +1225,19 @@ class MountModule(
                         message = "Sky error %.1f′ (pass $iteration/$maxIterations)"
                             .format(java.util.Locale.US, errorArcmin)
                     )
+                    if (fieldRequest?.action == FieldMountAction.CHECK_POINTING) {
+                        val within = PrecisionGotoMath.withinTolerance(errorArcmin, stopArcmin)
+                        val message = application.getString(if (within) R.string.field_mount_check_ok else R.string.field_mount_check_missed, errorArcmin)
+                        publishPrecisionProgress(if (within) PrecisionGotoPhase.SUCCEEDED else PrecisionGotoPhase.FAILED,
+                            name, iteration, maxIterations, errorArcmin, solved, message)
+                        _mountMoveStatus.value = message
+                        _statusMessage.value = message
+                        return@start
+                    }
                     if (PrecisionGotoMath.withinTolerance(errorArcmin, stopArcmin)) {
                         var verifiedSolved = solved
                         var verifiedErrorArcmin = errorArcmin
-                        if (controller.supportsSync) {
+                        if (writeSync()) {
                             publishPrecisionProgress(
                                 phase = PrecisionGotoPhase.SYNCING,
                                 name = name,
@@ -1177,12 +1247,13 @@ class MountModule(
                                 solved = solved,
                                 message = "Syncing mount to solved sky"
                             )
-                            controller.syncTo(solved)
-                            refreshMountCoordinatesAfterCommand()
+                            syncMeasured(solved)
                             publishPrecisionProgress(phase = PrecisionGotoPhase.SOLVING, name = name,
                                 iteration = iteration, maxIterations = maxIterations,
                                 message = "Verifying with a new optical exposure after sync")
                             verifiedSolved = captureAndSolve(target)
+                            target = exposureTarget()
+                            validateFieldAction()
                             verifiedErrorArcmin = PrecisionGotoMath.angularSeparationDeg(target, verifiedSolved) * 60.0
                             check(PrecisionGotoMath.withinTolerance(verifiedErrorArcmin, stopArcmin)) {
                                 "Independent optical verification after sync is outside tolerance (%.1f′)."
@@ -1211,7 +1282,7 @@ class MountModule(
                         )
                     }
 
-                    if (controller.supportsSync) {
+                    if (writeSync()) {
                         publishPrecisionProgress(
                             phase = PrecisionGotoPhase.SYNCING,
                             name = name,
@@ -1221,8 +1292,7 @@ class MountModule(
                             solved = solved,
                             message = "Syncing mount to solved sky"
                         )
-                        controller.syncTo(solved)
-                        refreshMountCoordinatesAfterCommand()
+                        syncMeasured(solved)
                         command = target
                     } else {
                         val mountNow = controller.readCoordinates()

@@ -1,0 +1,14 @@
+<resources>
+    <string name="sse_guide_pole">接近天极，赤经方向变化快。小步推镜，停稳后复测。</string>
+    <string name="sse_source_disconnected">未连接</string>
+    <string name="sse_source_guiding">正在导星</string>
+    <string name="sse_source_busy">相机使用中</string>
+    <string name="sse_source_checking">正在检查相机…</string>
+    <string name="sse_source_current">定位来源 · %1$s</string>
+    <string name="sse_source_recommended">与当前镜筒匹配</string>
+    <string name="sse_source_selected">%1$s · 已选择</string>
+    <string name="sse_source_use">改用%1$s定位</string>
+    <string name="sse_source_lost">%1$s已断开，已返回手机</string>
+    <string name="sse_source_dismiss">知道了</string>
+    <string name="sse_source_compass">手机姿态估算 · 磁方位 %1$.0f° · 高度 %2$.0f°</string>
+</resources>

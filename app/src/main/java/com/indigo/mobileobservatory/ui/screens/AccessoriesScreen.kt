@@ -1,5 +1,8 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import android.content.Context
+import android.view.View
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -60,6 +65,7 @@ import com.indigo.mobileobservatory.camera.AccessoryDeviceEntry
 import com.indigo.mobileobservatory.camera.AccessoryType
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.mount.MountConnectionState
+import com.indigo.mobileobservatory.ui.components.PopupWindowBackHandler
 import com.indigo.mobileobservatory.ui.components.PowerBoxPanel
 import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import com.indigo.mobileobservatory.ui.devices.DeviceConnectionRules
@@ -127,6 +133,7 @@ fun DeviceQuickControlSheet(
         if (!editing) { exit.dirty = false; exit.saving = false; exit.clearDraft = {} }
     }
     val dismiss: () -> Unit = { if (editing) exit.request("close") else onDismiss() }
+    val host = LocalView.current
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value ->
@@ -134,6 +141,8 @@ fun DeviceQuickControlSheet(
         }),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
+        MatchDevicePopupToHostWidth(host)
+        PopupWindowBackHandler { if (editing) exit.request("back") else onDismiss() }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
@@ -160,6 +169,32 @@ fun DeviceQuickControlSheet(
                     onSettings = { editing = true }
                 )
             }
+        }
+    }
+}
+
+/** Material 3 1.1.2 snapshots screenWidthDp for its panel even when the owning activity draws under cutouts. */
+@Composable
+private fun MatchDevicePopupToHostWidth(host: View) {
+    val popup = LocalView.current
+    DisposableEffect(host, popup) {
+        val resize = Runnable {
+            val panel = popup.rootView
+            val params = panel.layoutParams as? WindowManager.LayoutParams ?: return@Runnable
+            if (panel !== host.rootView && panel.isAttachedToWindow && params.type == WindowManager.LayoutParams.TYPE_APPLICATION_PANEL &&
+                host.width > 0 && params.width != host.width) {
+                params.width = host.width
+                (panel.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).updateViewLayout(panel, params)
+            }
+        }
+        val listener = View.OnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) popup.post(resize)
+        }
+        host.addOnLayoutChangeListener(listener)
+        popup.post(resize)
+        onDispose {
+            host.removeOnLayoutChangeListener(listener)
+            popup.removeCallbacks(resize)
         }
     }
 }

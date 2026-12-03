@@ -54,9 +54,16 @@ data class OpticalCalibration(val id: String, val version: Long, val source: Opt
     val trainingObservationIds: Set<String>, val validationObservationIds: Set<String>,
     val residualDeg: Double, val uncertaintyDeg: Double, val validatedUtcMs: Long,
     val sourceIntrinsicsFingerprint: String, val invalidReason: String? = null,
-    val targetAcquisitionDeviceId: String? = null) {
+    val targetAcquisitionDeviceId: String? = null, val lastRemount: RemountCheck? = null) {
     val model get() = if (targetPoseInSource == null) RelationshipModel.AXIS_ONLY else RelationshipModel.FULL_POSE
     val valid get() = invalidReason == null && validationObservationIds.isNotEmpty()
+    // A local holdout cannot remove field-dependent errors seen in the original fit.
+    val installedUncertaintyDeg get() = uncertaintyDeg + (lastRemount?.errorBoundDeg ?: 0.0)
+    internal fun isIndependentReading(observation: OpticalObservation): Boolean {
+        fun used(id: String) = id in trainingObservationIds || id in validationObservationIds ||
+            id == lastRemount?.cameraId || id == lastRemount?.referenceId
+        return !used(observation.id) && !used(observation.independentReferenceId)
+    }
     fun appliesTo(observation: OpticalObservation, targetIdentity: OpticalIdentity): Boolean = valid &&
         source == observation.identity && target == targetIdentity && observation.geometry?.parity == sourceParity &&
         sourceIntrinsicsFingerprint == observation.geometry.intrinsicsFingerprint && observation.pose != null
@@ -70,8 +77,9 @@ data class OpticalCalibration(val id: String, val version: Long, val source: Opt
             Math.toDegrees(kotlin.math.atan2(targetPose.up.dot(base.right), targetPose.up.dot(base.up)))
         }
         return PointingEstimate(direction, target.opticalPathId, observation.stamp.utcMidpointMs,
-            observation.stamp.utcMidpointMs, uncertaintyDeg + observation.uncertaintyDeg, id, version,
-            observation.kind, setOf(observation.id) + trainingObservationIds + validationObservationIds, false, angle)
+            observation.stamp.utcMidpointMs, installedUncertaintyDeg + observation.uncertaintyDeg, id, version,
+            observation.kind, setOf(observation.id) + trainingObservationIds + validationObservationIds +
+                listOfNotNull(lastRemount?.cameraId, lastRemount?.referenceId), false, angle)
     }
 }
 

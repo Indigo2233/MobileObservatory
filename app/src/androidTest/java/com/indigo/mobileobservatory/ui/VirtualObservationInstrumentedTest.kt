@@ -68,12 +68,56 @@ class VirtualObservationInstrumentedTest {
         compose.onNodeWithTag("virtual-stars").performClick()
         assertTrue(session.model.starsVisible)
         compose.onNodeWithTag("virtual-controls").performClick()
-        listOf("CAPTURE", "TOOLS", "EQUIPMENT").forEach { workspace ->
+        compose.onNodeWithTag("workspace-CAPTURE").performClick().assertIsSelected()
+        val preview = compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot()
+        val badge = compose.onNodeWithTag("virtual-banner").getUnclippedBoundsInRoot()
+        assertTrue("The virtual controls must sit inside the preview", badge.top >= preview.top && badge.bottom <= preview.bottom)
+        assertTrue("The collapsed controls must leave the preview visible", badge.right - badge.left < preview.right - preview.left)
+        compose.onNodeWithTag("virtual-controls").performClick()
+        compose.onNodeWithTag("virtual-stars").performScrollTo().performTouchInput { click(center) }
+        compose.waitUntil(5_000) { !session.model.starsVisible }
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag("virtual-stars").assertDoesNotExist()
+        compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
+        listOf("TOOLS", "EQUIPMENT").forEach { workspace ->
             compose.onNodeWithTag("workspace-$workspace").performClick().assertIsSelected()
         }
         compose.onNodeWithTag("virtual-stop").performClick()
         compose.waitUntil(10_000) { vm.virtualObservation.value == null }
         compose.onNodeWithTag("virtual-start").assertIsEnabled()
+    }
+
+    @Test fun focusAndDirectionPadKeepSimulationActionsInThePreviewMenu() {
+        connect()
+        val session = requireNotNull(vm.virtualObservation.value)
+        compose.onNodeWithTag("workspace-CAPTURE").performClick()
+        compose.onNodeWithTag("capture-mount-pad").assertIsDisplayed()
+        fun tools() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.camera_preview_tools))
+            .performTouchInput { click(center) }
+        fun menuTag(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performTouchInput { click(center) }
+        fun toggleFocus() {
+            tools()
+            compose.onNodeWithText(compose.activity.getString(R.string.focus_assist)).performScrollTo().performTouchInput { click(center) }
+        }
+        toggleFocus()
+        compose.waitUntil(5_000) { vm.focusAssistEnabled.value }
+        compose.onNodeWithTag("virtual-controls").assertDoesNotExist()
+        tools()
+        menuTag("virtual-controls")
+        menuTag("virtual-stars")
+        compose.waitUntil(5_000) { !session.model.starsVisible }
+        menuTag("virtual-controls-back")
+        menuTag("capture-mount-pad-toggle")
+        compose.onNodeWithTag("capture-mount-pad").assertDoesNotExist()
+        compose.onNodeWithTag("virtual-controls").assertIsDisplayed()
+        tools()
+        menuTag("capture-mount-pad-toggle")
+        compose.onNodeWithTag("capture-mount-pad").assertIsDisplayed()
+        tools()
+        menuTag("virtual-controls")
+        menuTag("virtual-stop")
+        compose.waitUntil(10_000) { vm.virtualObservation.value == null }
+        compose.onNodeWithTag("virtual-controls").assertDoesNotExist()
     }
 
     @Test fun virtualDevicesCalibrateAndGuideThenStopWithoutHardware() {

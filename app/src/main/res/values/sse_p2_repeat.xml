@@ -1,0 +1,15 @@
+<resources>
+    <string name="sse_recovery_resume_calibration">Return to your open alignment</string>
+    <string name="sse_recovery_select_lens">Choose the lens to check</string>
+    <string name="sse_p2_remount">Check alignment after remounting</string>
+    <string name="sse_p2_remount_star">Lock the phone back in place. Centre a bright star in the eyepiece, then take a reading.</string>
+    <string name="sse_p2_remount_camera">Lock the phone back in place and aim at a star field. Both cameras will take a fresh reading.</string>
+    <string name="sse_p2_check_expose">Take a reading</string>
+    <string name="sse_p2_check_pass">Alignment confirmed here · offset %1$.1f′</string>
+    <string name="sse_p2_check_miss">Estimated error up to %1$.1f′ · this field allows %2$.1f′</string>
+    <string name="sse_p2_check_again">Check again</string>
+    <string name="sse_p2_refit">Recalibrate</string>
+    <string name="sse_p2_check_pending">Phone remounted · alignment needs checking</string>
+    <string name="sse_p2_remount_unusable">Could not verify this alignment. Check the lens and reference, hold still, and try again.</string>
+    <string name="sse_p2_mirror_check">Stop to update the direction. For updates while moving, recalibrate mirror motion.</string>
+</resources>

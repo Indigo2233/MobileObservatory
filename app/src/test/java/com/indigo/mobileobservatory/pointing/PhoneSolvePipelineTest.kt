@@ -33,6 +33,19 @@ class AttitudeTimelineTest {
 }
 
 class PhoneSolveCaptureLadderTest {
+    @Test fun guidedFirstExposureAndSparseFieldRetryIgnoreTheDiagnosticBurstPreset() {
+        for (count in listOf(4, 8, 16)) {
+            val configured = PhoneCaptureAttempt(.4, 200, count)
+            val first = PhoneSolveCaptureLadder.firstGuidedAttempt(configured, null)
+            assertEquals(PhoneCaptureAttempt(.4, 200, 1), first)
+            assertEquals(PhoneCaptureAttempt(.4, 400, 1), PhoneSolveCaptureLadder.next(
+                first, WideFieldSolveFailure.INSUFFICIENT_STARS, 3, 0, 2.0, 100, 3200, allowBurst = false))
+            val lastGood = PhoneCaptureAttempt(.8, 800, 1)
+            assertEquals(lastGood, PhoneSolveCaptureLadder.firstGuidedAttempt(configured, lastGood))
+            assertEquals(count, configured.burstFrameCount)
+        }
+    }
+
     @Test fun timedVerificationRetriesGainOrExposureWithoutReintroducingBurst() {
         var current = PhoneCaptureAttempt(.5, PhoneManualExposure.ISO_AUTO, 1)
         repeat(3) { attempt ->

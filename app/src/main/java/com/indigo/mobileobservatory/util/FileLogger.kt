@@ -6,7 +6,6 @@ import android.os.Build
 import android.util.Log
 import java.io.File
 import java.io.FileWriter
-import java.io.PrintWriter
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -52,20 +51,26 @@ object FileLogger {
         }
     }
 
-    @Synchronized private fun writeLog(level: String, tag: String, message: String) {
+    @Synchronized private fun writeLog(level: String, tag: String, message: String): Boolean {
         val timestamp = dateFormat.format(Date())
         val logMessage = "$timestamp $level/$tag: $message"
         
-        if (!enabled || logFile == null) return
+        if (!enabled || logFile == null) return false
         
-        try {
-            PrintWriter(FileWriter(logFile, true)).use { writer ->
-                writer.println(logMessage)
+        return try {
+            FileWriter(logFile, true).buffered().use { writer ->
+                writer.write(logMessage)
+                writer.newLine()
             }
+            true
         } catch (e: Exception) {
             Log.e("FileLogger", "Failed to write log", e)
+            false
         }
     }
+
+    /** The UI reports a user-requested diagnostic as saved only after its file has closed. */
+    internal fun saveDiagnostic(tag: String, message: String): Boolean = writeLog("I", tag, message)
 
     fun v(tag: String, message: String) {
         Log.v(tag, message)

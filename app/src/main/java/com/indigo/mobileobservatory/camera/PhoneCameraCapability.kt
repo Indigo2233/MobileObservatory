@@ -49,7 +49,8 @@ data class PhoneCameraCapability(
     val maxFrameDurationNs: Long? = null,
     /** Android 14+ exposure-time priority AE (manual shutter, auto ISO). */
     val supportsAeExposurePriority: Boolean = false,
-    val timestampIsRealtime: Boolean = false
+    val timestampIsRealtime: Boolean = false,
+    val isLogicalMultiCamera: Boolean = false
 ) {
     /** Camera id that [android.hardware.camera2.CameraManager.openCamera] must be called with. */
     val openableCameraId: String
@@ -324,7 +325,9 @@ data class PhoneCameraCapability(
                 maxFrameDurationNs = listOfNotNull(ownFrame, parentFrame).maxOrNull(),
                 supportsAeExposurePriority = false,
                 timestampIsRealtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
-                    CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+                    CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
+                isLogicalMultiCamera = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
             )
         }
 

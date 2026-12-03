@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,9 +16,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -52,7 +54,9 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun CaptureWorkspaceScreen(
     viewModel: CameraViewModel,
+    portrait: Boolean,
     onPlateSolve: () -> Unit,
+    onFindWithScope: () -> Unit,
     onTargets: () -> Unit,
     onSequence: () -> Unit,
     onSolarScan: () -> Unit,
@@ -60,8 +64,6 @@ internal fun CaptureWorkspaceScreen(
     onCurrentFrameSolve: (File) -> Unit
 ) {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
-    val configuration = LocalConfiguration.current
-    val portrait = configuration.screenWidthDp < configuration.screenHeightDp
     val simulated = connectionState is ConnectionState.Connected && viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera
     var portraitDetails by rememberSaveable { mutableStateOf(false) }
     var controlSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
@@ -153,6 +155,10 @@ internal fun CaptureWorkspaceScreen(
     val mountConnected = mountConnectionState is MountConnectionState.Connected
     var showMountPad by rememberSaveable(mountRevision.connection) { mutableStateOf(true) }
     val mountPadVisible = mountConnected && showMountPad
+    val virtualSession by viewModel.virtualObservation.collectAsStateWithPageLifecycle()
+    val virtualInMenu = virtualSession != null && focusAssistEnabled && mountPadVisible && connectionState is ConnectionState.Connected
+    val virtualExpansion = remember(virtualSession, virtualInMenu, LocalObservatoryPageVisible.current,
+        connectionState is ConnectionState.Connected) { mutableStateOf(false) }
     val mountPadWidth = if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 144.dp
     val manualMoveEnabled = mountCapabilities.manualMove && !mountBusy &&
         !mountMotionState.isStopping &&
@@ -435,6 +441,7 @@ internal fun CaptureWorkspaceScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
+                                .zIndex(if (virtualExpansion.value) 1f else 0f)
                                 .padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -468,6 +475,9 @@ internal fun CaptureWorkspaceScreen(
                                         Icon(Icons.Default.Close, exit, Modifier.size(14.dp))
                                     }
                                 }
+                            }
+                            if (LocalObservatoryPageVisible.current && !virtualInMenu) {
+                                VirtualObservationBar(viewModel, captureOverlay = true, expansion = virtualExpansion)
                             }
                             val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
                             PlanetTrackingBadge(tracking, isRecording) { planetDialog = true }
@@ -537,6 +547,7 @@ internal fun CaptureWorkspaceScreen(
                         DisconnectedOverlay(
                             onConnect = { viewModel.requestConnect() },
                             onPlateSolve = onPlateSolve,
+                            onFindWithScope = onFindWithScope,
                             onSimulate = viewModel::startSimulatedCamera,
                             modifier = Modifier.align(Alignment.Center)
                         )
@@ -596,6 +607,11 @@ internal fun CaptureWorkspaceScreen(
                     }
                 }
 
+                if (connectionState !is ConnectionState.Connected && LocalObservatoryPageVisible.current) {
+                    Box(Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                        VirtualObservationBar(viewModel, captureOverlay = true)
+                    }
+                }
                 if (mountPadVisible) {
                     key(mountRevision.connection) {
                         CaptureMountPad(
@@ -653,6 +669,7 @@ internal fun CaptureWorkspaceScreen(
                     mountConnected = mountConnected,
                     showMountPad = showMountPad,
                     onToggleMountPad = { showMountPad = !showMountPad },
+                    virtualControls = if (virtualInMenu) ({ VirtualObservationMenu(viewModel) }) else null,
                     modifier = Modifier.align(Alignment.TopEnd)
                 )
 
@@ -907,14 +924,16 @@ internal fun MountMotionStopPopup(
     }
 }
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun DisconnectedOverlay(
     onConnect: () -> Unit,
     onPlateSolve: () -> Unit,
+    onFindWithScope: () -> Unit,
     onSimulate: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier,
+        modifier = modifier.verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -950,7 +969,12 @@ private fun DisconnectedOverlay(
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.plate_solve_image))
         }
-        TextButton(onClick = onSimulate) { Text(stringResource(R.string.sim_camera_start)) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            TextButton(onClick = onFindWithScope, modifier = Modifier.testTag("capture-open-sky-guide")) {
+                Text(stringResource(R.string.capture_open_sky_guide))
+            }
+            TextButton(onClick = onSimulate) { Text(stringResource(R.string.sim_camera_start)) }
+        }
     }
 }
 

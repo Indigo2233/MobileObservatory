@@ -13,6 +13,19 @@ internal data class PhoneCaptureAttempt(
  * stars were seen; a crowded but unmatched field is treated as a lens/geometry problem.
  */
 internal object PhoneSolveCaptureLadder {
+    /** The diagnostic burst preset must never become the starting point for a guided solve. */
+    fun firstGuidedAttempt(configured: PhoneCaptureAttempt, lastGoodSingle: PhoneCaptureAttempt?) =
+        (lastGoodSingle ?: configured).copy(burstFrameCount = 1)
+
+    /** Leave room for camera setup and a new timed single after a preview burst. Actual heap,
+     * native-buffer and storage admission still run inside Camera2 before every capture. */
+    fun fitsAcquisitionBudget(startMs: Long, nowMs: Long, next: PhoneCaptureAttempt): Boolean {
+        if (nowMs < startMs || next.burstFrameCount !in 1..4 || !next.exposureSeconds.isFinite() ||
+            next.exposureSeconds <= 0) return false
+        val frames = next.burstFrameCount + if (next.burstFrameCount > 1) 1 else 0
+        return nowMs - startMs + frames * next.exposureSeconds * 1000 + 2_000 <= 20_000
+    }
+
     fun next(
         current: PhoneCaptureAttempt,
         failure: WideFieldSolveFailure?,
@@ -25,7 +38,8 @@ internal object PhoneSolveCaptureLadder {
     ): PhoneCaptureAttempt? {
         if (attemptIndex >= 3) return null
         return when (failure) {
-            WideFieldSolveFailure.RESOURCE_LIMIT -> null
+            WideFieldSolveFailure.RESOURCE_LIMIT, WideFieldSolveFailure.INVALID_LENS_METADATA,
+            WideFieldSolveFailure.CAPTURE_FAILED -> null
             WideFieldSolveFailure.INSUFFICIENT_STARS -> bumpLight(
                 current, maxExposureSeconds, minIso, maxIso, allowBurst
             )
@@ -35,8 +49,7 @@ internal object PhoneSolveCaptureLadder {
             WideFieldSolveFailure.AMBIGUOUS_CANDIDATE,
             WideFieldSolveFailure.HIGH_RESIDUAL ->
                 if (attemptIndex == 0) current else null
-            WideFieldSolveFailure.CAPTURE_FAILED -> current
-            else -> if (starCount < 10) bumpLight(current, maxExposureSeconds, minIso, maxIso, allowBurst) else null
+            null -> if (starCount < 10) bumpLight(current, maxExposureSeconds, minIso, maxIso, allowBurst) else null
         }
     }
 

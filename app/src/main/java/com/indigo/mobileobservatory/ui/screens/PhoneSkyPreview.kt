@@ -43,7 +43,7 @@ internal fun phonePreviewRotation(sensorOrientation: Int, displayRotation: Int?)
 }
 
 @Composable
-private fun phonePreviewRotation(sensorOrientation: Int): Int {
+internal fun phonePreviewRotation(sensorOrientation: Int): Int {
     val view = LocalView.current
     var displayRotation by remember(view) { mutableStateOf(view.display?.rotation) }
     DisposableEffect(view) {
@@ -93,9 +93,11 @@ internal fun PhoneSkyPreview(
 internal fun renderPhoneSkyFrame(
     frame: FrameData,
     extraction: StarExtractionResult?,
-    rotation: Int
+    rotation: Int,
+    maxLongSide: Int = Int.MAX_VALUE
 ): Bitmap {
     require(rotation in 0..270 && rotation % 90 == 0)
+    require(maxLongSide > 0)
     val width = frame.width
     val height = frame.height
     val bytesPerPixel = frame.pixelFormat.bytesPerPixel
@@ -115,8 +117,11 @@ internal fun renderPhoneSkyFrame(
     val high = max(sample[(sample.lastIndex * 0.997).toInt()], low + minimumSpan)
     val scale = 255f / (high - low)
     val transpose = rotation == 90 || rotation == 270
-    val bitmap = Bitmap.createBitmap(if (transpose) height else width,
-        if (transpose) width else height, Bitmap.Config.ARGB_8888)
+    val renderWidth = if (transpose) height else width
+    val renderHeight = if (transpose) width else height
+    val ratio = minOf(1.0, maxLongSide.toDouble() / max(renderWidth, renderHeight))
+    val bitmap = Bitmap.createBitmap(max(1, (renderWidth * ratio).toInt()),
+        max(1, (renderHeight * ratio).toInt()), Bitmap.Config.ARGB_8888)
     val row = IntArray(bitmap.width)
     val step = when (rotation) {
         90 -> -width
@@ -125,13 +130,17 @@ internal fun renderPhoneSkyFrame(
         else -> 1
     }
     for (y in 0 until bitmap.height) {
-        var sourceIndex = when (rotation) {
-            90 -> (height - 1) * width + y
-            180 -> (height - y) * width - 1
-            270 -> width - 1 - y
-            else -> y * width
+        val sourceY = ((y + .5) * renderHeight / bitmap.height).toInt()
+        val start = when (rotation) {
+            90 -> (height - 1) * width + sourceY
+            180 -> (height - sourceY) * width - 1
+            270 -> width - 1 - sourceY
+            else -> sourceY * width
         }
+        val nativeWidth = renderWidth == bitmap.width
+        var sourceIndex = start
         for (x in row.indices) {
+            if (!nativeWidth) sourceIndex = start + ((x + .5) * renderWidth / bitmap.width).toInt() * step
             val value = ((readFramePixel(frame, sourceIndex) - low) * scale).toInt().coerceIn(0, 255)
             row[x] = AndroidColor.rgb(value, value, value)
             sourceIndex += step
@@ -141,7 +150,8 @@ internal fun renderPhoneSkyFrame(
 
     if (extraction != null) {
         val canvas = android.graphics.Canvas(bitmap)
-        canvas.translate(bitmap.width / 2f, bitmap.height / 2f)
+        canvas.scale(bitmap.width.toFloat() / renderWidth, bitmap.height.toFloat() / renderHeight)
+        canvas.translate(renderWidth / 2f, renderHeight / 2f)
         canvas.rotate(rotation.toFloat())
         canvas.translate(-width / 2f, -height / 2f)
         val longSide = max(width, height)

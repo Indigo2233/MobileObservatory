@@ -110,6 +110,12 @@ internal fun restoreSum2Wcs(solved: Map<String, String>, width: Int, height: Int
     return result
 }
 
-internal fun astapNeedsSum2Retry(result: PlateSolveResult): Boolean = !result.success &&
-    (Regex("Only\\s+[0-9]+\\s+stars?\\s+found\\s+in\\s+image", RegexOption.IGNORE_CASE).containsMatchIn(result.log) ||
-        result.log.contains("Not enough stars", true))
+internal fun astapNeedsSum2Retry(result: PlateSolveResult, sparseCfa: Boolean = false): Boolean {
+    if (result.success) return false
+    if (Regex("Only\\s+[0-9]+\\s+stars?\\s+found\\s+in\\s+image", RegexOption.IGNORE_CASE).containsMatchIn(result.log) ||
+        result.log.contains("Not enough stars", true)) return true
+    // With five detections ASTAP can search the entire sky without a match. Limit a
+    // second search to sparse CFA images for which summing measured counts may help.
+    return sparseCfa && result.log.contains("No solution found", true) &&
+        astapSelectedStars(result.log)?.let { it in 1..7 } == true
+}

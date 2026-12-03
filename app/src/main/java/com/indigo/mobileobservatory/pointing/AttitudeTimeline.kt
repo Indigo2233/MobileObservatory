@@ -24,6 +24,10 @@ internal class AttitudeTimeline(private val capacity: Int = 240) {
 
     @Synchronized fun clear() { items.clear() }
 
+    /** Field diagnostics use the existing rotation samples. Copy only on an explicit request. */
+    @Synchronized fun recentMotionSamples(nowMs: Long): List<AttitudeSnapshot> =
+        items.asSequence().filter { it.elapsedMs?.let { t -> nowMs - t in 0L..20_000L } == true }.toList()
+
     /** Never extrapolate stale IMU samples over camera startup, sleep or a stopped sensor. */
     @Synchronized fun sampleElapsed(elapsedMs: Long, maxGapMs: Long = 250): AttitudeSnapshot? {
         val before = items.lastOrNull { (it.elapsedMs ?: Long.MAX_VALUE) <= elapsedMs } ?: return null

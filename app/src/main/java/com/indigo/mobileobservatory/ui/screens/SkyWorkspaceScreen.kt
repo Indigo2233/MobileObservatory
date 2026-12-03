@@ -38,6 +38,7 @@ import java.io.File
 internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: StarMapTarget?,
     redNightMode: Boolean,
     onTargets: () -> Unit, onPreparation: () -> Unit, onPushTo: (StarMapTarget) -> Unit,
+    onOpenPushTo: () -> Unit,
     onTargetSelected: (StarMapTarget) -> Unit, onBack: () -> Unit,
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
@@ -187,6 +188,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         redNightMode = redNightMode,
                         onOpenTargets = onTargets,
                         onOpenPreparation = onPreparation,
+                        onOpenPushTo = onOpenPushTo,
                         onPushTo = onPushTo,
                         selectedObservationTarget = selectedTarget,
                         pointingSources = pointingSources,
@@ -225,6 +227,9 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             } else {
             Text(stringResource(R.string.star_map), style = MaterialTheme.typography.titleLarge)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selectedTarget == null) TextButton(onClick = onOpenPushTo, modifier = Modifier.testTag("sky-open-push-to")) {
+                    Text(stringResource(R.string.sse_find_with_scope))
+                }
                 TextButton(onClick = { showOptics = true }) { Text(stringResource(R.string.wf_optics_title)) }
                 TextButton(onClick = { siteDialog = true }) { Text(observerSiteLabel) }
                 TextButton(onClick = onPreparation) { Text(stringResource(R.string.wf_preparation)) }

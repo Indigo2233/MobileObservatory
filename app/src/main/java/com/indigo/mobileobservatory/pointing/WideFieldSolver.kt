@@ -26,16 +26,17 @@ internal data class WideFieldSolveRequest(
     val initialFovWidthDeg: Double,
     val initialFovHeightDeg: Double,
     val observationTime: Instant,
-    val site: ObserverSite,
+    val site: ObserverSite?,
     val catalog: PhoneBrightStarCatalog,
     val imuDirection: Direction3? = null,
     val imuCameraUp: Direction3? = null,
     val attitudePrior: AttitudeSolvePrior? = null,
-    val captureMetrics: WideFieldCaptureMetrics? = null
+    val captureMetrics: WideFieldCaptureMetrics? = null,
+    val continueBlindSearch: (() -> Boolean)? = null
 ) {
     fun resolvedAttitudePrior(): AttitudeSolvePrior? = attitudePrior
-        ?: imuDirection?.let { direction ->
-            CameraAttitudePrior.fromOpticalAxis(direction, imuCameraUp, observationTime, site)
+        ?: imuDirection?.takeIf { site != null }?.let { direction ->
+            CameraAttitudePrior.fromOpticalAxis(direction, imuCameraUp, observationTime, requireNotNull(site))
         }
 }
 
@@ -47,7 +48,9 @@ data class WideFieldSolveQuality(
     val blindFallbackUsed: Boolean = false,
     val elapsedMs: Long = 0L,
     val diagnostics: WideFieldSolveDiagnostics? = null
-)
+) {
+    internal fun supportsQuickPointing() = matchedStars >= 6 && rmsResidualDeg?.let { it in 0.0..0.20 } == true
+}
 
 data class WideFieldSolveResult(
     val success: Boolean,
@@ -69,7 +72,32 @@ data class WideFieldSolveResult(
 internal object WideFieldSolver {
     private const val MINIMUM_STARS = 5
 
-    fun solve(request: WideFieldSolveRequest): WideFieldSolveResult {
+    /** A first-use photograph has no measured mounting relation. Only offer the opposite image
+     * parity after a unique blind match, with no handset boresight or roll hint for that pass. */
+    fun solveTrial(request: WideFieldSolveRequest, mirrored: Boolean,
+                   extraBudgetMs: Long = 1_500L): Pair<WideFieldSolveResult, Boolean?> {
+        val first = solvePhotograph(request)
+        if (first.success) return first to mirrored
+        if (first.failure !in setOf(WideFieldSolveFailure.NO_CANDIDATE, WideFieldSolveFailure.HIGH_RESIDUAL) ||
+            request.extraction.stars.size < 6 || extraBudgetMs <= 0) return first to null
+        val started = System.nanoTime()
+        fun inBudget() = (request.continueBlindSearch?.invoke() != false) &&
+            (System.nanoTime() - started) / 1_000_000L < extraBudgetMs
+        val reflected = request.extraction.copy(stars = request.extraction.stars.map {
+            it.copy(x = request.frameWidth - 1f - it.x)
+        })
+        val other = solvePhotograph(request.copy(extraction = reflected, continueBlindSearch = ::inBudget,
+            captureMetrics = request.captureMetrics?.copy(mirrored = !mirrored)))
+        return if (inBudget() && other.success) other to !mirrored else first to null
+    }
+
+    /** A single visual crosshair does not measure how the IMU is oriented to the sky. */
+    fun solvePhotograph(request: WideFieldSolveRequest) = match(
+        request.copy(imuDirection = null, imuCameraUp = null, attitudePrior = null), quick = true)
+
+    fun solve(request: WideFieldSolveRequest) = match(request, quick = false)
+
+    private fun match(request: WideFieldSolveRequest, quick: Boolean): WideFieldSolveResult {
         val started = System.nanoTime()
         val trace = WideFieldSolveTrace()
         fun finish(result: WideFieldSolveResult): WideFieldSolveResult {
@@ -84,7 +112,8 @@ internal object WideFieldSolver {
             return finish(failure("Need at least $MINIMUM_STARS detected stars", WideFieldSolveFailure.INSUFFICIENT_STARS, started))
         }
 
-        request.imuDirection?.let { prior ->
+        val site = request.site
+        if (site != null) request.imuDirection?.let { prior ->
             val localStarted = System.nanoTime()
             val local = ImuAssistedWideFieldSolver.solve(
                 extraction = request.extraction,
@@ -94,17 +123,17 @@ internal object WideFieldSolver {
                 fovHeightDeg = request.initialFovHeightDeg,
                 imuDirection = prior,
                 instant = request.observationTime,
-                site = request.site,
+                site = site,
                 catalog = request.catalog
             )
             trace.localNanos = System.nanoTime() - localStarted
             if (local.success && local.center != null && local.imageUpDirection != null) {
-                val equatorial = CoordinateTransform.topocentricToJ2000(local.center, request.observationTime, request.site, null)
+                val equatorial = CoordinateTransform.topocentricToJ2000(local.center, request.observationTime, site, null)
                 return finish(success(
                     message = local.message,
                     equatorial = equatorial,
                     rotationDeg = CameraAttitudePrior.fieldRotationDeg(equatorial, local.imageUpDirection,
-                        request.observationTime, request.site),
+                        request.observationTime, site),
                     request = request,
                     quality = WideFieldSolveQuality(
                         matchedStars = local.matchedStars,
@@ -128,20 +157,20 @@ internal object WideFieldSolver {
                 usedImu = prior != null, blind = true
             ))
         }
+        val quality = WideFieldSolveQuality(matchedStars = blind.matches, rmsResidualDeg = blind.residualDeg,
+            confidence = confidence(blind.matches, blind.residualDeg), usedImuPrior = prior != null,
+            blindFallbackUsed = prior != null, elapsedMs = elapsedMs(started))
+        if (quick && !quality.supportsQuickPointing()) {
+            return finish(WideFieldSolveResult(false, "Star matches insufficient for pointing", quality = quality,
+                failure = if (blind.matches < 6) WideFieldSolveFailure.INSUFFICIENT_STARS else WideFieldSolveFailure.HIGH_RESIDUAL))
+        }
         return finish(success(
             message = "Matched ${blind.matches} stars by all-sky geometric index",
             equatorial = blind.center,
             rotationDeg = blind.rotationDeg,
             request = request,
             fovScale = blind.fovScale,
-            quality = WideFieldSolveQuality(
-                matchedStars = blind.matches,
-                rmsResidualDeg = blind.residualDeg,
-                confidence = confidence(blind.matches, blind.residualDeg),
-                usedImuPrior = prior != null,
-                blindFallbackUsed = prior != null,
-                elapsedMs = elapsedMs(started)
-            )
+            quality = quality
         ))
     }
 
@@ -236,6 +265,8 @@ internal object BlindWideFieldMatcher {
         val priorVec = constraints.prior?.let { vector(it.centerRaDeg, it.centerDecDeg) }
         val priorRadiusRad = Math.toRadians(constraints.radiusDeg)
         for (imageScale in SCALE_SAMPLES) {
+            if (request.continueBlindSearch?.invoke() == false)
+                return BlindMatchResult.Failure(WideFieldSolveFailure.NO_CANDIDATE)
             val image = imageStars.map { imagePoint(it, request.frameWidth, request.frameHeight,
                 request.initialFovWidthDeg, request.initialFovHeightDeg, imageScale) }
             val scaledWidth = scaledFovDeg(request.initialFovWidthDeg, imageScale)
@@ -247,9 +278,13 @@ internal object BlindWideFieldMatcher {
             trace.indexNanos += System.nanoTime() - indexStarted
             var scaleVerifications = 0
             for (triangle in triangles(image.map { it.vector })) {
+                if (request.continueBlindSearch?.invoke() == false)
+                    return BlindMatchResult.Failure(WideFieldSolveFailure.NO_CANDIDATE)
                 val key = TriangleKey.of(triangle.vectors)
                 for (row in triangleIndex.candidates(key.a, key.b, key.c)) {
                     trace.candidates++
+                    if (trace.candidates % 128L == 0L && request.continueBlindSearch?.invoke() == false)
+                        return BlindMatchResult.Failure(WideFieldSolveFailure.NO_CANDIDATE)
                     val a = catalog.stars[triangleIndex.vertex(row, 0)].vector
                     val b = catalog.stars[triangleIndex.vertex(row, 1)].vector
                     val c = catalog.stars[triangleIndex.vertex(row, 2)].vector

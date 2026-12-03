@@ -100,6 +100,8 @@ class PrecisionGotoStopCrashInstrumentedTest {
     }
 
     @Test fun closingThePanelKeepsGlobalStopAndProgressCanBeReopened() {
+        // Keep this operation active while the test closes and reopens the panel.
+        requireNotNull(vm.virtualObservation.value).solveLatencyMs = 60_000
         beginCentering()
         compose.waitUntil(20_000) { vm.precisionSamples.samples.value[0].phase == PolarSamplePhase.CAPTURING }
         compose.onNodeWithText(context.getString(R.string.close)).performClick()

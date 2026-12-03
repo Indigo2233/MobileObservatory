@@ -5,6 +5,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.indigo.mobileobservatory.camera.ConnectionState
@@ -141,7 +143,7 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
         )
     )
 
-    ObservatoryStatusBar(devices = statusDevices, redNightMode = redNightMode,
+    ObservatoryStatusBar(devices = statusDevices, redNightMode = redNightMode, modifier = Modifier.testTag("observatory-device-strip"),
         onToggleRedNight = onRedNightModeChange, onOpenSettings = onSettings,
         onDeviceClick = { onDevice(it.key) })
 }

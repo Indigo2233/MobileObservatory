@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_eyepiece_reply">刚才在目镜里看到目标了吗？</string>
+    <string name="sse_restore_camera">推镜需要用手机相机重新定位。</string>
+    <string name="sse_target_below_horizon">目标当前在地平线下（高度 %1$.1f°）。可以先找另一个目标。</string>
+</resources>

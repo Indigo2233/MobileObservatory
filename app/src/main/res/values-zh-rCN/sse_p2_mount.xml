@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="field_mount_readback">架台回报 · 赤经 %1$.3fh　赤纬 %2$+.2f°（JNOW）</string>
+    <string name="field_mount_difference">主镜实测与架台回报相差约 %1$.1f′</string>
+    <string name="field_mount_center">架台居中</string>
+    <string name="field_mount_sync_center">同步并居中</string>
+    <string name="field_mount_verify">验证这次指向</string>
+    <string name="field_mount_confirm_offset">架台将转向「%1$s」，再按主镜复拍测得的偏差调整方向。此操作保留架台原有坐标模型。</string>
+    <string name="field_mount_confirm_sync">架台将转向「%1$s」，按主镜新拍的星野解析结果写回坐标，再复拍确认居中。这次同步只校正目标附近的指向。</string>
+    <string name="field_mount_confirm_check">架台将转向「%1$s」一次。主镜立即复拍，测出纠偏前的指向误差。</string>
+    <string name="field_mount_initialized">我已完成架台的开机对准，允许写回坐标</string>
+    <string name="field_mount_changed">架台连接或对准状态已变，请检查后重试。</string>
+    <string name="field_mount_another">换一个与同步位置相距至少 1° 的目标，可检验这次对准。</string>
+    <string name="field_mount_measure_again">请用主镜重新定位，再开始。</string>
+    <string name="field_mount_equipment_busy">器材正在执行其他任务，完成后可继续。</string>
+    <string name="field_mount_check_ok">新目标验证通过 · 指向误差 %1$.1f′</string>
+    <string name="field_mount_check_missed">新目标超出容差 · 指向误差 %1$.1f′</string>
+    <string name="field_mount_reference">主镜实测 %1$s · J2000 赤经 %2$.3fh　赤纬 %3$+.2f°</string>
+    <string name="field_mount_destination">转向目标 · JNOW 赤经 %1$.3fh　赤纬 %2$+.2f°</string>
+    <string name="field_mount_rechecking">正在用主镜复拍，确认后才会转向</string>
+</resources>

@@ -2,8 +2,11 @@ package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,7 +18,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val eyepieceFieldPresets = listOf("1.5", "1", "0.5")
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun PushToFieldDialog(initialShape: String, initialWidth: String, initialHeight: String,
     onDismiss: () -> Unit, onConfirm: (String, String, String) -> Unit) {
@@ -29,8 +34,8 @@ internal fun PushToFieldDialog(initialShape: String, initialWidth: String, initi
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.wf_push_field)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = shape == "circle", onClick = { shape = "circle" },
                         label = { Text(stringResource(R.string.wf_push_field_circle)) })
                     FilterChip(selected = shape == "camera", onClick = { shape = "camera" },
@@ -39,6 +44,14 @@ internal fun PushToFieldDialog(initialShape: String, initialWidth: String, initi
                 OutlinedTextField(width, { width = it }, Modifier.fillMaxWidth().testTag("push-field-width"),
                     label = { Text(stringResource(if (shape == "circle") R.string.wf_push_field_diameter else R.string.wf_push_field_width)) },
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                if (shape == "circle") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        eyepieceFieldPresets.forEach { preset ->
+                            FilterChip(selected = widthValue == preset.toDouble(), onClick = { width = preset },
+                                label = { Text("${preset}°") })
+                        }
+                    }
+                }
                 if (shape == "camera") {
                     OutlinedTextField(height, { height = it }, Modifier.fillMaxWidth().testTag("push-field-height"),
                         label = { Text(stringResource(R.string.wf_push_field_height)) }, singleLine = true,

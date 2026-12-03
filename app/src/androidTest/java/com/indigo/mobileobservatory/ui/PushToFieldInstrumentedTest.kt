@@ -27,6 +27,15 @@ class PushToFieldInstrumentedTest {
                     })
             }
         }
+        compose.onNodeWithText("1.5°").assertIsSelected()
+        compose.onNodeWithText("1°").performClick().assertIsSelected()
+        compose.onNodeWithText("0.5°").performClick().assertIsSelected()
+        compose.onNodeWithTag("push-field-width").assertTextContains("0.5")
+        assertNull("Selecting a preset only fills the draft", result.get())
+        compose.onNodeWithText(context.getString(R.string.wf_push_field_confirm)).performClick()
+        assertEquals(Triple("circle", "0.5", "1.0"), result.get())
+        result.set(null)
+        compose.runOnIdle { visible.value = true }
         compose.onNodeWithTag("push-field-width").performTextClearance()
         compose.onNodeWithTag("push-field-width").performTextInput("0")
         compose.onNodeWithText(context.getString(R.string.wf_push_field_confirm)).assertIsNotEnabled()
@@ -34,6 +43,7 @@ class PushToFieldInstrumentedTest {
         assertNull("Cancelling must not commit the zero field or change verification tolerance", result.get())
         compose.runOnIdle { visible.value = true }
         compose.onNodeWithText(context.getString(R.string.wf_push_field_camera)).performClick()
+        compose.onNodeWithText("0.5°").assertDoesNotExist()
         compose.onNodeWithTag("push-field-width").performTextClearance()
         compose.onNodeWithTag("push-field-width").performTextInput("2.0")
         compose.onNodeWithTag("push-field-height").performTextClearance()

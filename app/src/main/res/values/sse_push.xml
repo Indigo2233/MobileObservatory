@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_test_sky">Test the sky</string>
+    <string name="sse_test_again">Take another photo</string>
+    <string name="sse_align">Quick alignment</string>
+    <string name="sse_test_success">The phone’s star field was identified.</string>
+    <string name="sse_test_mirror_success">Star field identified through a mirror. Quick alignment will start with Mirror mount selected.</string>
+    <string name="sse_quick_frame_mismatch">Hold still and take a new star photo. If the lens or framing changed, align again.</string>
+    <string name="sse_capture_failed">Could not take a photo. Try again.</string>
+    <string name="sse_unsupported_rear">This rear camera has no supported capture format.</string>
+    <string name="sse_no_rear">No rear camera was found.</string>
+    <string name="sse_camera_permission">Allow camera access to take a test photo or align the scope.</string>
+    <string name="sse_intro">Point the phone at open sky for a test photo. In daylight you can align the eyepiece first.</string>
+    <string name="sse_choose_after_alignment">Aligned. Choose an object to find.</string>
+    <string name="sse_site_hint">You can use your location or enter it yourself.</string>
+    <string name="sse_before_alignment">Look through the phone camera</string>
+    <string name="sse_where_observing">Where are you observing?</string>
+    <string name="sse_reference_field">Target star field</string>
+    <string name="sse_reference_orientation">North up · East left · 24° wide</string>
+    <string name="sse_reference_unavailable">The star catalog is unavailable.</string>
+    <string name="sse_release_scope">Let go of the telescope. Once it is steady, tap Get a new fix.</string>
+    <string name="sse_try_eyepiece">Close to the target. Look in the low-power eyepiece.</string>
+    <string name="sse_quick_direction">Move a little along the arrows, then hold still.</string>
+    <string name="sse_update_hint">Hold the scope still for a new star photo.</string>
+    <string name="sse_choose_camera">Choose lens</string>
+    <string name="sse_other_source">Choose another pointing camera</string>
+    <string name="sse_found_next">Found it · Next target</string>
+    <string name="sse_missed">Cannot see it</string>
+    <string name="sse_missed_hint">Use a low-power eyepiece and take a new fix. Align again if the phone or holder shifted.</string>
+    <string name="sse_refresh_fix">Get a new fix</string>
+    <string name="sse_use_quick">Use quick alignment</string>
+    <string name="sse_use_precise">Use precision calibration</string>
+    <string name="sse_test_mirror">Test through a mirror</string>
+    <string name="sse_instrument_title">Find with telescope</string>
+    <string name="sse_test_telescope">Back to guidance</string>
+    <string name="sse_opening">Checking the rear camera…</string>
+    <string name="sse_manual_direction">Move a little, hold still, then tap Get a new fix.</string>
+    <string name="sse_auto_camera">This lens uses automatic exposure.</string>
+    <string name="sse_mode_quick">Phone · Quick alignment</string>
+    <string name="sse_mode_precise">Phone · Precision calibration</string>
+</resources>

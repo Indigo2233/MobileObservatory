@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_quick_step_one">1/2 · 在目镜里居中</string>
+    <string name="sse_quick_step_two">2/2 · 标出同一位置</string>
+    <string name="sse_quick_center_hint">先固定手机。用低倍目镜把远处塔尖或亮星放在正中，再松开镜筒。</string>
+    <string name="sse_quick_pick_hint">点一下刚才的目标。可双指放大，拖动十字微调。</string>
+    <string name="sse_quick_direct">直视</string>
+    <string name="sse_quick_mirror">反射镜支架</string>
+    <string name="sse_quick_centered">已在目镜中居中</string>
+    <string name="sse_quick_confirm">这就是目镜中心</string>
+    <string name="sse_quick_freeze">定格</string>
+    <string name="sse_quick_retake">重新取景</string>
+    <string name="sse_quick_other_method">画面里找不到？用星空校准</string>
+    <string name="sse_quick_permission">无法使用相机，请返回检查相机权限。</string>
+    <string name="sse_quick_camera_error">暂时无法取景。请关闭其他正在用相机的应用，再重试。</string>
+    <string name="sse_quick_geometry_error">无法确认这个点的镜头几何。请重新取景，或用星空校准。</string>
+    <string name="sse_quick_choose_physical">手机没有报告当前镜头。请在设置中选择具体后摄，或使用星空校准。</string>
+    <string name="sse_quick_view">所选后摄的实景</string>
+</resources>

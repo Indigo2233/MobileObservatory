@@ -1,0 +1,14 @@
+<resources>
+    <string name="sse_guide_pole">Near a celestial pole, right ascension changes rapidly. Move a little, settle, and measure again.</string>
+    <string name="sse_source_disconnected">Disconnected</string>
+    <string name="sse_source_guiding">Guiding in progress</string>
+    <string name="sse_source_busy">Camera in use</string>
+    <string name="sse_source_checking">Checking camera…</string>
+    <string name="sse_source_current">Position source · %1$s</string>
+    <string name="sse_source_recommended">Ready for this telescope</string>
+    <string name="sse_source_selected">%1$s · Selected</string>
+    <string name="sse_source_use">Use %1$s</string>
+    <string name="sse_source_lost">%1$s disconnected. Using the phone.</string>
+    <string name="sse_source_dismiss">Dismiss</string>
+    <string name="sse_source_compass">Phone estimate · magnetic azimuth %1$.0f° · altitude %2$.0f°</string>
+</resources>

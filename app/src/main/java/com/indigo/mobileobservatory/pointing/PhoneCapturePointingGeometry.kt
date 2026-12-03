@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.pointing
 
 import com.indigo.mobileobservatory.camera.PhoneCaptureMetadata
+import com.indigo.mobileobservatory.camera.PhoneSkyCaptureResult
+import android.hardware.camera2.CaptureRequest
 
 /** Actual physical identity and pixel geometry are shared by prior selection, stacking and evidence. */
 internal fun PhoneCaptureMetadata.pointingIdentity(installationRevision: Long, opticsRevision: Long) =
@@ -8,6 +10,14 @@ internal fun PhoneCaptureMetadata.pointingIdentity(installationRevision: Long, o
         "phone", installationRevision, opticsRevision)
 
 private const val PHONE_AXES_VERSION = "rear-image-axes-v2"
+
+internal fun PhoneSkyCaptureResult.frameCalibration(): CameraLensCalibration? {
+    val corrected = !usedRaw && metadata.distortionCorrectionMode in listOf(
+        CaptureRequest.DISTORTION_CORRECTION_MODE_FAST, CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)
+    return StarCoordinateUndistorter.frameCalibration(metadata.lensCalibration, metadata.cropLeftPx,
+        metadata.cropTopPx, metadata.cropWidthPx, metadata.cropHeightPx, frame.width, frame.height,
+        corrected, metadata.calibrationCoordinateDomain, metadata.solveFootprint)
+}
 
 internal fun String.hasCurrentPhoneImageAxes() = endsWith("/$PHONE_AXES_VERSION")
 

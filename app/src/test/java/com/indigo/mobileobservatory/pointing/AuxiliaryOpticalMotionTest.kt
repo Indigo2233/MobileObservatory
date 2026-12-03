@@ -76,4 +76,16 @@ class AuxiliaryOpticalMotionTest {
         assertFalse(old.complete(oldTicket, evidence, VerificationField(circleDiameterDeg = 2.0), 13000))
         assertEquals("observation_stale", old.state.rejectionReason)
     }
+
+    @Test fun onlyAnotherSettledOpticalFieldReopensAnExhaustedUsbBudget() {
+        val origin = frame(1)
+        val other = frame(4, shift = 43.0)
+        val still = AuxiliaryOpticalMotionState(2, MotionPhase.STILL, 4000, true,
+            stableFrame = other, lastMeasuredMoveMs = 3000, plateScaleDegPerPixel = .1)
+        assertTrue(still.changedFieldSince(origin, trackingSky = true))
+        assertFalse(still.copy(stableFrame = frame(4, shift = 2.0)).changedFieldSince(origin, true))
+        assertFalse(still.copy(phase = MotionPhase.SETTLING).changedFieldSince(origin, true))
+        assertFalse(still.copy(lastMeasuredMoveMs = null).changedFieldSince(origin, true))
+        assertFalse(still.copy(plateScaleDegPerPixel = null).changedFieldSince(origin, false))
+    }
 }

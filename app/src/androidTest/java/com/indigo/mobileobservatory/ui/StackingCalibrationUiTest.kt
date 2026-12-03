@@ -209,7 +209,10 @@ class StackingCalibrationUiTest {
             compose.onNodeWithTag("calibration-select-DARK").performScrollTo().performClick()
             compose.onNodeWithText(app.getString(R.string.stack_cal_local_fits)).performClick()
             compose.onNodeWithText(app.getString(R.string.stack_fits_files)).performClick()
-            compose.onNodeWithText(dark.name).performClick()
+            val dialogFiles = hasScrollToIndexAction() and hasAnyAncestor(isDialog())
+            compose.waitUntil(10_000) { compose.onAllNodes(dialogFiles).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(dialogFiles).performScrollToNode(hasText(dark.name))
+            compose.onNodeWithText(dark.name).assertIsDisplayed().performClick()
             compose.onNodeWithText(app.getString(R.string.stack_load_fits_files, 1)).performClick()
             compose.onNodeWithText(app.getString(R.string.stack_cal_apply_fits)).performClick()
             compose.waitUntil(15_000) { vm.stacking.calibration.state.value.selectedIds[CalibrationType.DARK] != null &&

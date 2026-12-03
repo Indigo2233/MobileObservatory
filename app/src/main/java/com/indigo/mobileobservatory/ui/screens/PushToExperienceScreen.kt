@@ -1,21 +1,21 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import android.Manifest
-import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
-import android.view.WindowManager
+import android.view.Window
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +64,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,10 +74,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -84,9 +84,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.ui.findActivityOrNull
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.astro.PushSolarBody
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PhoneCameraCapability
 import com.indigo.mobileobservatory.camera.PhoneLensRole
@@ -101,6 +104,9 @@ import com.indigo.mobileobservatory.pointing.PhoneSkySolveStage
 import com.indigo.mobileobservatory.pointing.PhoneSolveCaptureLadder
 import com.indigo.mobileobservatory.pointing.PushToAutoSolve
 import com.indigo.mobileobservatory.pointing.PushToGuidance
+import com.indigo.mobileobservatory.pointing.QuickPushAlignment
+import com.indigo.mobileobservatory.pointing.QuickPushAlignmentStore
+import com.indigo.mobileobservatory.pointing.SkyDirection
 import com.indigo.mobileobservatory.pointing.SkyAttitudeFix
 import com.indigo.mobileobservatory.pointing.StarExtractionResult
 import com.indigo.mobileobservatory.pointing.WideFieldSolveResult
@@ -109,6 +115,9 @@ import com.indigo.mobileobservatory.pointing.PointingEstimate
 import com.indigo.mobileobservatory.pointing.OpticalIdentity
 import com.indigo.mobileobservatory.pointing.ImageParity
 import com.indigo.mobileobservatory.pointing.hasCurrentPhoneImageAxes
+import com.indigo.mobileobservatory.pointing.canCheckRemount
+import com.indigo.mobileobservatory.pointing.remountKey
+import com.indigo.mobileobservatory.pointing.remountForSelectedLens
 import com.indigo.mobileobservatory.pointing.PushToVerificationSession
 import com.indigo.mobileobservatory.pointing.PushToVerificationState
 import com.indigo.mobileobservatory.pointing.VerificationPhase
@@ -123,11 +132,67 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import java.time.Instant
-import kotlin.math.abs
 
-private val NightBlack = Color(0xFF050505)
-private val NightRed = Color(0xFFFF8A80)
+
+private enum class PushCameraAction { TEST_SKY, DIAGNOSTIC, ALIGN, RESTORE_ACCESS }
+
+// Leave a margin for refraction near the geometric horizon.
+internal fun pushTargetBelowHorizon(altitudeDeg: Double?) = altitudeDeg != null && altitudeDeg < -1.0
+
+@Composable
+internal fun PushToNightBrightness(window: Window?, active: Boolean) {
+    // MainActivity owns KEEP_SCREEN_ON. Daylight alignment uses the user's normal brightness.
+    if (active && window != null) DisposableEffect(window) {
+        val previous = window.attributes.screenBrightness
+        val dim = if (previous < 0f) 0.16f else minOf(previous, 0.16f)
+        if (previous != dim) window.attributes = window.attributes.apply { screenBrightness = dim }
+        onDispose {
+            if (previous != dim && window.attributes.screenBrightness == dim) {
+                window.attributes = window.attributes.apply { screenBrightness = previous }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PushToTrialActions(hasPhoto: Boolean, attempted: Boolean, solving: Boolean,
+                               onAlign: () -> Unit, onTest: () -> Unit) {
+    val testLabel = stringResource(if (attempted) R.string.sse_test_again else R.string.sse_test_sky)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Button(onClick = if (hasPhoto) onAlign else onTest, enabled = hasPhoto || !solving,
+            modifier = Modifier.fillMaxWidth().testTag(if (hasPhoto) "sse-align" else "sse-test-sky")) {
+            Text(if (hasPhoto) stringResource(R.string.sse_align) else testLabel)
+        }
+        if (!solving) {
+            TextButton(onClick = if (hasPhoto) onTest else onAlign,
+                modifier = Modifier.testTag(if (hasPhoto) "sse-test-sky" else "sse-align")) {
+                Text(if (hasPhoto) testLabel else stringResource(R.string.sse_align))
+            }
+        }
+    }
+}
+
+internal data class QuickAxisReading(
+    val direction: SkyDirection,
+    val observedUtc: Instant,
+    val observedElapsedMs: Long,
+    val motionEpoch: Long,
+    val taskSignature: String,
+    val guideRay: com.indigo.mobileobservatory.pointing.QuickGuideRay? = null
+) {
+    fun freshAt(elapsedMs: Long) = elapsedMs - observedElapsedMs in 0L until QuickPushAlignment.MAX_AGE_MS
+    fun matches(task: String, epoch: Long) = task == taskSignature && epoch == motionEpoch
+}
+
+/** Keep the observer's pending answer separate from the short-lived direction arrow. */
+@Composable
+internal fun <T> rememberEyepieceReply(reading: T?, fresh: Boolean, near: Boolean): Boolean {
+    var offered by remember(reading) { mutableStateOf(false) }
+    if (fresh) SideEffect { offered = near }
+    return reading != null && (if (fresh) near else offered)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,10 +206,16 @@ fun PushToScreen(
     onCalibration: () -> Unit = {},
     verificationField: VerificationField? = null,
     opticsConfiguration: com.indigo.mobileobservatory.astro.PointingOpticsConfiguration? = null,
-    onAuxiliaryGuide: (() -> Unit)? = null
+    sourceOptions: @Composable () -> Unit = {},
+    onCheckStar: ((CatalogObject) -> Unit)? = null,
+    returnTargetName: String? = null,
+    initialSolarBody: PushSolarBody? = null,
+    onRemountCheck: ((relationshipId: String, cameraId: String) -> Unit)? = null,
+    calibrationPageOpen: Boolean = false
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
+    val displayPrefs = rememberGuideDisplayPreferences()
+    var chartExpanded by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val source = remember { PhoneSkyAttitudeSource(context) }
     val uiUpdateGate = remember(source) { PushToUiUpdateGate() }
@@ -160,6 +231,7 @@ fun PushToScreen(
     var clockUtcMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var clockElapsedMs by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     val capturePrefs = remember { PushToCapturePrefs(context) }
+    val quickStore = remember(context) { QuickPushAlignmentStore(context.applicationContext) }
     val opticsPrefs = remember { context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE) }
     var calibratedCameraId by remember { mutableStateOf(opticsPrefs.getString("pointing_camera_lens_id", null)) }
     DisposableEffect(opticsPrefs) {
@@ -175,7 +247,9 @@ fun PushToScreen(
     val sharedSite = rememberSavedObserverSite()
     LaunchedEffect(sharedSite?.site) { sharedSite?.site?.let { site = it } }
     var cameras by remember { mutableStateOf<List<PhoneCameraCapability>>(emptyList()) }
-    var selectedCameraId by rememberSaveable { mutableStateOf(calibratedCameraId) }
+    var selectedCameraId by rememberSaveable {
+        mutableStateOf(calibratedCameraId ?: capturePrefs.load()?.cameraId?.takeIf { quickStore.load(it) != null })
+    }
     var appliedCameraId by remember { mutableStateOf<String?>(null) }
     var exposureSeconds by rememberSaveable { mutableFloatStateOf(1f) }
     var iso by rememberSaveable { mutableFloatStateOf(1600f) }
@@ -190,6 +264,7 @@ fun PushToScreen(
     var status by remember { mutableStateOf("") }
     var diagnosticStatus by remember { mutableStateOf("") }
     var showDiagnostic by remember { mutableStateOf(false) }
+    var singleTrial by remember { mutableStateOf(false) }
     var showDiagnosticDetails by remember { mutableStateOf(false) }
     var diagnosticSolution by remember { mutableStateOf<WideFieldSolveResult?>(null) }
     var verificationFailure by remember { mutableStateOf("") }
@@ -197,16 +272,33 @@ fun PushToScreen(
     var extraction by remember { mutableStateOf<StarExtractionResult?>(null) }
     var captureOrientation by remember { mutableStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showSiteDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickAlignment by rememberSaveable { mutableStateOf(false) }
+    var pendingCameraAction by rememberSaveable { mutableStateOf<PushCameraAction?>(null) }
+    val quickFlow = remember(selectedCameraId) { selectedCameraId?.let(quickStore::observe) ?: kotlinx.coroutines.flow.flowOf(null) }
+    val storedQuick = remember(selectedCameraId) { selectedCameraId?.let(quickStore::load) }
+    val quickAlignment by quickFlow.collectAsState(initial = storedQuick)
+    var alignmentRevision by rememberSaveable { mutableStateOf(0L) }
+    var quickReading by remember { mutableStateOf<QuickAxisReading?>(null) }
+    val sessionMetrics = remember { com.indigo.mobileobservatory.pointing.PhonePushSessionMetrics() }
+    fun batteryPercent() = (context.getSystemService(android.content.Context.BATTERY_SERVICE) as? android.os.BatteryManager)
+        ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+    var hasSingleSkyFix by remember { mutableStateOf(false) }
+    var testMirrored by rememberSaveable(selectedCameraId) { mutableStateOf(false) }
+    var cameraListReady by remember { mutableStateOf(false) }
+    var hasRearCamera by remember { mutableStateOf(false) }
     var needsSingleFrameVerification by remember { mutableStateOf(false) }
-    var eyepieceFov by rememberSaveable { mutableFloatStateOf(1.5f) }
     var previousProximity by remember { mutableStateOf<GuidanceProximity?>(null) }
     var showTargetSheet by remember { mutableStateOf(false) }
-    var targetName by rememberSaveable { mutableStateOf(initialTargetName ?: "M42 · Orion Nebula") }
+    var targetName by rememberSaveable { mutableStateOf(initialTargetName.orEmpty()) }
     var selectedRaHours by rememberSaveable { mutableDoubleStateOf(targetRaHours) }
     var selectedDecDeg by rememberSaveable { mutableDoubleStateOf(targetDecDeg) }
+    var solarBody by rememberSaveable { mutableStateOf(initialSolarBody) }
+    fun targetAt(at: Instant, observer: ObserverSite?) = solarBody?.position(at, observer)
+        ?: EquatorialCoordinates(selectedRaHours * 15.0, selectedDecDeg)
     var fieldConfirmed by rememberSaveable { mutableStateOf(false) }
     var fieldShape by rememberSaveable { mutableStateOf("circle") }
-    var fieldWidth by rememberSaveable { mutableStateOf("1.5") }
+    var fieldWidth by rememberSaveable { mutableStateOf("1.0") }
     var fieldHeight by rememberSaveable { mutableStateOf("1.0") }
     var fieldDialog by remember { mutableStateOf(false) }
     var opticsDialog by rememberSaveable { mutableStateOf(false) }
@@ -225,27 +317,45 @@ fun PushToScreen(
         lensMatchesSelection(it.source.physicalLensId) && (actualLensKey == null || it.source.physicalLensId == actualLensKey) &&
         it.target == opticalAxis }
     val matchingCalibration = lensRelationships.filter { it.sourceIntrinsicsFingerprint.hasCurrentPhoneImageAxes() }.maxByOrNull { it.version }
-    val needsAxesRecalibration = matchingCalibration == null && lensRelationships.isNotEmpty()
+    val remountChoices = relationships.filter { it.canCheckRemount() && it.target == opticalAxis &&
+        lensMatchesSelection(it.source.physicalLensId) && (actualLensKey == null || it.source.physicalLensId == actualLensKey) }
+    val remountCandidate = remountChoices.remountForSelectedLens()
     fun calibrationIdentity(value: com.indigo.mobileobservatory.pointing.OpticalCalibration) =
         "${value.id}:${value.version}:${value.source}:${value.sourceParity}:${value.sourceIntrinsicsFingerprint}"
     val calibrationKey = matchingCalibration?.let(::calibrationIdentity).orEmpty()
+    val modeKey = "push_quick_for_precision/$selectedCameraId"
+    var preferQuick by remember(modeKey, calibrationKey) {
+        mutableStateOf(calibrationKey.isNotEmpty() && opticsPrefs.getString(modeKey, null) == calibrationKey)
+    }
+    val quick = quickAlignment?.takeIf { it.cameraId == selectedCameraId && (matchingCalibration == null || preferQuick) }
+    var lastGoodSingle by remember(selectedCameraId, exposureSeconds, iso, autoIso, preferRaw) {
+        mutableStateOf<PhoneCaptureAttempt?>(null)
+    }
+    fun chooseQuick(use: Boolean) {
+        preferQuick = use
+        opticsPrefs.edit().putString(modeKey, calibrationKey.takeIf { use }).apply()
+    }
     val selectedTerminal = when (matchingCalibration?.model) {
         com.indigo.mobileobservatory.pointing.RelationshipModel.FULL_POSE -> com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.SENSOR
         com.indigo.mobileobservatory.pointing.RelationshipModel.AXIS_ONLY -> com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.EYEPIECE
         else -> if (workingOptics.primary.mode == com.indigo.mobileobservatory.astro.FovInstrumentMode.SENSOR)
             com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.SENSOR else com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.EYEPIECE
     }
-    val sharedField = matchingCalibration?.let { calibration -> workingOptics.verificationField(
-        com.indigo.mobileobservatory.astro.PointingOpticsSelection(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY,
-            if (calibration.model == com.indigo.mobileobservatory.pointing.RelationshipModel.FULL_POSE)
-                com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.SENSOR else com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.EYEPIECE)) }
+    val sharedField = workingOptics.verificationField(com.indigo.mobileobservatory.astro.PointingOpticsSelection(
+        com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY, if (quick != null)
+            com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.EYEPIECE else selectedTerminal))
     val configuredField = verificationField ?: if (fieldConfirmed) runCatching {
         if (fieldShape == "circle") VerificationField(circleDiameterDeg = fieldWidth.toDouble())
         else VerificationField(widthDeg = fieldWidth.toDouble(), heightDeg = fieldHeight.toDouble())
     }.getOrNull() else sharedField
-    fun taskSignature() = "$targetName|$selectedRaHours|$selectedDecDeg|$selectedCameraId|$preferRaw|$configuredField|$fieldConfirmed/$fieldShape/$fieldWidth/$fieldHeight"
+    val eyepieceFov = configuredField?.let { it.circleDiameterDeg ?: minOf(it.widthDeg!!, it.heightDeg!!) } ?: 1.0
+    fun taskSignature() = "$targetName|$solarBody|$selectedRaHours|$selectedDecDeg|$selectedCameraId|$preferRaw|$configuredField|" +
+        "$fieldConfirmed/$fieldShape/$fieldWidth/$fieldHeight|${quick?.recordedUtcMs}|$site"
+    var showMissed by rememberSaveable(taskSignature(), calibrationKey) { mutableStateOf(false) }
+    var lastRecoveryFixMs by remember(taskSignature(), calibrationKey) { mutableStateOf<Long?>(null) }
     var acceptedAbsoluteEpoch by remember { mutableStateOf<Long?>(null) }
     fun refreshAxisEstimate() {
+        if (quick != null) { axisEstimate = null; return }
         val observation = source.latestObservation
         val pose = source.currentPose
         axisEstimate = if (observation != null && lensMatchesSelection(observation.identity.physicalLensId)) {
@@ -273,8 +383,10 @@ fun PushToScreen(
             ?: return VerificationField()
         return field.copy(altitudeUpRollDeg = Math.toDegrees(kotlin.math.atan2(offsets.first, offsets.second)))
     }
-    LaunchedEffect(targetName, selectedRaHours, selectedDecDeg, selectedCameraId, preferRaw, calibrationKey, configuredField) {
+    LaunchedEffect(targetName, solarBody, selectedRaHours, selectedDecDeg, selectedCameraId, preferRaw, calibrationKey, configuredField, quick) {
         solveJob?.cancel()
+        quickReading = null
+        hasSingleSkyFix = false
         verificationFailure = ""
         showDiagnostic = false
         diagnosticSolution = null
@@ -285,6 +397,15 @@ fun PushToScreen(
         verificationState = verification.tick(SystemClock.elapsedRealtime())
         source.requestVerification()
         captureDue = true
+    }
+    LaunchedEffect(site) {
+        if (!showDiagnostic) {
+            solveJob?.cancel()
+            hasSingleSkyFix = false
+            quickReading = null
+            verification.setTask(taskSignature(), calibrationKey)
+            verificationState = verification.state
+        }
     }
 
     fun persistCaptureSettings(cameraId: String?) {
@@ -339,13 +460,15 @@ fun PushToScreen(
             ) != PackageManager.PERMISSION_GRANTED
         ) return
         scope.launch {
-            val found = withContext(Dispatchers.Default) {
-                PhoneCameraCapability.enumerateBackCameras(context)
-                    .filter { it.supportsManualSensor }
-            }
+            val backCameras = withContext(Dispatchers.Default) { PhoneCameraCapability.enumerateBackCameras(context) }
+            hasRearCamera = backCameras.isNotEmpty()
+            val found = backCameras.filter { it.yuvOutputSizes.isNotEmpty() ||
+                (it.supportsManualSensor && it.supportsRaw && it.rawOutputSizes.isNotEmpty()) }
             cameras = found
+            cameraListReady = true
             val cameraId = selectPushToCameraId(found.map { it.cameraId }, selectedCameraId, calibratedCameraId,
-                capturePrefs.load()?.cameraId, found.firstOrNull { it.lensRole == PhoneLensRole.MAIN }?.cameraId)
+                capturePrefs.load()?.cameraId, (found.firstOrNull { it.lensRole == PhoneLensRole.MAIN && it.supportsManualSensor }
+                    ?: found.firstOrNull { it.lensRole == PhoneLensRole.MAIN })?.cameraId)
             val selected = found.firstOrNull { it.cameraId == cameraId }
             if (selected != null && selected.cameraId != appliedCameraId) applyCameraDefaults(selected)
             if (selected == null) {
@@ -377,16 +500,55 @@ fun PushToScreen(
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        loadSite()
-        loadCameras()
+    var cameraGranted by remember { mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(
+        context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    var cameraPermissionDenied by rememberSaveable { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraGranted = granted
+        cameraPermissionDenied = !granted
+        if (granted) loadCameras() else pendingCameraAction = null
     }
 
-    val pageVisible = rememberPageForeground()
+    val visibility = rememberPushCaptureVisibility {
+        sessionMetrics.foreground(false, SystemClock.elapsedRealtime(), batteryPercent())
+        solveJob?.cancel()
+        source.stop()
+        currentFix = null
+        axisEstimate = null
+        acceptedAbsoluteEpoch = null
+        quickReading = null
+        hasSingleSkyFix = false
+        verification.retry(SystemClock.elapsedRealtime())
+        verificationState = verification.state
+    }
+    val pageVisible = visibility.visible
+    fun capturePanelOpen() = showSettings || showTargetSheet || showMissed || showSiteDialog || opticsDialog || fieldDialog
+    val panelOpen = capturePanelOpen()
+    DisposableEffect(panelOpen) {
+        if (panelOpen && solving) {
+            verification.abandonCapture(SystemClock.elapsedRealtime())
+            verificationState = verification.state
+            solveJob?.cancel()
+        }
+        onDispose {}
+    }
+    val pointingVisible = pageVisible && !showQuickAlignment
     val latestRefreshAxis by androidx.compose.runtime.rememberUpdatedState { refreshAxisEstimate() }
-    DisposableEffect(source, pageVisible) {
+    DisposableEffect(pointingVisible, visibility.generation) {
+        if (pointingVisible) sessionMetrics.foreground(true, SystemClock.elapsedRealtime(), batteryPercent())
+        onDispose {
+            if (pointingVisible) {
+                val now = SystemClock.elapsedRealtime()
+                sessionMetrics.foreground(false, now, batteryPercent())
+                val summary = sessionMetrics.reading(now)
+                if (summary.attempts > 0) com.indigo.mobileobservatory.util.FileLogger.i("PushToSession", summary.toString())
+            }
+        }
+    }
+    val quickMotion = quick != null
+    val mirroredRetryField by androidx.compose.runtime.rememberUpdatedState(
+        quick?.mirrored ?: (matchingCalibration?.sourceParity == ImageParity.MIRRORED))
+    DisposableEffect(source, pointingVisible, quickMotion, visibility.generation) {
         source.onFix = { next ->
             if (uiUpdateGate.shouldPublish(SystemClock.elapsedRealtime())) {
                 currentFix = next
@@ -397,11 +559,15 @@ fun PushToScreen(
             if (phase != motionPhase) motionPhase = phase
             val due = source.motionGate.autoCaptureDue
             if (due != captureDue) captureDue = due
-            verification.observeMotion(source.motionGate.motionEpoch, phase, SystemClock.elapsedRealtime())
+            val now = SystemClock.elapsedRealtime()
+            verification.observeMotion(source.motionGate.motionEpoch, phase, now)
+            if (phase != MotionPhase.STILL && verification.state.consecutiveFailures > 0) {
+                source.observeRetryField(verification, now, mirroredRetryField)
+            }
             verificationState = verification.state
         }
-        if (pageVisible) uiUpdateGate.reset()
-        if (pageVisible && !source.start()) status = context.getString(R.string.push_to_sensor_unavailable)
+        if (pointingVisible) uiUpdateGate.reset()
+        if (pointingVisible && !source.start(quickAlignment = quickMotion)) status = context.getString(R.string.push_to_sensor_unavailable)
         onDispose {
             source.onFix = null
             source.onMotion = null
@@ -410,13 +576,18 @@ fun PushToScreen(
             solving = false
             acceptedAbsoluteEpoch = null
             axisEstimate = null
+            quickReading = null
+            hasSingleSkyFix = false
             verification.retry(SystemClock.elapsedRealtime())
             verificationState = verification.state
         }
     }
 
-    LaunchedEffect(pageVisible) {
-        if (!pageVisible) return@LaunchedEffect
+    LaunchedEffect(pointingVisible, visibility.generation) {
+        if (!pointingVisible) return@LaunchedEffect
+        cameraGranted = androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (cameraGranted) loadCameras()
         while (true) {
             clockElapsedMs = SystemClock.elapsedRealtime()
             clockUtcMs = System.currentTimeMillis()
@@ -427,6 +598,7 @@ fun PushToScreen(
             }
             motionPhase = source.motionGate.tick(clockElapsedMs)
             verification.observeMotion(source.motionGate.motionEpoch, motionPhase, clockElapsedMs)
+            source.observeRetryField(verification, clockElapsedMs, mirroredRetryField)
             verificationState = verification.tick(clockElapsedMs)
             captureDue = source.motionGate.autoCaptureDue
             val wake = listOfNotNull(source.motionGate.nextWakeAtMs, verification.nextWakeAtMs).filter { it > clockElapsedMs }.minOrNull()
@@ -434,48 +606,19 @@ fun PushToScreen(
         }
     }
 
-    DisposableEffect(pageVisible) {
-        val window = (context as? Activity)?.window
-        val previousBrightness = window?.attributes?.screenBrightness
-            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        if (pageVisible) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (pageVisible) window?.let { host ->
-            val layout = host.attributes
-            layout.screenBrightness = 0.16f
-            host.attributes = layout
-        }
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window?.let { host ->
-                val layout = host.attributes
-                layout.screenBrightness = previousBrightness
-                host.attributes = layout
-            }
-        }
-    }
+    PushToNightBrightness(context.findActivityOrNull()?.window, pageVisible && ObservatoryTheme.redNight)
 
-    LaunchedEffect(initialTargetName, targetRaHours, targetDecDeg) {
-        initialTargetName?.let { targetName = it }
-        selectedRaHours = targetRaHours
-        selectedDecDeg = targetDecDeg
+    LaunchedEffect(initialTargetName, initialSolarBody, targetRaHours, targetDecDeg) {
+        if (initialTargetName != null) {
+            targetName = initialTargetName
+            solarBody = initialSolarBody
+            selectedRaHours = targetRaHours
+            selectedDecDeg = targetDecDeg
+        }
     }
 
     LaunchedEffect(Unit) {
         loadSite()
-        if (!PhoneSiteProvider.canResolveSite(context) ||
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.CAMERA
-                )
-            )
-        }
         delay(1_000)
         sessionArmed = true
     }
@@ -487,9 +630,13 @@ fun PushToScreen(
         sourceId = source.id
     )
     val now = Instant.ofEpochMilli(clockUtcMs)
-    val targetHorizontal = site?.let { observer ->
+    val currentGoal = remember(solarBody, selectedRaHours, selectedDecDeg, site, if (solarBody != null) now.epochSecond else 0L) {
+        targetAt(now, site)
+    }
+    val ephemerisMargin = if (solarBody != null) PushSolarBody.MARGIN_DEG else 0.0
+    val targetHorizontal = site?.takeIf { targetName.isNotBlank() }?.let { observer ->
         CoordinateTransform.j2000ToTopocentric(
-            EquatorialCoordinates(selectedRaHours * 15.0, selectedDecDeg),
+            currentGoal,
             now,
             observer,
             refraction = null
@@ -497,72 +644,78 @@ fun PushToScreen(
     }
     val targetAlt = targetHorizontal?.altitudeDeg ?: 0.0
     val targetAz = targetHorizontal?.azimuthDeg ?: 0.0
-    val axisHorizontal = axisEstimate?.let { estimate -> site?.let { observer ->
+    val belowHorizon = pushTargetBelowHorizon(targetHorizontal?.altitudeDeg)
+    val hasMotionSample = source.hasRecentMotionSample(SystemClock.elapsedRealtime())
+    val lastQuick = quickReading?.takeIf { quick != null && it.matches(taskSignature(), source.motionGate.motionEpoch) &&
+        (motionPhase == MotionPhase.STILL || !hasMotionSample) }
+    val freshQuick = lastQuick?.takeIf { it.freshAt(clockElapsedMs) }
+    val movingQuick = if (quick != null && motionPhase == MotionPhase.MOVING && freshQuick == null && pageVisible)
+        quickReading?.takeIf { it.taskSignature == taskSignature() && it.freshAt(clockElapsedMs) }?.guideRay?.project(
+            source.latestObservation, source.currentPose, SystemClock.elapsedRealtime(), hasMotionSample, handEyes)
+        else null
+    val axisHorizontal = if (quick != null) {
+        val direction = freshQuick?.direction ?: movingQuick
+        val observer = site
+        if (direction != null && observer != null) CoordinateTransform.j2000ToTopocentric(
+            EquatorialCoordinates(direction.raDeg, direction.decDeg), freshQuick?.observedUtc ?: now, observer, null)
+        else null
+    } else axisEstimate?.let { estimate -> site?.let { observer ->
         CoordinateTransform.j2000ToTopocentric(EquatorialCoordinates(estimate.direction.raDeg, estimate.direction.decDeg),
             if (estimate.propagated) now else Instant.ofEpochMilli(estimate.absoluteUtcMs), observer, null)
     } }
-    val hasAxisEstimate = axisHorizontal != null && matchingCalibration != null && !calibrationMismatch
+    val hasAxisEstimate = !belowHorizon && targetHorizontal != null && axisHorizontal != null &&
+        (quick != null || matchingCalibration != null && !calibrationMismatch)
     val activeField = site?.let { fieldForEstimate(axisEstimate, it, now) } ?: VerificationField()
-    val onTarget = verificationState.isVerified && hasAxisEstimate && configuredField != null &&
+    val onTarget = quick == null && verificationState.isVerified && hasAxisEstimate && configuredField != null &&
         activeField.contains(axisHorizontal!!.altitudeDeg, axisHorizontal.azimuthDeg, targetAlt, targetAz,
-            axisEstimate!!.uncertaintyDeg, alreadyVerified = true)
+            axisEstimate!!.uncertaintyDeg + ephemerisMargin, alreadyVerified = true)
     val geometricGuidance = PushToGuidance.compute(
         currentAltDeg = axisHorizontal?.altitudeDeg ?: fix.altDeg,
         currentAzDeg = axisHorizontal?.azimuthDeg ?: fix.azDeg,
         targetAltDeg = targetAlt,
         targetAzDeg = targetAz,
-        eyepieceFovDeg = eyepieceFov.toDouble(),
+        eyepieceFovDeg = eyepieceFov,
         previousProximity = previousProximity
     )
-    val guidance = if (!onTarget && geometricGuidance.proximity == GuidanceProximity.ON_TARGET)
-        geometricGuidance.copy(proximity = GuidanceProximity.NEAR) else geometricGuidance
+    val guidance = when {
+        onTarget -> geometricGuidance.copy(proximity = GuidanceProximity.ON_TARGET)
+        geometricGuidance.proximity == GuidanceProximity.ON_TARGET -> geometricGuidance.copy(proximity = GuidanceProximity.NEAR)
+        else -> geometricGuidance
+    }
     SideEffect { previousProximity = geometricGuidance.proximity }
-    val animatedAlt by animateFloatAsState(guidance.deltaAltDeg.toFloat(), label = "guide-alt")
-    val animatedAz by animateFloatAsState(guidance.deltaAzDeg.toFloat(), label = "guide-az")
     val selectedCamera = cameras.firstOrNull { it.cameraId == selectedCameraId }
-    val readyToCapture = site != null && selectedCamera != null && !solving
-    val cameraPermissionGranted = androidx.core.content.ContextCompat.checkSelfPermission(
-        context, Manifest.permission.CAMERA
-    ) == PackageManager.PERMISSION_GRANTED
-    val locationPermissionGranted = PhoneSiteProvider.canResolveSite(context)
-    val needsPermissions = !cameraPermissionGranted || !locationPermissionGranted
+    val readyToCapture = cameraGranted && site != null && selectedCamera != null && !solving && !belowHorizon
 
-    LaunchedEffect(motionPhase, hasAxisEstimate) {
-        if (motionPhase == MotionPhase.STILL && hasAxisEstimate) {
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        }
-    }
-    LaunchedEffect(onTarget) {
-        if (onTarget) {
-            val kind = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                HapticFeedbackConstants.CONFIRM
-            } else {
-                HapticFeedbackConstants.LONG_PRESS
-            }
-            view.performHapticFeedback(kind)
-        }
-    }
 
     fun startSolve(auto: Boolean, forceSingleFrame: Boolean = auto, diagnostic: Boolean = false) {
-        val observer = site ?: return
+        val observer = site
         val camera = selectedCamera ?: return
-        if (solving || (auto && showDiagnostic)) return
+        if (!diagnostic && (observer == null || targetName.isBlank() || belowHorizon)) return
+        if (solving || solveJob?.isCompleted == false || showQuickAlignment || !visibility.visible ||
+            capturePanelOpen() || (auto && showDiagnostic)) return
+        val quickCapture = quick.takeUnless { diagnostic }
         val elapsed = SystemClock.elapsedRealtime()
         verification.setTask(taskSignature(), calibrationKey)
         verification.observeMotion(source.motionGate.motionEpoch, source.motionGate.phase, elapsed)
         if (!auto && !diagnostic) { verification.retry(elapsed); source.requestVerification() }
+        source.observeRetryField(verification, elapsed, quick?.mirrored ?: (matchingCalibration?.sourceParity == ImageParity.MIRRORED))
         val ticket = if (diagnostic) {
             null
         } else {
-            verification.beginCapture(elapsed, allowMovingDebug = !auto && !source.available) ?: return
+            verification.beginCapture(elapsed, allowMovingDebug = !auto &&
+                (quickCapture != null || !source.hasRecentMotionSample(elapsed))) ?: return
         }
         val captureEpoch = source.motionGate.motionEpoch
         val requestedSignature = taskSignature()
-        val captureCalibration = matchingCalibration
-        val captureHandEye = handEyes.filter { captureCalibration != null && it.valid && it.source == captureCalibration.source &&
+        val captureCalibration = matchingCalibration.takeIf { quick == null }
+        val mirrored = quick?.mirrored ?: captureCalibration?.let { it.sourceParity == ImageParity.MIRRORED } ?: testMirrored
+        val captureHandEye = if (quickCapture?.mirrored == true)
+            handEyes.filter(quickCapture::matchesHandEye).maxByOrNull { it.version }
+        else handEyes.filter { captureCalibration != null && it.valid && it.source == captureCalibration.source &&
             it.geometry.parity == captureCalibration.sourceParity &&
             it.geometry.intrinsicsFingerprint == captureCalibration.sourceIntrinsicsFingerprint }.maxByOrNull { it.version }
         if (ticket != null) source.motionGate.consumeAutoCapture()
+        if (quickCapture != null) quickReading = null
         captureDue = source.motionGate.autoCaptureDue
         solving = true
         capturedFrame = null
@@ -571,96 +724,49 @@ fun PushToScreen(
         diagnosticSolution = null
         showDiagnosticDetails = false
         showDiagnostic = diagnostic
+        singleTrial = diagnostic && forceSingleFrame
+        val initialAcquisition = !diagnostic && !hasSingleSkyFix && !needsSingleFrameVerification
         needsSingleFrameVerification = false
         solveJob = scope.launch {
             try {
-            var attempt = PhoneCaptureAttempt(
+            val configured = PhoneCaptureAttempt(
                 exposureSeconds = exposureSeconds.toDouble(),
                 iso = if (autoIso) PhoneManualExposure.ISO_AUTO else iso.toInt(),
-                burstFrameCount = if (auto || forceSingleFrame) 1 else burstFrameCount.toInt()
+                burstFrameCount = if (camera.supportsManualSensor && !forceSingleFrame) burstFrameCount.toInt() else 1
             )
+            var attempt = if (diagnostic) configured else PhoneSolveCaptureLadder.firstGuidedAttempt(configured, lastGoodSingle)
             var attemptIndex = 0
-            var result = source.captureAndSolve(
-                site = observer,
-                exposureSeconds = attempt.exposureSeconds,
-                iso = attempt.iso,
-                cameraId = camera.cameraId,
-                mirrored = captureCalibration?.sourceParity == ImageParity.MIRRORED,
-                handEyeCalibration = captureHandEye,
-                installationRevision = captureCalibration?.source?.installationRevision ?: 0,
-                opticsRevision = captureCalibration?.source?.opticsRevision ?: 0,
-                preferRaw = preferRaw,
-                burstFrameCount = attempt.burstFrameCount,
-                updateLivePointing = !diagnostic,
-                onProgress = { stage ->
-                    status = context.getString(
-                        when (stage) {
-                            PhoneSkySolveStage.CAPTURING -> R.string.push_to_stage_capturing
+            val firstUseTrial = diagnostic && forceSingleFrame
+            // Only a geometrically registered burst can help initial acquisition. Each published
+            // direction still comes from one fresh exposure. A guided burst never moves the scope.
+            val allowAcquisitionBurst = initialAcquisition && source.hasRecentMotionSample(elapsed) &&
+                (!mirrored || captureHandEye != null)
+            suspend fun expose(settings: PhoneCaptureAttempt, acquisitionBurst: Boolean = false): com.indigo.mobileobservatory.pointing.PhoneSkySolveResult {
+                val attemptId = sessionMetrics.begin(SystemClock.elapsedRealtime())
+                val shot = source.captureAndSolve(
+                    site = observer,
+                    exposureSeconds = settings.exposureSeconds, iso = settings.iso, cameraId = camera.cameraId,
+                    mirrored = mirrored, handEyeCalibration = captureHandEye,
+                    installationRevision = (captureCalibration?.source ?: captureHandEye?.source)?.installationRevision ?: 0,
+                    opticsRevision = (captureCalibration?.source ?: captureHandEye?.source)?.opticsRevision ?: 0,
+                    preferRaw = preferRaw, burstFrameCount = settings.burstFrameCount,
+                    allowAutoExposure = diagnostic || quickCapture != null,
+                    updateLivePointing = !diagnostic && quickCapture == null && !acquisitionBurst,
+                    quickPointing = quickCapture != null,
+                    requireAlignedBurst = acquisitionBurst,
+                    discoverTrialParity = firstUseTrial && quickAlignment == null && matchingCalibration == null,
+                    onCameraFrame = if (firstUseTrial) { frame, orientation ->
+                        capturedFrame = frame
+                        captureOrientation = orientation
+                    } else null,
+                    onCameraBusy = { busy -> sessionMetrics.camera(attemptId, busy, SystemClock.elapsedRealtime()) },
+                    onProgress = { stage ->
+                        status = context.getString(when (stage) {
+                            PhoneSkySolveStage.CAPTURING -> if (acquisitionBurst) R.string.sse_acquiring_burst else R.string.push_to_stage_capturing
                             PhoneSkySolveStage.EXTRACTING_STARS -> R.string.push_to_stage_extracting
                             PhoneSkySolveStage.SOLVING -> R.string.push_to_stage_solving
                             PhoneSkySolveStage.COMPLETE -> R.string.push_to_stage_complete
-                        }
-                    )
-                },
-                onCapture = { frame, stars, orientation ->
-                    capturedFrame = frame
-                    extraction = stars
-                    captureOrientation = orientation
-                },
-                onBurstProgress = { completed, total ->
-                    status = context.getString(
-                        R.string.push_to_stage_burst_capturing,
-                        completed,
-                        total
-                    )
-                }
-            )
-            while (!result.success) {
-                if (captureEpoch != source.motionGate.motionEpoch || requestedSignature != taskSignature() ||
-                    (ticket != null && ticket.taskGeneration != verification.state.taskGeneration)) break
-                val next = PhoneSolveCaptureLadder.next(
-                    current = attempt,
-                    failure = result.skySolution?.failure,
-                    starCount = result.extraction?.stars?.size ?: 0,
-                    attemptIndex = attemptIndex,
-                    maxExposureSeconds = camera.captureExposureRange().endInclusive.toDouble(),
-                    minIso = camera.isoRange?.lower ?: 100,
-                    maxIso = camera.isoRange?.upper ?: 3200,
-                    allowBurst = !(auto || forceSingleFrame)
-                ) ?: break
-                attempt = next
-                attemptIndex++
-                if (!diagnostic) {
-                    exposureSeconds = attempt.exposureSeconds.toFloat()
-                    autoIso = attempt.iso == PhoneManualExposure.ISO_AUTO
-                    if (!autoIso) iso = attempt.iso.toFloat()
-                }
-                status = if (attempt.burstFrameCount > 1) {
-                    context.getString(R.string.push_to_retrying, attempt.burstFrameCount)
-                } else {
-                    context.getString(R.string.push_to_stage_capturing)
-                }
-                result = source.captureAndSolve(
-                    site = observer,
-                    exposureSeconds = attempt.exposureSeconds,
-                    iso = attempt.iso,
-                    cameraId = camera.cameraId,
-                    mirrored = captureCalibration?.sourceParity == ImageParity.MIRRORED,
-                    handEyeCalibration = captureHandEye,
-                    installationRevision = captureCalibration?.source?.installationRevision ?: 0,
-                    opticsRevision = captureCalibration?.source?.opticsRevision ?: 0,
-                    preferRaw = preferRaw,
-                    burstFrameCount = attempt.burstFrameCount,
-                    updateLivePointing = !diagnostic,
-                    onProgress = { stage ->
-                        status = context.getString(
-                            when (stage) {
-                                PhoneSkySolveStage.CAPTURING -> R.string.push_to_stage_capturing
-                                PhoneSkySolveStage.EXTRACTING_STARS -> R.string.push_to_stage_extracting
-                                PhoneSkySolveStage.SOLVING -> R.string.push_to_stage_solving
-                                PhoneSkySolveStage.COMPLETE -> R.string.push_to_stage_complete
-                            }
-                        )
+                        })
                     },
                     onCapture = { frame, stars, orientation ->
                         capturedFrame = frame
@@ -668,14 +774,48 @@ fun PushToScreen(
                         captureOrientation = orientation
                     },
                     onBurstProgress = { completed, total ->
-                        status = context.getString(
-                            R.string.push_to_stage_burst_capturing,
-                            completed,
-                            total
-                        )
+                        if (total > 1) status = context.getString(R.string.push_to_stage_burst_capturing, completed, total)
                     }
                 )
+                sessionMetrics.finish(attemptId, shot.success, SystemClock.elapsedRealtime())
+                return shot
             }
+            fun stillOwnsView() = visibility.visible && !capturePanelOpen() &&
+                captureEpoch == source.motionGate.motionEpoch && requestedSignature == taskSignature() &&
+                (ticket == null || ticket.taskGeneration == verification.state.taskGeneration)
+            var result = expose(attempt)
+            while (!result.success && camera.supportsManualSensor && !firstUseTrial && stillOwnsView()) {
+                val starCount = result.extraction?.stars?.size ?: 0
+                // A blank image may be obstructed. Try one brighter single, without stacking a blank view.
+                if (!diagnostic && starCount == 0 && attemptIndex > 0) break
+                val guidedBurst = allowAcquisitionBurst && starCount in 1..9 && attemptIndex == 1 &&
+                    attempt.exposureSeconds <= 2 && source.hasRecentMotionSample(SystemClock.elapsedRealtime())
+                val next = PhoneSolveCaptureLadder.next(
+                    current = attempt, failure = result.skySolution?.failure, starCount = starCount,
+                    attemptIndex = attemptIndex, maxExposureSeconds = camera.captureExposureRange().endInclusive.toDouble(),
+                    minIso = camera.isoRange?.lower ?: 100, maxIso = camera.isoRange?.upper ?: 3200,
+                    allowBurst = (diagnostic && (!mirrored || captureHandEye != null) &&
+                        source.hasRecentMotionSample(SystemClock.elapsedRealtime())) || guidedBurst
+                ) ?: break
+                val acquisitionBurst = !diagnostic && next.burstFrameCount > 1
+                if (!diagnostic && (!PhoneSolveCaptureLadder.fitsAcquisitionBudget(elapsed, SystemClock.elapsedRealtime(), next) ||
+                        (acquisitionBurst && !guidedBurst))) break
+                attempt = next
+                attemptIndex++
+                result = expose(attempt, acquisitionBurst)
+                if (acquisitionBurst) {
+                    // Do not pass a preview to the evidence path, even if all but one frame were rejected.
+                    result = result.copy(previewBurst = true, observation = null, quickFrame = null, handEyeSample = null)
+                    if (!result.success || !stillOwnsView()) break
+                    val single = next.copy(burstFrameCount = 1)
+                    if (!PhoneSolveCaptureLadder.fitsAcquisitionBudget(elapsed, SystemClock.elapsedRealtime(), single)) break
+                    attempt = single
+                    result = expose(single)
+                    break
+                }
+            }
+            coroutineContext.ensureActive()
+            if (!visibility.visible || capturePanelOpen()) return@launch
             capturedFrame = result.frame ?: capturedFrame
             extraction = result.extraction ?: extraction
             needsSingleFrameVerification = !diagnostic && result.requiresSingleFrameVerification
@@ -687,23 +827,36 @@ fun PushToScreen(
             val captureMoved = captureEpoch != source.motionGate.motionEpoch
             val currentTask = sameTask && !captureMoved
             var accepted = false
-            if (ticket != null && observation != null && relation != null && absolute != null &&
+            if (quickCapture != null && ticket != null && currentTask && quickCapture == quickAlignment) {
+                val time = SystemClock.elapsedRealtime()
+                val direction = quickCapture.project(result, time)
+                val midpoint = result.quickObservedElapsedMs
+                if (direction != null && midpoint != null && verification.acceptQuickReading(ticket, time)) {
+                    quickReading = QuickAxisReading(direction, Instant.ofEpochMilli(System.currentTimeMillis() - (time - midpoint)),
+                        midpoint, captureEpoch, requestedSignature,
+                        observer?.let { source.anchorQuickGuide(result, direction, it, captureHandEye) })
+                    clockElapsedMs = time
+                    lastRecoveryFixMs = midpoint
+                    accepted = true
+                } else verification.fail(ticket, time, result.skySolution?.failure?.name ?: "quick_frame_rejected")
+            } else if (quickCapture == null && ticket != null && observer != null && observation != null && relation != null && absolute != null &&
                 currentTask) {
                 val instant = Instant.ofEpochMilli(observation.stamp.utcMidpointMs)
                 val measuredAxis = CoordinateTransform.j2000ToTopocentric(
                     EquatorialCoordinates(absolute.direction.raDeg, absolute.direction.decDeg), instant, observer, null)
                 val measuredTarget = CoordinateTransform.j2000ToTopocentric(
-                    EquatorialCoordinates(selectedRaHours * 15, selectedDecDeg), instant, observer, null)
+                    targetAt(instant, observer), instant, observer, null)
                 val halfExposure = observation.stamp.exposureDurationMs / 2
                 val evidence = OpticalVerificationEvidence(observation.stamp.elapsedMidpointMs,
                     observation.stamp.elapsedMidpointMs - halfExposure,
                     observation.stamp.elapsedMidpointMs + (observation.stamp.exposureDurationMs - halfExposure),
                     measuredAxis.altitudeDeg, measuredAxis.azimuthDeg, measuredTarget.altitudeDeg, measuredTarget.azimuthDeg,
-                    absolute.uncertaintyDeg, calibrationIdentity(relation),
-                    observation.id !in relation.trainingObservationIds && observation.id !in relation.validationObservationIds,
+                    absolute.uncertaintyDeg + ephemerisMargin, calibrationIdentity(relation),
+                    relation.isIndependentReading(observation),
                     result.success, result.exposureMotionDeg, observation.stamp.clockUncertaintyMs.toDouble(), relation.valid)
                 accepted = verification.complete(ticket, evidence, fieldForEstimate(absolute, observer, instant), SystemClock.elapsedRealtime())
                 if (accepted) {
+                    lastRecoveryFixMs = observation.stamp.elapsedMidpointMs - observation.stamp.clockUncertaintyMs
                     acceptedAbsoluteEpoch = ticket.motionEpoch
                     axisEstimate = repository.publish(observation, opticalAxis)
                     calibrationMismatch = false
@@ -715,20 +868,33 @@ fun PushToScreen(
             verificationState = verification.tick(SystemClock.elapsedRealtime())
             status = when {
                 accepted -> ""
-                diagnostic && result.success -> context.getString(R.string.push_to_diagnostic_solved)
+                diagnostic && result.success -> context.getString(if (result.trialMirrored == true)
+                    R.string.sse_test_mirror_success else R.string.sse_test_success)
+                diagnostic && result.frame == null && capturedFrame == null &&
+                    result.skySolution?.failure != com.indigo.mobileobservatory.pointing.WideFieldSolveFailure.RESOURCE_LIMIT ->
+                    context.getString(R.string.sse_capture_failed)
                 result.requiresSingleFrameVerification -> context.getString(R.string.wfp_burst_image_only)
+                quickCapture != null && result.quickLensUnidentified -> context.getString(R.string.sse_quick_choose_physical)
+                quickCapture != null && result.success -> context.getString(R.string.sse_quick_frame_mismatch)
                 result.success && captureCalibration == null -> context.getString(R.string.push_to_preview_solved)
                 result.success -> context.getString(R.string.wf_push_verification_rejected)
                 result.skySolution?.failure == com.indigo.mobileobservatory.pointing.WideFieldSolveFailure.RESOURCE_LIMIT ->
                     result.message
                 else -> {
                     val message = PushToSolveCopy.messageRes(result.skySolution?.failure, result.extraction?.stars?.size ?: 0)
-                    context.getString(if (message == R.string.push_to_fail_few_stars && !diagnostic)
-                        R.string.push_to_fail_few_stars_single else message)
+                    context.getString(when {
+                        message == R.string.push_to_fail_few_stars && result.extraction?.stars?.isEmpty() == true -> R.string.sse_blank_field
+                        message == R.string.push_to_fail_few_stars -> R.string.sse_sparse_field
+                        message == R.string.push_to_fail_motion && diagnostic && forceSingleFrame ->
+                            R.string.push_to_fail_generic
+                        else -> message
+                    })
                 }
             }
             if (diagnostic) {
+                if (sameTask) result.trialMirrored?.let { testMirrored = it }
                 val frames = when {
+                    singleTrial || capturedFrame == null -> null
                     result.mirrorBurstFallback -> context.getString(R.string.push_to_mirror_burst_fallback)
                     result.inputFrameCount > 0 && result.inputFrameCount < attempt.burstFrameCount ->
                         context.getString(R.string.push_to_partial_burst, result.inputFrameCount, attempt.burstFrameCount)
@@ -740,82 +906,106 @@ fun PushToScreen(
             } else if (sameTask) {
                 verificationFailure = if (captureMoved) context.getString(R.string.push_to_fail_motion) else status
             }
-            if (!diagnostic) persistCaptureSettings(camera.cameraId)
+            if (accepted) {
+                hasSingleSkyFix = true
+                lastGoodSingle = attempt.copy(burstFrameCount = 1)
+            }
             if (ticket != null) source.motionGate.notifyCaptureFinished(ticket.motionEpoch, success = accepted)
             captureDue = source.motionGate.autoCaptureDue
             solving = false
             } catch (cancel: CancellationException) {
                 if (ticket != null) verification.fail(ticket, SystemClock.elapsedRealtime(), "capture_cancelled")
                 throw cancel
+            } catch (failure: Exception) {
+                if (ticket != null) verification.fail(ticket, SystemClock.elapsedRealtime(), "capture_failed")
+                val message = failure.message ?: context.getString(R.string.sse_capture_failed)
+                if (diagnostic) diagnosticStatus = message else verificationFailure = message
             } finally {
-                solving = false
-                verificationState = verification.tick(SystemClock.elapsedRealtime())
-                captureDue = source.motionGate.autoCaptureDue
+                if (solveJob === coroutineContext[Job]) {
+                    solving = false
+                    verificationState = verification.tick(SystemClock.elapsedRealtime())
+                    captureDue = source.motionGate.autoCaptureDue
+                }
             }
         }
     }
 
+    val guideInForeground = pointingVisible && !showDiagnostic && !panelOpen
     LaunchedEffect(
         sessionArmed,
-        showDiagnostic,
-        pageVisible,
+        guideInForeground,
         readyToCapture,
         motionPhase,
         captureDue,
+        showQuickAlignment,
+        targetName,
+        quick,
         solving,
         verificationState,
         clockElapsedMs,
         calibrationKey,
         configuredField
     ) {
-        if (!pageVisible || showDiagnostic || !sessionArmed || !readyToCapture || matchingCalibration == null ||
-            calibrationMismatch || configuredField == null || !source.available || !verificationState.needsReference ||
-            verificationState.phase == VerificationPhase.RETRY_LIMIT) return@LaunchedEffect
+        if (!guideInForeground || !sessionArmed || !readyToCapture ||
+            targetName.isBlank() || !source.hasRecentMotionSample(SystemClock.elapsedRealtime()) || motionPhase != MotionPhase.STILL) {
+            return@LaunchedEffect
+        }
+        if (quick != null) {
+            if (verificationState.phase == VerificationPhase.NEEDS_REFERENCE) startSolve(auto = true)
+            return@LaunchedEffect
+        }
+        if (matchingCalibration == null || calibrationMismatch || configuredField == null || !verificationState.needsReference ||
+            verificationState.phase == VerificationPhase.RETRY_LIMIT) {
+            return@LaunchedEffect
+        }
         startSolve(auto = true)
     }
 
-    val calibrationNeeded = matchingCalibration == null || calibrationMismatch
-    val canCaptureNow = cameraPermissionGranted && readyToCapture && (motionPhase == MotionPhase.STILL || !source.available)
+    val calibrationNeeded = quick == null && (matchingCalibration == null || calibrationMismatch)
+    val offerOtherTarget = belowHorizon && !calibrationNeeded && !showDiagnostic
+    // A one-shot quick fix may always be requested after the observer lets go. A noisy
+    // attitude sensor may postpone automatic capture; the exposure and publication checks
+    // still reject a moved or expired measurement. Precision verification keeps its gate.
+    val canCaptureNow = readyToCapture && (quick != null || motionPhase == MotionPhase.STILL || !hasMotionSample)
+    val cameraMissing = cameraGranted && cameraListReady && selectedCamera == null
+    val chooseSource = cameraMissing && cameras.isNotEmpty()
+    val nearQuick = freshQuick != null && hasAxisEstimate && guidance.separationDeg + ephemerisMargin <= eyepieceFov * 0.5
+    val quickReply = rememberEyepieceReply(lastQuick, freshQuick != null, nearQuick)
+    val preciseReply = key(taskSignature(), calibrationKey, source.motionGate.motionEpoch) {
+        val observation = source.latestObservation?.takeIf { quick == null && motionPhase == MotionPhase.STILL }
+        val fresh = observation != null && clockElapsedMs - observation.stamp.elapsedMidpointMs in 0L until 10_000L
+        rememberEyepieceReply(observation?.id, fresh, onTarget)
+    }
+    val awaitingEyepieceReply = quickReply || preciseReply
+    val restoreCamera = !cameraGranted && (!calibrationNeeded || cameraPermissionDenied)
+    val openPermissionSettings = !cameraGranted && cameraPermissionDenied &&
+        context.findActivityOrNull()?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false
     val usagePrompt = when {
         solving -> status.ifBlank { stringResource(R.string.wf_push_verifying) }
-        needsPermissions -> stringResource(R.string.push_to_permissions_needed)
-        site == null && siteFailure != null -> siteFailure.orEmpty()
-        needsAxesRecalibration -> stringResource(R.string.push_to_recalibrate_axes)
-        calibrationNeeded && selectedCamera == null && status.isNotBlank() -> status
-        calibrationNeeded -> stringResource(R.string.wf_push_calibration_needed)
-        site == null -> stringResource(R.string.push_to_waiting_site)
+        !cameraListReady && cameraGranted && pendingCameraAction != null -> stringResource(R.string.sse_opening)
+        chooseSource -> stringResource(R.string.wf_push_camera_unavailable)
+        cameraMissing -> stringResource(if (hasRearCamera) R.string.sse_unsupported_rear else R.string.sse_no_rear)
+        restoreCamera -> stringResource(if (calibrationNeeded) R.string.sse_camera_permission else R.string.sse_restore_camera)
+        calibrationNeeded -> stringResource(R.string.sse_intro)
+        targetName.isBlank() -> stringResource(R.string.sse_choose_after_alignment)
+        site == null -> stringResource(R.string.sse_site_hint)
+        offerOtherTarget -> stringResource(R.string.sse_target_below_horizon, targetAlt)
+        !hasMotionSample && verificationState.consecutiveFailures > 0 -> stringResource(R.string.sse_retry_without_motion)
+        verificationState.phase == VerificationPhase.RETRY_LIMIT -> stringResource(R.string.sse_stopped_retrying)
+        verificationState.phase == VerificationPhase.BACKOFF -> stringResource(R.string.wf_push_retry_wait)
+        movingQuick != null -> stringResource(R.string.sse_guide_stop_to_check)
+        quick != null && hasMotionSample && motionPhase != MotionPhase.STILL -> stringResource(R.string.sse_release_scope)
+        nearQuick -> stringResource(R.string.sse_try_eyepiece)
+        awaitingEyepieceReply && !onTarget -> stringResource(R.string.sse_eyepiece_reply)
+        quick != null && hasAxisEstimate -> stringResource(if (hasMotionSample) R.string.sse_quick_direction else R.string.sse_manual_direction)
+        quick != null -> stringResource(R.string.sse_update_hint)
         configuredField == null -> stringResource(R.string.wf_push_field_unknown)
         onTarget -> stringResource(R.string.wf_push_verified)
         needsSingleFrameVerification && status.isNotBlank() -> status
-        verificationState.phase == VerificationPhase.RETRY_LIMIT -> stringResource(R.string.wf_push_retry_limit)
-        verificationState.phase == VerificationPhase.BACKOFF -> stringResource(R.string.wf_push_retry_wait)
         motionPhase == MotionPhase.MOVING && hasAxisEstimate -> stringResource(R.string.push_to_keep_pushing)
         motionPhase == MotionPhase.MOVING -> stringResource(R.string.push_to_waiting_still)
         hasAxisEstimate -> stringResource(R.string.wf_push_estimated)
         else -> stringResource(R.string.push_to_waiting_still)
-    }
-
-    val moveLabel = when {
-        onTarget -> stringResource(R.string.wf_push_verified)
-        guidance.zenithDegenerate -> stringResource(R.string.push_to_zenith_warn)
-        else -> buildList {
-            if (abs(guidance.deltaAltDeg) >= 0.05) {
-                add(
-                    stringResource(
-                        if (guidance.deltaAltDeg > 0) R.string.push_to_raise_tube else R.string.push_to_lower_tube,
-                        PushToGuidance.formatDegrees(guidance.deltaAltDeg)
-                    )
-                )
-            }
-            if (abs(guidance.deltaAzDeg) >= 0.05) {
-                add(
-                    stringResource(
-                        if (guidance.deltaAzDeg > 0) R.string.push_to_yaw_right else R.string.push_to_yaw_left,
-                        PushToGuidance.formatDegrees(guidance.deltaAzDeg)
-                    )
-                )
-            }
-        }.joinToString("\n")
     }
 
     val captureSettings: @Composable () -> Unit = {
@@ -854,62 +1044,50 @@ fun PushToScreen(
             onExpandedChanged = {}
         )
     }
+    GuideHaptics(displayPrefs.haptics && guideInForeground && movingQuick == null, guidance.proximity.takeIf { hasAxisEstimate })
+    val liveChart: @Composable (Modifier, Boolean) -> Unit = { bounds, expanded ->
+        val observer = site
+        val measured = axisHorizontal
+        if (observer != null && measured != null && targetHorizontal != null && hasAxisEstimate) {
+            LivePushChart(measured, targetHorizontal, observer, now, eyepieceFov, guidance, nearQuick,
+                displayPrefs.axes, configuredField?.circleDiameterDeg != null, bounds, onExpand = if (expanded) null else ({ chartExpanded = true }))
+        } else if (observer != null && targetHorizontal != null) {
+            PushToNightChart(targetAlt, targetAz, targetAlt, targetAz, observer, now, bounds,
+                showAxis = false, axes = displayPrefs.axes)
+        }
+    }
+    val redNight = ObservatoryTheme.redNight
     val mainContent: @Composable (Modifier) -> Unit = { modifier ->
         BoxWithConstraints(modifier) {
             val reticleHeight = (maxHeight * 0.55f).coerceIn(130.dp, 245.dp)
+            val photoHeight = if (showDiagnostic) (maxHeight - 80.dp).coerceAtLeast(96.dp) else reticleHeight
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (hasAxisEstimate && !showDiagnostic) {
-                    SseReticle(
-                        cmd = guidance,
-                        deltaAlt = animatedAlt.toDouble(),
-                        deltaAz = animatedAz.toDouble(),
-                        eyepieceFovDeg = eyepieceFov.toDouble(),
-                        color = guidanceColor(guidance.proximity),
-                        pulseAlpha = 0.85f,
-                        modifier = Modifier.fillMaxWidth().height(reticleHeight)
-                    )
-                    if (!onTarget) {
-                        Text(moveLabel, color = guidanceColor(guidance.proximity),
-                            style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            stringResource(R.string.push_to_distance_remaining,
-                                PushToGuidance.formatDegrees(guidance.separationDeg)),
-                            color = Color(0xFFBCAAA4), style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                    val observer = site
-                    val axis = axisHorizontal
-                    if (observer != null && axis != null) {
-                        PushToNightChart(
-                            currentAltDeg = axis.altitudeDeg,
-                            currentAzDeg = axis.azimuthDeg,
-                            targetAltDeg = targetAlt,
-                            targetAzDeg = targetAz,
-                            site = observer,
-                            instant = now,
-                            modifier = Modifier.fillMaxWidth().height(156.dp)
-                        )
-                    }
+                    liveChart(Modifier.fillMaxWidth().height(reticleHeight), false)
                 } else {
+                    val observer = site
+                    if (capturedFrame == null && !showDiagnostic && observer != null && targetHorizontal != null) {
+                        PushToNightChart(targetAlt, targetAz, targetAlt, targetAz, observer, now,
+                            Modifier.fillMaxWidth().height(reticleHeight), showAxis = false, axes = displayPrefs.axes)
+                    }
                     capturedFrame?.let { frame ->
-                        val count = extraction?.stars?.size ?: 0
-                        PhoneSkyPreview(frame, extraction, captureOrientation, Modifier.height(reticleHeight))
-                        Text(
-                            stringResource(R.string.push_to_preview_candidates, count),
-                            color = Color(0xFFBCAAA4), style = MaterialTheme.typography.bodySmall
-                        )
+                        PhoneSkyPreview(frame, extraction, captureOrientation, Modifier.height(photoHeight).pushNightTint(redNight))
+                        extraction?.let { stars ->
+                            Text(stringResource(R.string.push_to_preview_candidates, stars.stars.size),
+                                color = pushSecondaryText, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     if (showDiagnostic && !solving) {
                         if (diagnosticStatus.isNotBlank()) {
-                            Text(diagnosticStatus, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodyMedium)
+                            Text(diagnosticStatus, color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.bodyMedium)
                         }
                         diagnosticSolution?.let { solution ->
                             TextButton(onClick = { showDiagnosticDetails = !showDiagnosticDetails }) {
                                 Text(stringResource(if (showDiagnosticDetails) R.string.push_to_hide_solve_details
-                                    else R.string.push_to_solve_details), color = NightRed)
+                                    else R.string.push_to_solve_details))
                             }
                             if (showDiagnosticDetails) {
                                 val ra = solution.raDeg
@@ -919,7 +1097,7 @@ fun PushToScreen(
                                 val height = solution.fovHeightDeg
                                 if (ra != null && dec != null && angle != null && width != null && height != null) {
                                     Text(stringResource(R.string.push_to_solution_summary, ra, dec, angle, width, height),
-                                        color = Color(0xFFBCAAA4), style = MaterialTheme.typography.bodySmall)
+                                        color = pushSecondaryText, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -930,143 +1108,296 @@ fun PushToScreen(
     }
     fun closeDiagnostic() {
         solveJob?.cancel()
+        solveJob = null
+        solving = false
         showDiagnostic = false
         capturedFrame = null
         extraction = null
     }
-    BackHandler(enabled = showDiagnostic) { closeDiagnostic() }
-
+    fun requestCamera(action: PushCameraAction) {
+        pendingCameraAction = action
+        if (!cameraGranted) {
+            if (openPermissionSettings) {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            } else {
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+    // A first-use still has left Camera2 before it reaches the view. Its optional plate solve can
+    // be cancelled immediately to start alignment; no other capture opens alongside the camera.
+    val trialPhotoReady = showDiagnostic && singleTrial && capturedFrame != null
+    val pendingCanRun = !panelOpen && (!solving || (pendingCameraAction == PushCameraAction.ALIGN && trialPhotoReady))
+    LaunchedEffect(pendingCameraAction, cameraGranted, cameraListReady, selectedCamera, pageVisible, pendingCanRun) {
+        val action = pendingCameraAction ?: return@LaunchedEffect
+        if (!pageVisible || !cameraGranted || !cameraListReady || !pendingCanRun) return@LaunchedEffect
+        if (selectedCamera == null) { pendingCameraAction = null; return@LaunchedEffect }
+        pendingCameraAction = null
+        when (action) {
+            PushCameraAction.RESTORE_ACCESS -> Unit
+            PushCameraAction.TEST_SKY -> startSolve(auto = false, forceSingleFrame = true, diagnostic = true)
+            PushCameraAction.DIAGNOSTIC -> startSolve(auto = false, diagnostic = true)
+            PushCameraAction.ALIGN -> {
+                closeDiagnostic()
+                alignmentRevision = quickStore.revision
+                showQuickAlignment = true
+            }
+        }
+    }
+    BackHandler(enabled = showDiagnostic && !showQuickAlignment && !showTargetSheet && !showSettings) { closeDiagnostic() }
+    BackHandler(enabled = pageVisible && returnTargetName != null && !showMissed && !showDiagnostic && !showQuickAlignment &&
+        !showSettings && !showTargetSheet && !fieldDialog && !opticsDialog && !showSiteDialog, onBack = onBack)
+    BackHandler(enabled = showSettings && !cameraMenuOpen) { showSettings = false }
+    val preparing = capturedFrame == null && !hasAxisEstimate && !solving && !showDiagnostic
     val actions: @Composable () -> Unit = {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                if (showDiagnostic && !solving) stringResource(R.string.wf_push_phone_debug) else usagePrompt,
-                color = if (onTarget && !showDiagnostic) Color(0xFF80CBC4) else Color(0xFFFFCC80),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.testTag("push-task-status")
-            )
-            if (!solving && !onTarget && !showDiagnostic && verificationFailure.isNotBlank() &&
-                verificationFailure != usagePrompt) {
-                Text(verificationFailure, color = Color(0xFFFFAB91), style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (preparing) 16.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (preparing) 8.dp else 4.dp)) {
+            if (!calibrationNeeded && !showDiagnostic) Text(
+                stringResource(when { movingQuick != null -> R.string.sse_guide_relative; quick == null -> R.string.sse_mode_precise; else -> R.string.sse_mode_quick }),
+                style = MaterialTheme.typography.labelSmall, color = pushSecondaryText)
+            if (preparing && !cameraMissing && !cameraPermissionDenied) {
+                val heading = when {
+                    calibrationNeeded -> R.string.sse_before_alignment
+                    targetName.isNotBlank() && site == null -> R.string.sse_where_observing
+                    else -> null
+                }
+                if (heading != null) Text(stringResource(heading), style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface)
             }
-            val action = when {
-                solving -> null
-                showDiagnostic -> R.string.close
-                needsPermissions -> R.string.push_to_grant_permissions
-                site == null && siteFailure != null -> R.string.retry
-                calibrationNeeded -> R.string.wf_push_calibrate
-                site == null -> null
-                configuredField == null -> R.string.wf_optics_title
-                needsSingleFrameVerification -> R.string.wfp_verify_single_frame
-                !onTarget -> R.string.push_to_resolve
-                else -> null
+            Text(when {
+                showDiagnostic && !solving && capturedFrame == null && diagnosticStatus.isNotBlank() -> diagnosticStatus
+                showDiagnostic && !solving -> stringResource(R.string.sse_test_sky)
+                else -> usagePrompt
+            },
+                color = if (onTarget && !showDiagnostic) pushVerifiedText else MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("push-task-status"))
+            if (!solving && !showDiagnostic && !onTarget && !offerOtherTarget && verificationFailure.isNotBlank() && verificationFailure != usagePrompt) {
+                Text(verificationFailure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            action?.let { label ->
-                FilledTonalButton(
-                    modifier = Modifier.fillMaxWidth().testTag("push-primary-action"),
-                    enabled = (label != R.string.push_to_resolve && label != R.string.wfp_verify_single_frame) || canCaptureNow,
-                    onClick = {
-                        when (label) {
-                            R.string.push_to_grant_permissions -> permissionLauncher.launch(arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                                Manifest.permission.CAMERA
-                            ))
-                            R.string.close -> closeDiagnostic()
-                            R.string.retry -> loadSite()
-                            R.string.wf_push_calibrate -> onCalibration()
-                            R.string.wf_optics_title -> opticsDialog = true
-                            R.string.wfp_verify_single_frame -> startSolve(auto = false, forceSingleFrame = true)
-                            else -> startSolve(auto = false, forceSingleFrame = true)
+            if (!showMissed && (!solving || (trialPhotoReady && calibrationNeeded))) {
+                when {
+                    restoreCamera -> {
+                        Button(onClick = { requestCamera(PushCameraAction.RESTORE_ACCESS) },
+                            modifier = Modifier.fillMaxWidth().testTag("push-restore-camera")) {
+                            Text(stringResource(if (openPermissionSettings) R.string.open_app_settings else R.string.phone_camera_grant_permission))
                         }
                     }
-                ) { Text(stringResource(label)) }
+                    offerOtherTarget && !cameraMissing -> {
+                        Button(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() },
+                            modifier = Modifier.fillMaxWidth().testTag("push-above-horizon-target")) {
+                            Text(if (returnTargetName == null) stringResource(R.string.push_to_change_target)
+                                else stringResource(R.string.sse_recovery_return, returnTargetName))
+                        }
+                    }
+                    cameraMissing -> {
+                        FilledTonalButton(onClick = if (chooseSource) ({ showSettings = true }) else onCalibration) {
+                            Text(stringResource(if (chooseSource) R.string.sse_choose_camera else R.string.sse_other_source))
+                        }
+                    }
+                    showDiagnostic && !calibrationNeeded -> {
+                        if (capturedFrame == null) Button(onClick = {
+                            requestCamera(if (singleTrial) PushCameraAction.TEST_SKY else PushCameraAction.DIAGNOSTIC)
+                        }) { Text(stringResource(R.string.sse_test_again)) }
+                        TextButton(onClick = { closeDiagnostic() }) { Text(stringResource(R.string.sse_test_telescope)) }
+                    }
+                    showDiagnostic || calibrationNeeded -> {
+                        PushToTrialActions(hasPhoto = showDiagnostic && capturedFrame != null, attempted = showDiagnostic,
+                            solving = solving, onAlign = { requestCamera(PushCameraAction.ALIGN) },
+                            onTest = { requestCamera(if (showDiagnostic && !singleTrial) PushCameraAction.DIAGNOSTIC else PushCameraAction.TEST_SKY) })
+                    }
+                    targetName.isBlank() -> FilledTonalButton(onClick = { showTargetSheet = true }) {
+                        Text(stringResource(R.string.push_to_pick_target))
+                    }
+                    site == null -> Button(onClick = { showSiteDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.wf_observer_site))
+                    }
+                    onTarget || awaitingEyepieceReply -> {
+                        FilledTonalButton(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() }) {
+                            Text(if (returnTargetName == null) stringResource(R.string.sse_found_next)
+                                else stringResource(R.string.sse_recovery_return, returnTargetName))
+                        }
+                        TextButton(onClick = { showMissed = true }) { Text(stringResource(R.string.sse_missed)) }
+                    }
+                    quick == null && configuredField == null -> FilledTonalButton(onClick = { opticsDialog = true }) {
+                        Text(stringResource(R.string.wf_optics_title))
+                    }
+                    else -> FilledTonalButton(onClick = { startSolve(auto = false, forceSingleFrame = true) },
+                        enabled = canCaptureNow, modifier = Modifier.testTag("push-primary-action")) {
+                        Text(stringResource(when {
+                            needsSingleFrameVerification -> R.string.wfp_verify_single_frame
+                            verificationState.consecutiveFailures > 0 -> R.string.sse_retry_now
+                            else -> R.string.sse_refresh_fix
+                        }))
+                    }
+                }
             }
         }
     }
 
-    Scaffold(
-        containerColor = NightBlack,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = NightBlack,
-                    titleContentColor = NightRed,
-                    navigationIconContentColor = NightRed
-                ),
-                title = {
-                    Text(targetName, maxLines = 1, fontWeight = FontWeight.Bold,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("push-task-target"))
-                },
-                navigationIcon = {
-                    IconButton(onClick = { if (showDiagnostic) closeDiagnostic() else onBack() }) {
-                        Icon(Icons.Default.ArrowBack, stringResource(R.string.back))
-                    }
-                },
-                actions = {
-                    TextButton(onClick = { showTargetSheet = true }) {
-                        Text(stringResource(R.string.push_to_change_target), color = NightRed)
-                    }
-                    IconButton(onClick = { showSettings = true }, modifier = Modifier.testTag("push-settings")) {
-                        Icon(Icons.Default.Settings, stringResource(R.string.settings), tint = NightRed)
-                    }
+    if (showMissed) {
+        val guiding = freshQuick != null || movingQuick != null ||
+            (quick == null && hasAxisEstimate && !verificationState.needsReference)
+        val lens = cameras.firstOrNull { it.isPhysicalSubCamera &&
+            "${it.openableCameraId}/${it.cameraId}" == remountCandidate?.source?.physicalLensId }?.cameraId ?: selectedCameraId
+        val chooseRemountLens = remountChoices.isNotEmpty() && remountCandidate == null
+        EyepieceRecoveryPanel(targetName, site,
+            fixState = eyepieceFixState(lastRecoveryFixMs, clockElapsedMs, guiding, nearQuick || onTarget),
+            canMeasure = canCaptureNow,
+            onMeasure = { showMissed = false; startSolve(auto = false, forceSingleFrame = true) },
+            onChangeField = if (verificationField == null) ({
+                showMissed = false
+                if (sharedField?.circleDiameterDeg != null) opticsDialog = true else fieldDialog = true
+            }) else null,
+            onRealign = {
+                showMissed = false
+                if (calibrationPageOpen || chooseRemountLens) onCalibration() else {
+                    repository.beginPhoneRemount()
+                    requestCamera(PushCameraAction.ALIGN)
                 }
-            )
+            },
+            realignLabel = when {
+                calibrationPageOpen -> R.string.sse_recovery_resume_calibration
+                chooseRemountLens -> R.string.sse_recovery_select_lens
+                else -> R.string.sse_recovery_align
+            },
+            onCheckRemount = if (!calibrationPageOpen && remountCandidate != null && lens != null && onRemountCheck != null) ({
+                showMissed = false
+                onRemountCheck(remountCandidate.remountKey, lens)
+            }) else null,
+            onCheckStar = onCheckStar?.let { check -> { obj -> showMissed = false; check(obj) } },
+            onClose = { showMissed = false }, guidePosition = currentGoal, solarBody = solarBody)
+        return
+    }
+    if (showQuickAlignment && selectedCamera != null) {
+        QuickAlignmentScreen(selectedCamera, preferRaw, quickAlignment?.mirrored
+            ?: matchingCalibration?.let { it.sourceParity == ImageParity.MIRRORED } ?: testMirrored,
+            onCancel = { showQuickAlignment = false },
+            onAdvanced = { showQuickAlignment = false; onCalibration() },
+            onAligned = { alignment ->
+                if (quickStore.save(alignment, alignmentRevision)) {
+                    persistCaptureSettings(alignment.cameraId)
+                    chooseQuick(true)
+                    if (returnTargetName != null) onBack()
+                }
+                else verificationFailure = context.getString(R.string.sse_quick_frame_mismatch)
+                showQuickAlignment = false
+                hasSingleSkyFix = false
+            })
+        return
+    }
+    if (showTargetSheet) {
+        PushToTargetPicker(onDismiss = { showTargetSheet = false }, onSelected = { obj ->
+            onTargetChanged(obj)
+            targetName = obj.pointingTitle
+            solarBody = obj.solarBody
+            selectedRaHours = obj.raHours; selectedDecDeg = obj.decDeg
+            showTargetSheet = false
+        })
+        return
+    }
+    val expanded = chartExpanded && !showDiagnostic && !offerOtherTarget && targetHorizontal != null && !calibrationNeeded
+    BackHandler(enabled = guideInForeground && expanded) { chartExpanded = false }
+    if (!showSettings) PushToTaskScaffold(targetName.ifBlank { stringResource(R.string.sse_instrument_title) },
+        onBack = { if (showMissed) showMissed = false else if (showDiagnostic) closeDiagnostic() else if (expanded) chartExpanded = false else onBack() },
+        onChooseTarget = when {
+            returnTargetName != null -> if (onTarget || awaitingEyepieceReply || offerOtherTarget) null else onBack
+            (targetName.isBlank() && !calibrationNeeded) || (offerOtherTarget && !cameraMissing && !restoreCamera) -> null
+            else -> ({ showTargetSheet = true })
+        },
+        changeTargetLabel = if (returnTargetName != null) R.string.sse_recovery_original
+            else if (targetName.isBlank()) R.string.push_to_pick_target else R.string.push_to_change_target,
+        onSettings = { showSettings = true }) { padding ->
+        val content = Modifier.fillMaxSize().padding(padding)
+        if (expanded) {
+            ExpandedPushGuide(content, chart = { bounds -> liveChart(bounds, true) }, actions = actions)
+        } else if (!offerOtherTarget && (capturedFrame != null || hasAxisEstimate || solving)) {
+            PushToAdaptiveLayout(modifier = content, main = mainContent, actions = actions)
+        } else {
+            val target = if (targetName.isNotBlank() && !showDiagnostic) SkyDirection(currentGoal.raDeg, currentGoal.decDeg) else null
+            PushToPreparation(content, target, actions)
         }
-    ) { padding ->
-        PushToAdaptiveLayout(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            main = mainContent,
-            actions = actions
-        )
     }
 
+    if (showSiteDialog) ObserverSiteDialog(site) { showSiteDialog = false; loadSite() }
+
     if (showSettings) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettings = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = NightBlack,
-            contentColor = NightRed
-        ) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = {
+                IconButton(onClick = { showSettings = false }) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
+            })
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                captureSettings()
-                if (selectedCamera == null && !needsPermissions) {
-                    TextButton(onClick = { loadCameras() }) {
-                        Text(stringResource(R.string.push_to_refresh_lenses), color = NightRed)
-                    }
+                sourceOptions()
+                if (targetName.isNotBlank() && (quick != null || remountChoices.isNotEmpty())) TextButton(onClick = {
+                    showSettings = false; showMissed = true
+                }) { Text(stringResource(R.string.sse_missed)) }
+                currentFix?.takeIf { it.lastAbsoluteTimestampMs == null && hasMotionSample &&
+                    clockUtcMs - it.timestampMs in 0..2_000 }?.let { sensor ->
+                    Text(stringResource(R.string.sse_source_compass, sensor.azDeg, sensor.altDeg),
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { showSettings = false; onCalibration() }) {
+                    Text(stringResource(R.string.wf_push_calibrate))
                 }
                 TextButton(
-                    onClick = { showSettings = false; startSolve(auto = false, diagnostic = true) },
-                    enabled = canCaptureNow
+                    onClick = { showSettings = false; requestCamera(PushCameraAction.DIAGNOSTIC) },
+                    enabled = !solving
                 ) {
-                    Text(stringResource(R.string.wf_push_phone_debug), color = NightRed)
+                    Text(stringResource(R.string.wf_push_phone_debug))
+                }
+                if (selectedCamera != null) TextButton(onClick = {
+                    showSettings = false; requestCamera(PushCameraAction.ALIGN)
+                }, enabled = !solving) { Text(stringResource(R.string.sse_align)) }
+                if (quickAlignment != null && matchingCalibration != null) TextButton(onClick = {
+                    chooseQuick(quick == null); showSettings = false
+                }) { Text(stringResource(if (quick == null) R.string.sse_use_quick else R.string.sse_use_precise)) }
+                TextButton(onClick = { showSettings = false; showSiteDialog = true }) {
+                    Text(stringResource(R.string.wf_observer_site))
                 }
                 if (onTarget) TextButton(
                     onClick = { showSettings = false; startSolve(auto = false, forceSingleFrame = true) },
                     enabled = canCaptureNow
                 ) {
-                    Text(stringResource(R.string.push_to_resolve), color = NightRed)
-                }
-                TextButton(onClick = { showSettings = false; onCalibration() }) {
-                    Text(stringResource(R.string.wf_push_calibrate), color = NightRed)
+                    Text(stringResource(R.string.push_to_resolve))
                 }
                 if (verificationField == null) {
                     TextButton(onClick = { showSettings = false; opticsDialog = true }) {
-                        Text(stringResource(R.string.wf_optics_title), color = NightRed)
+                        Text(stringResource(R.string.wf_optics_title))
                     }
                     TextButton(onClick = { showSettings = false; fieldDialog = true }) {
-                        Text(stringResource(R.string.wf_optics_advanced_field), color = NightRed)
+                        Text(stringResource(R.string.wf_optics_advanced_field))
                     }
                     if (fieldConfirmed) TextButton(onClick = { fieldConfirmed = false }) {
-                        Text(stringResource(R.string.wf_optics_use_shared), color = NightRed)
+                        Text(stringResource(R.string.wf_optics_use_shared))
                     }
                 }
-                onAuxiliaryGuide?.let { open ->
-                    TextButton(onClick = { showSettings = false; open() }) {
-                        Text(stringResource(R.string.wfp_source_auxiliary), color = NightRed)
+                GuideDisplayOptions(displayPrefs)
+                captureSettings()
+                val stats = sessionMetrics.reading(SystemClock.elapsedRealtime())
+                if (stats.attempts > 0 || source.available) {
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(stringResource(if (expanded) R.string.sse_session_less else R.string.sse_session_more))
+                    }
+                    if (expanded) {
+                        PushMotionTraceAction(source, eyepieceFov)
+                        val seconds = stringResource(R.string.sse_seconds_format)
+                        fun duration(ms: Long?) = ms?.let { seconds.format(it / 1000.0) } ?: "—"
+                        val duty = if (stats.foregroundMs > 0) 100.0 * stats.cameraMs / stats.foregroundMs else 0.0
+                        val battery = remember(expanded) { batteryPercent() }
+                        Text(stringResource(R.string.sse_session_reading, stats.successes, stats.attempts,
+                            duration(stats.firstFixMs), duration(stats.lastRefixMs), duty,
+                            stats.batteryStartPercent?.toString() ?: "—", battery?.toString() ?: "—"),
+                            modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (quick == null && matchingCalibration == null) {
+                    FilterChip(selected = testMirrored, onClick = { testMirrored = !testMirrored },
+                        label = { Text(stringResource(R.string.sse_test_mirror)) })
+                }
+                if (selectedCamera == null && cameraGranted) {
+                    TextButton(onClick = { loadCameras() }) {
+                        Text(stringResource(R.string.push_to_refresh_lenses))
                     }
                 }
             }
@@ -1075,7 +1406,8 @@ fun PushToScreen(
     if (opticsDialog) PointingOpticsConfigurationSheet(workingOptics.primaryGeometry, workingOptics.secondaryGeometry,
         onOpticalPathInvalidated = { train, reason -> repository.invalidateOpticalPath(train.prefValue(), reason.name) },
         onDismiss = { opticsDialog = false }, initialTrain = com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY,
-        terminal = selectedTerminal, restrictToTrain = true,
+        terminal = if (quick != null) com.indigo.mobileobservatory.astro.PointingOpticsEndpoint.EYEPIECE else selectedTerminal,
+        restrictToTrain = true,
         onConfirmed = { localOptics = it; fieldConfirmed = false; opticsDialog = false })
     if (fieldDialog) PushToFieldDialog(
         if (!fieldConfirmed && sharedField != null) (if (sharedField.circleDiameterDeg != null) "circle" else "camera") else fieldShape,
@@ -1083,39 +1415,10 @@ fun PushToScreen(
         if (!fieldConfirmed && sharedField?.heightDeg != null) sharedField.heightDeg.toString() else fieldHeight,
         onDismiss = { fieldDialog = false }, onConfirm = { shape, width, height ->
             fieldShape = shape; fieldWidth = width; fieldHeight = height; fieldConfirmed = true
-            eyepieceFov = (if (shape == "circle") width.toFloat() else minOf(width.toFloat(), height.toFloat()))
             fieldDialog = false
         })
-    if (showTargetSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTargetSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = NightBlack,
-            contentColor = NightRed
-        ) {
-            Text(
-                stringResource(R.string.push_to_pick_target),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                fontWeight = FontWeight.Bold,
-                color = NightRed
-            )
-            TargetLibraryContent(
-                showSequenceActions = false,
-                onGuideTo = { obj: CatalogObject ->
-                    onTargetChanged(obj)
-                    targetName = "${obj.id} · ${obj.name}"
-                    selectedRaHours = obj.raHours
-                    selectedDecDeg = obj.decDeg
-                    showTargetSheet = false
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(480.dp)
-                    .padding(horizontal = 16.dp)
-            )
-        }
-    }
 }
+
 
 @Composable
 internal fun PushToAdaptiveLayout(
@@ -1125,6 +1428,7 @@ internal fun PushToAdaptiveLayout(
 ) {
     BoxWithConstraints(modifier) {
         val wide = maxWidth >= 520.dp && maxWidth > maxHeight
+        val actionsMaxHeight = maxHeight * 0.55f
         if (wide) {
             Row(Modifier.fillMaxSize().testTag("push-layout-wide")) {
                 main(Modifier.weight(0.62f).fillMaxHeight())
@@ -1135,7 +1439,7 @@ internal fun PushToAdaptiveLayout(
         } else {
             Column(Modifier.fillMaxSize().testTag("push-layout-standard")) {
                 main(Modifier.weight(1f))
-                actions()
+                Column(Modifier.heightIn(max = actionsMaxHeight).verticalScroll(rememberScrollState())) { actions() }
             }
         }
     }
@@ -1167,7 +1471,7 @@ internal fun CaptureSettingsCard(
     BackHandler(enabled = cameraMenuOpen) { onCameraMenuChange(false) }
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF120909)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = pushSecondaryText),
         shape = RoundedCornerShape(12.dp)
     ) {
         Row(
@@ -1176,7 +1480,7 @@ internal fun CaptureSettingsCard(
         ) {
             Text(
                 stringResource(R.string.push_to_advanced_settings),
-                color = NightRed,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
@@ -1185,7 +1489,7 @@ internal fun CaptureSettingsCard(
                     Icon(
                         if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = null,
-                        tint = NightRed
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -1236,115 +1540,113 @@ internal fun CaptureSettingsCard(
                         }
                     }
                 }
-                val exposureRange = selectedCamera?.captureExposureRange() ?: 0.1f..2f
-                val exposureMin = exposureRange.start
-                val exposureMax = exposureRange.endInclusive
-                val exposureLabel = PhoneManualExposure.formatSeconds(exposureSeconds.coerceIn(exposureMin, exposureMax))
-                Text(
-                    stringResource(R.string.push_to_exposure_value, exposureLabel),
-                    color = Color(0xFFBCAAA4),
-                    style = MaterialTheme.typography.labelSmall
-                )
-                Slider(
-                    value = PhoneManualExposure.toSlider(
-                        exposureSeconds.coerceIn(exposureMin, exposureMax),
-                        exposureMin,
-                        exposureMax
-                    ),
-                    onValueChange = {
-                        onExposureChanged(PhoneManualExposure.fromSlider(it, exposureMin, exposureMax))
-                    },
-                    onValueChangeFinished = onContinuousChangeFinished,
-                    valueRange = 0f..1f,
-                    modifier = Modifier.height(32.dp).testTag("push-exposure-slider")
-                )
-                if (exposureMax <= 0.6f) {
+                if (selectedCamera != null && !selectedCamera.supportsManualSensor) {
+                    Text(stringResource(R.string.sse_auto_camera), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    val exposureRange = selectedCamera?.captureExposureRange() ?: 0.1f..2f
+                    val exposureMin = exposureRange.start
+                    val exposureMax = exposureRange.endInclusive
+                    val exposureLabel = PhoneManualExposure.formatSeconds(exposureSeconds.coerceIn(exposureMin, exposureMax))
                     Text(
-                        stringResource(R.string.push_to_exposure_hal_max, PhoneManualExposure.formatSeconds(exposureMax)),
-                        color = Color(0xFFBCAAA4),
+                        stringResource(R.string.push_to_exposure_value, exposureLabel),
+                        color = pushSecondaryText,
                         style = MaterialTheme.typography.labelSmall
                     )
-                }
-                Text(
-                    stringResource(R.string.push_to_burst_label),
-                    color = Color(0xFFBCAAA4),
-                    style = MaterialTheme.typography.labelSmall
-                )
-                Text(
-                    stringResource(
-                        R.string.push_to_burst_hint,
-                        PhoneManualExposure.formatSeconds(exposureMax),
-                        burstFrameCount.toInt(),
-                        PhoneManualExposure.formatSeconds(exposureSeconds * burstFrameCount)
-                    ),
-                    color = Color(0xFFBCAAA4),
-                    style = MaterialTheme.typography.labelSmall
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PhoneManualExposure.BURST_PRESETS.forEach { count ->
-                        FilterChip(
-                            selected = burstFrameCount.toInt() == count,
-                            onClick = { onBurstFrameCountChanged(count.toFloat()) },
-                            label = { Text(stringResource(R.string.push_to_burst_frames_chip, count)) }
+                    Slider(
+                        value = PhoneManualExposure.toSlider(
+                            exposureSeconds.coerceIn(exposureMin, exposureMax),
+                            exposureMin,
+                            exposureMax
+                        ),
+                        onValueChange = {
+                            onExposureChanged(PhoneManualExposure.fromSlider(it, exposureMin, exposureMax))
+                        },
+                        onValueChangeFinished = onContinuousChangeFinished,
+                        valueRange = 0f..1f,
+                        modifier = Modifier.height(32.dp).testTag("push-exposure-slider")
+                    )
+                    if (exposureMax <= 0.6f) {
+                        Text(
+                            stringResource(R.string.push_to_exposure_hal_max, PhoneManualExposure.formatSeconds(exposureMax)),
+                            color = pushSecondaryText,
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
-                }
-                val isoMin = selectedCamera?.isoRange?.lower?.toFloat() ?: 100f
-                val isoMax = maxOf(
-                    isoMin + 1f,
-                    selectedCamera?.isoRange?.upper?.toFloat() ?: 3200f
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (autoIso) {
-                            stringResource(R.string.phone_camera_iso) + ": " +
-                                stringResource(R.string.push_to_iso_auto_on)
-                        } else {
-                            stringResource(R.string.phone_camera_iso) + ": ${iso.toInt()}"
-                        },
-                        color = Color(0xFFBCAAA4),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        stringResource(R.string.push_to_iso_auto),
-                        color = Color(0xFFBCAAA4),
+                        stringResource(R.string.push_to_burst_label),
+                        color = pushSecondaryText,
                         style = MaterialTheme.typography.labelSmall
                     )
-                    Switch(checked = autoIso, onCheckedChange = onAutoIsoChanged)
-                }
-                if (!autoIso) {
-                    Slider(
-                        value = iso.coerceIn(isoMin, isoMax),
-                        onValueChange = onIsoChanged,
-                        onValueChangeFinished = onContinuousChangeFinished,
-                        valueRange = isoMin..isoMax,
-                        modifier = Modifier.height(32.dp).testTag("push-iso-slider")
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        stringResource(R.string.phone_camera_prefer_raw),
-                        color = Color(0xFFBCAAA4),
-                        modifier = Modifier.weight(1f)
+                        stringResource(
+                            R.string.push_to_burst_hint,
+                            PhoneManualExposure.formatSeconds(exposureMax),
+                            burstFrameCount.toInt(),
+                            PhoneManualExposure.formatSeconds(exposureSeconds * burstFrameCount)
+                        ),
+                        color = pushSecondaryText,
+                        style = MaterialTheme.typography.labelSmall
                     )
-                    Switch(
-                        checked = preferRaw,
-                        onCheckedChange = onPreferRawChanged,
-                        enabled = selectedCamera?.supportsRaw == true
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PhoneManualExposure.BURST_PRESETS.forEach { count ->
+                            FilterChip(
+                                selected = burstFrameCount.toInt() == count,
+                                onClick = { onBurstFrameCountChanged(count.toFloat()) },
+                                label = { Text(stringResource(R.string.push_to_burst_frames_chip, count)) }
+                            )
+                        }
+                    }
+                    val isoMin = selectedCamera?.isoRange?.lower?.toFloat() ?: 100f
+                    val isoMax = maxOf(
+                        isoMin + 1f,
+                        selectedCamera?.isoRange?.upper?.toFloat() ?: 3200f
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (autoIso) {
+                                stringResource(R.string.phone_camera_iso) + ": " +
+                                    stringResource(R.string.push_to_iso_auto_on)
+                            } else {
+                                stringResource(R.string.phone_camera_iso) + ": ${iso.toInt()}"
+                            },
+                            color = pushSecondaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            stringResource(R.string.push_to_iso_auto),
+                            color = pushSecondaryText,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Switch(checked = autoIso, onCheckedChange = onAutoIsoChanged)
+                    }
+                    if (!autoIso) {
+                        Slider(
+                            value = iso.coerceIn(isoMin, isoMax),
+                            onValueChange = onIsoChanged,
+                            onValueChangeFinished = onContinuousChangeFinished,
+                            valueRange = isoMin..isoMax,
+                            modifier = Modifier.height(32.dp).testTag("push-iso-slider")
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.phone_camera_prefer_raw),
+                            color = pushSecondaryText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = preferRaw,
+                            onCheckedChange = onPreferRawChanged,
+                            enabled = selectedCamera?.supportsRaw == true
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun guidanceColor(proximity: GuidanceProximity): Color = when (proximity) {
-    GuidanceProximity.FAR -> Color(0xFFFF5252)
-    GuidanceProximity.MEDIUM -> Color(0xFFFFD740)
-    GuidanceProximity.NEAR -> Color(0xFF69F0AE)
-    GuidanceProximity.ON_TARGET -> Color(0xFF00E676)
-}
 
 @Composable
 private fun localizedCameraLabel(camera: PhoneCameraCapability): String {

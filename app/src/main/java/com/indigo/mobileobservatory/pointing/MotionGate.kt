@@ -41,7 +41,7 @@ class MotionGate(
     private var pushAccumDeg: Double = 0.0
     private var quietObserved = false
 
-    fun ingest(rateDegPerSec: Double, timestampMs: Long): MotionPhase {
+    fun ingest(rateDegPerSec: Double, timestampMs: Long, measuredExcursion: Boolean = false): MotionPhase {
         require(rateDegPerSec.isFinite() && timestampMs >= 0)
         if (lastTimestampMs != null && timestampMs < lastTimestampMs!!) return phase
         val dtSec = lastTimestampMs?.let { (timestampMs - it) / 1000.0 } ?: 0.0
@@ -52,7 +52,7 @@ class MotionGate(
             if (pushAccumDeg >= minPushDeg) movedSinceCapture = true
         }
 
-        val moving = rate >= moveOnDegPerSec || (movedSinceCapture && rate >= motionNoiseFloorDegPerSec)
+        val moving = measuredExcursion || rate >= moveOnDegPerSec || (movedSinceCapture && rate >= motionNoiseFloorDegPerSec)
         val quiet = rate < stillBelowDegPerSec && !moving
         if (moving && phase != MotionPhase.MOVING) {
             motionEpoch++
@@ -129,6 +129,42 @@ class MotionGate(
     /** On-target and still: do not keep shooting. */
     fun acknowledgeIdle() {
         if (phase == MotionPhase.STILL) autoCaptureDue = false
+    }
+}
+
+/** For quick phone alignment, measure net rotation, including roll. Differentiating every
+ * magnetic fusion correction at 50 Hz can keep a stationary scope marked as moving forever. */
+internal class QuickPushMotionSampler {
+    private var anchor: SkyPose? = null
+    private var window: SkyPose? = null
+    private var windowStartMs = 0L
+
+    fun clear() {
+        anchor = null
+        window = null
+    }
+
+    fun observe(pose: SkyPose, elapsedMs: Long, gate: MotionGate) {
+        val origin = anchor
+        val previous = window
+        if (origin == null || previous == null) {
+            anchor = pose
+            window = pose
+            windowStartMs = elapsedMs
+            return
+        }
+        val dt = elapsedMs - windowStartMs
+        if (dt <= 0) return
+        // Check every sample against the same anchor. Even a slow monotonic push cannot
+        // disappear by falling below the noise allowance in each short time window.
+        val moved = rotationDistanceDeg(origin, pose) >= 0.02
+        if (!moved && dt < 200) return
+        val delta = rotationDistanceDeg(previous, pose)
+        val rate = if (delta < 0.005) 0.0 else delta * 1000.0 / dt
+        gate.ingest(rate, elapsedMs, measuredExcursion = moved)
+        if (moved) anchor = pose
+        window = pose
+        windowStartMs = elapsedMs
     }
 }
 

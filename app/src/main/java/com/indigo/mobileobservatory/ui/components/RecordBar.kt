@@ -425,6 +425,9 @@ internal fun captureTargetDisplayName(code: String): String = when (code) {
     "Mars" -> stringResource(R.string.capture_target_mars)
     "Venus" -> stringResource(R.string.capture_target_venus)
     "Mercury" -> stringResource(R.string.capture_target_mercury)
+    "Uranus" -> stringResource(R.string.target_uranus)
+    "Neptune" -> stringResource(R.string.target_neptune)
+    "Pluto" -> stringResource(R.string.target_pluto)
     "Moon" -> stringResource(R.string.capture_target_moon)
     "Sun" -> stringResource(R.string.capture_target_sun)
     else -> code

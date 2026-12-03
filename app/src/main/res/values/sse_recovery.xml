@@ -1,0 +1,12 @@
+<resources>
+    <string name="sse_acquiring_burst">Combining short exposures to find stars…</string>
+    <string name="sse_blank_field">No stars found. Check the lens is clear and aim at open sky.</string>
+    <string name="sse_sparse_field">Too few stars. Try a clearer part of the sky and hold still.</string>
+    <string name="sse_stopped_retrying">Search paused. Move to a clear patch and hold still, or retry here.</string>
+    <string name="sse_retry_without_motion">Hold the telescope still and tap Retry now. Motion sensing is unavailable.</string>
+    <string name="sse_retry_now">Retry now</string>
+    <string name="sse_session_more">Session measurements ▾</string>
+    <string name="sse_session_less">Session measurements ▴</string>
+    <string name="sse_seconds_format">%1$.1f s</string>
+    <string name="sse_session_reading">Sky matches %1$d/%2$d · First %3$s · Latest repeat %4$s\nCamera active %5$.1f%% · Device battery %6$s%% → %7$s%%</string>
+</resources>

@@ -25,8 +25,12 @@ data class GuidanceCommand(
     val separationDeg: Double,
     val proximity: GuidanceProximity,
     val zenithDegenerate: Boolean,
+    /** Azimuth loses its physical direction within one displayed step of a vertical axis. */
+    val azimuthDefined: Boolean,
     /** Fraction of eyepiece FOV remaining (1 = one FOV away). */
-    val eyepieceFovFraction: Double
+    val eyepieceFovFraction: Double,
+    /** Right/up angular offsets about the telescope axis, available in its forward hemisphere. */
+    val fieldOffsetDeg: Pair<Double, Double>?
 )
 
 object PushToGuidance {
@@ -101,7 +105,9 @@ object PushToGuidance {
             separationDeg = sep,
             proximity = proximity,
             zenithDegenerate = zenith,
-            eyepieceFovFraction = sep / fov
+            azimuthDefined = maxOf(abs(currentAltDeg), abs(targetAltDeg)) < 89.95,
+            eyepieceFovFraction = sep / fov,
+            fieldOffsetDeg = fieldOffsets(currentAltDeg, currentAzDeg, targetAltDeg, targetAzDeg)
         )
     }
 
@@ -140,19 +146,11 @@ object PushToGuidance {
     /** Human-readable move hint for mock / TTS (English tokens; UI localizes). */
     fun moveTokens(cmd: GuidanceCommand): List<String> {
         if (cmd.proximity == GuidanceProximity.ON_TARGET) return listOf("on_target")
-        if (cmd.zenithDegenerate) {
-            return buildList {
-                if (abs(cmd.deltaAltDeg) > 0.05) {
-                    add(if (cmd.deltaAltDeg > 0) "lower_first" else "raise_then_turn")
-                }
-                add("az")
-            }
-        }
         return buildList {
             if (abs(cmd.deltaAltDeg) >= 0.05) {
                 add(if (cmd.deltaAltDeg > 0) "up" else "down")
             }
-            if (abs(cmd.deltaAzDeg) >= 0.05) {
+            if (cmd.azimuthDefined && abs(cmd.deltaAzDeg) >= 0.05) {
                 add(if (cmd.deltaAzDeg > 0) "right" else "left")
             }
         }
