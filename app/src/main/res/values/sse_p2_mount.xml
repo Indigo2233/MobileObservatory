@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="field_mount_readback">Mount · RA %1$.3fh  Dec %2$+.2f° (JNOW)</string>
+    <string name="field_mount_difference">Main-camera to mount offset ≈ %1$.1f′</string>
+    <string name="field_mount_center">Center with mount</string>
+    <string name="field_mount_sync_center">Sync and center</string>
+    <string name="field_mount_verify">Verify this pointing</string>
+    <string name="field_mount_confirm_offset">Slew to %1$s, then use fresh main-camera exposures to center it. Mount coordinates stay read-only during correction.</string>
+    <string name="field_mount_confirm_sync">Slew to %1$s, write fresh main-camera plate solutions to the mount, and confirm centering with another exposure. This adjusts the local pointing model.</string>
+    <string name="field_mount_confirm_check">Slew once to %1$s. A new main-camera exposure measures the pointing error before any correction.</string>
+    <string name="field_mount_initialized">I completed the mount’s startup alignment and want to write coordinates</string>
+    <string name="field_mount_changed">Mount connection or alignment changed. Check the mount and start again.</string>
+    <string name="field_mount_another">Choose a different target at least 1° from the sync fields to check pointing.</string>
+    <string name="field_mount_measure_again">Take a fresh main-camera measurement, then try again.</string>
+    <string name="field_mount_equipment_busy">Another task is using the equipment. Continue when it finishes.</string>
+    <string name="field_mount_check_ok">New target verified · pointing error %1$.1f′</string>
+    <string name="field_mount_check_missed">New target outside tolerance · pointing error %1$.1f′</string>
+    <string name="field_mount_reference">Main camera at %1$s · J2000 RA %2$.3fh  Dec %3$+.2f°</string>
+    <string name="field_mount_destination">Slew target · JNOW RA %1$.3fh  Dec %2$+.2f°</string>
+    <string name="field_mount_rechecking">Taking a fresh main-camera exposure before slewing</string>
+</resources>

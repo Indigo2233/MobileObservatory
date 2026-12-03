@@ -818,6 +818,7 @@
         const name = (designations[0] || "Selected target").replace(/^NAME /, "");
         return {
             name: name,
+            designations: designations,
             raHours: raRadians * 12 / Math.PI,
             decDegrees: decRadians * 180 / Math.PI,
             frame: "JNOW"

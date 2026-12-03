@@ -30,7 +30,7 @@ import kotlinx.coroutines.*
 import java.time.Instant
 import java.util.UUID
 
-private enum class CalibrationStep { SETUP, ALIGN, SAMPLE }
+private enum class CalibrationStep { SETUP, ALIGN, SAMPLE, REMOUNT }
 
 /** Shared setup, adjustment, training and holdout flow. Only capture adapters differ. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -38,7 +38,8 @@ private enum class CalibrationStep { SETUP, ALIGN, SAMPLE }
 fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     opticsConfiguration: PointingOpticsConfiguration? = null,
     initialSource: PointingCameraSource = PointingCameraSource.PHONE,
-    onPlateSolve: () -> Unit = {}, onDeviceControl: (String) -> Unit = {}, onGuide: () -> Unit = {}) {
+    onPlateSolve: () -> Unit = {}, onDeviceControl: (String) -> Unit = {}, onGuide: () -> Unit = {},
+    remountRelationId: String? = null, remountCameraId: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
@@ -51,6 +52,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     val devices by viewModel.guideDevices.collectAsStateWithPageLifecycle()
     val guiding by viewModel.guideRunning.collectAsStateWithPageLifecycle()
     val guideCalibrating by viewModel.guideCalibrating.collectAsStateWithPageLifecycle()
+    val guideStarting by viewModel.guideAutoStarting.collectAsStateWithPageLifecycle()
     val settingBusy by viewModel.guideGainWriteInProgress.collectAsStateWithPageLifecycle()
     val exposureUs by viewModel.guideExposureUs.collectAsStateWithPageLifecycle()
     val pixelFormat by viewModel.guidePixelFormat.collectAsStateWithPageLifecycle()
@@ -62,16 +64,22 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     val coordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
     val foreground = rememberPageForeground()
     val prefs = remember { context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE) }
+    val remountEntry = remember(remountRelationId, remountCameraId) {
+        repository.relationships.value.firstOrNull { it.remountKey == remountRelationId && remountCameraId != null &&
+            it.canCheckRemount() }
+    }
     var selectedSource by rememberSaveable { mutableStateOf(initialSource) }
     var installation by rememberSaveable(selectedSource) { mutableStateOf(runCatching {
         PointingInstallation.valueOf(prefs.getString("pointing_installation_${if (selectedSource == PointingCameraSource.PHONE) "phone" else "secondary"}", "FIXED")!!)
     }.getOrDefault(PointingInstallation.FIXED)) }
     var locked by rememberSaveable { mutableStateOf(false) }
-    var mainCamera by rememberSaveable { mutableStateOf(false) }
-    var step by rememberSaveable { mutableStateOf(CalibrationStep.SETUP) }
-    var lensId by rememberSaveable { mutableStateOf(prefs.getString("pointing_camera_lens_id", null)) }
+    var mainCamera by rememberSaveable { mutableStateOf(remountEntry?.targetAcquisitionDeviceId != null) }
+    var step by rememberSaveable { mutableStateOf(if (remountEntry != null) CalibrationStep.REMOUNT else CalibrationStep.SETUP) }
+    var lensId by rememberSaveable { mutableStateOf(remountCameraId ?: prefs.getString("pointing_camera_lens_id", null)) }
+    var checkingRelationId by rememberSaveable { mutableStateOf(remountEntry?.remountKey) }
+    var enteredRemount by rememberSaveable { mutableStateOf(false) }
     var starId by rememberSaveable { mutableStateOf<Int?>(null) }
-    var mirrored by rememberSaveable { mutableStateOf(false) }
+    var mirrored by rememberSaveable { mutableStateOf(remountEntry?.sourceParity == ImageParity.MIRRORED) }
     var tracking by rememberSaveable { mutableStateOf(false) }
     var centeringArcmin by rememberSaveable { mutableStateOf("5") }
     var options by rememberSaveable { mutableStateOf(false) }
@@ -86,7 +94,8 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     val phone = selectedSource == PointingCameraSource.PHONE
     val sourcePath = if (phone) "phone" else "secondary"
     val terminal = if (mainCamera) PointingOpticsEndpoint.SENSOR else PointingOpticsEndpoint.EYEPIECE
-    val opticsReady = optics.verificationField(PointingOpticsSelection(OpticsTrainId.PRIMARY, terminal)) != null
+    val workingField = optics.verificationField(PointingOpticsSelection(OpticsTrainId.PRIMARY, terminal))
+    val opticsReady = workingField != null
     val secondaryReady = OpticsTrainId.SECONDARY in optics.confirmedTrains &&
         optics.secondary.focalLengthMm(optics.telescopes)?.let { it.isFinite() && it > 0 } == true
     val setup = PointingCalibrationSetup(selectedSource, installation, locked)
@@ -127,7 +136,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         mainOpticsReady = opticsReady, auxiliaryOpticsReady = secondaryReady, siteReady = site != null,
         cameraPermission = cameraPermission, phoneLensReady = lens != null,
         auxiliaryConnected = auxConnection is ConnectionState.Connected, auxiliaryCaptureReady = auxReady,
-        guiding = guiding || guideCalibrating, auxiliarySettingsBusy = settingBusy,
+        guiding = guiding || guideCalibrating || guideStarting, auxiliarySettingsBusy = settingBusy,
         auxiliaryExposureReady = exposureUs in 500_000f..5_000_000f,
         mainConnected = mainConnection is ConnectionState.Connected, databaseReady = databaseReady,
         centeringReady = centeringReady, installation = installation, locked = locked)
@@ -146,10 +155,23 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     }.sortedBy { it.magnitude } } ?: emptyList() }
     val star = stars.firstOrNull { it.hip == starId }
     val lensKey = lens?.let { "${it.logicalParentId ?: it.cameraId}/${it.cameraId}" }
-    val relation = relations.filter { it.source.opticalPathId == sourcePath &&
+    val lensRelations = relations.filter { (step != CalibrationStep.REMOUNT || it.remountKey == checkingRelationId) && it.source.opticalPathId == sourcePath &&
         (if (phone) lens?.let { camera -> if (camera.isPhysicalSubCamera) it.source.physicalLensId == lensKey
             else it.source.physicalLensId.startsWith("${camera.openableCameraId}/") } == true else it.source.deviceId == auxId) && it.target.opticalPathId == "primary"
-    }.maxByOrNull { it.validatedUtcMs }
+    }
+    val ambiguousRemount = phone && lensRelations.filter { it.canCheckRemount() }.map { it.source.physicalLensId }.distinct().size > 1
+    val relation = if (ambiguousRemount) null else lensRelations.maxByOrNull { it.validatedUtcMs }
+    // Only the actual destination can suspend a previous fit. A reused calibration page and a
+    // cancelled navigation request never enter this effect with the shortcut arguments.
+    LaunchedEffect(foreground, remountEntry) {
+        if (foreground && remountEntry != null && !enteredRemount && step == CalibrationStep.REMOUNT) {
+            enteredRemount = true
+            if (remountEntry.valid) runCatching { repository.beginPhoneRemount(remountEntry) }.onFailure {
+                step = CalibrationStep.SETUP
+                error = context.getString(R.string.wfp_configuration_changed)
+            }
+        }
+    }
 
     fun refresh() { scope.launch {
         cameraPermission = androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -190,6 +212,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         opticsTrain != null -> opticsTrain = null
         showSite -> showSite = false
         draft.busy || planning -> stop()
+        step == CalibrationStep.REMOUNT && remountRelationId != null -> { task.reset(); onBack() }
         details -> details = false
         step == CalibrationStep.SETUP && options -> options = false
         draft.fitted != null -> task.clearValidation()
@@ -260,6 +283,18 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         locked = false; step = CalibrationStep.ALIGN; details = false; error = null
     }
     fun beginCalibration() { task.reset(); step = CalibrationStep.SAMPLE; error = null; details = false }
+    fun beginRemount(saved: OpticalCalibration) {
+        stop(); task.reset()
+        runCatching { repository.beginPhoneRemount(saved) }.onFailure {
+            error = context.getString(R.string.wfp_configuration_changed)
+            return
+        }
+        mainCamera = saved.targetAcquisitionDeviceId != null
+        checkingRelationId = saved.remountKey
+        mirrored = saved.sourceParity == ImageParity.MIRRORED
+        locked = false; starId = null; details = false; error = null
+        step = CalibrationStep.REMOUNT
+    }
     fun previewPlan() {
         if (!automaticReady || draft.busy || planning) return
         planning = true; error = null
@@ -321,10 +356,18 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                             Text(stringResource(R.string.wfc_locked), color = if (locked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
                     }
                     if (relation != null) PointingRelationshipSummary(requireNotNull(relation), sourceName)
+                    if (ambiguousRemount) TextButton(onClick = { showSource = true }) {
+                        Text(stringResource(R.string.sse_recovery_select_lens))
+                    }
                     PointingCalibrationBlockers(readiness.issues, ::resolve)
                     if (setup.canAdjust) TextButton(onClick = ::beginAdjustment, enabled = ready,
                         modifier = Modifier.testTag("pointing-adjust")) { Text(stringResource(R.string.wfc_adjust)) }
-                    Button(onClick = ::beginCalibration, enabled = readiness.canStart,
+                    if (relation?.canCheckRemount() == true && installation != PointingInstallation.UNFIXED) {
+                        Button(onClick = { beginRemount(relation) },
+                            modifier = Modifier.fillMaxWidth().testTag("pointing-check-remount")) { Text(stringResource(R.string.sse_p2_remount)) }
+                        TextButton(onClick = ::beginCalibration, enabled = readiness.canStart,
+                            modifier = Modifier.testTag("pointing-begin")) { Text(stringResource(R.string.sse_p2_refit)) }
+                    } else Button(onClick = ::beginCalibration, enabled = readiness.canStart,
                         modifier = Modifier.fillMaxWidth().testTag("pointing-begin")) { Text(stringResource(R.string.wfp_begin)) }
                     PointingAdvancedToggle(options) { options = !options }
                     if (options) {
@@ -335,11 +378,13 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                             Text(stringResource(R.string.wfa_exposure))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(.5f, 1f, 2f, 5f).forEach { seconds ->
                                 FilterChip(kotlin.math.abs(exposureUs / 1_000_000f - seconds) < .01f,
-                                    { viewModel.setGuideExposure(seconds * 1_000_000f) }, enabled = !settingBusy, label = { Text("${seconds}s") })
+                                    { viewModel.setGuideExposure(seconds * 1_000_000f, onlyIfIdle = true) },
+                                    enabled = !settingBusy && !guiding && !guideCalibrating && !guideStarting, label = { Text("${seconds}s") })
                             } }
                             Text(stringResource(R.string.wfa_raw_format))
                             FlowRow { formats.forEach { format -> FilterChip(pixelFormat == format,
-                                { viewModel.setGuidePixelFormat(format) }, enabled = !settingBusy, label = { Text(format.displayName) }) } }
+                                { viewModel.setGuidePixelFormat(format, onlyIfIdle = true) },
+                                enabled = !settingBusy && !guiding && !guideCalibrating && !guideStarting, label = { Text(format.displayName) }) } }
                         }
                         if (phone) Row { Checkbox(mirrored, { mirrored = it }); Text(stringResource(R.string.wfp_mirror)) }
                         Row { Checkbox(tracking, { tracking = it }); Text(stringResource(R.string.wfp_tracking)) }
@@ -351,6 +396,48 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                         TextButton(onClick = { repository.invalidateOpticalPath(sourcePath, "pointing_installation_changed"); task.reset(); locked = false }) {
                             Text(stringResource(R.string.wfc_install_changed))
                         }
+                    }
+                }
+                step == CalibrationStep.REMOUNT -> {
+                    val result = draft.remount
+                    Text(stringResource(R.string.sse_p2_remount), style = MaterialTheme.typography.titleMedium)
+                    if (result?.passed == true && (relation?.valid != true || relation.lastRemount != result.measurement)) {
+                        Text(stringResource(R.string.wfp_configuration_changed), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { task.reset(); step = CalibrationStep.SETUP }) { Text(stringResource(R.string.wfc_change_setup)) }
+                    } else if (result != null) {
+                        Text(if (result.passed) stringResource(R.string.sse_p2_check_pass, result.measurement.residualDeg * 60)
+                            else stringResource(R.string.sse_p2_check_miss, result.measurement.errorBoundDeg * 60, result.limitDeg * 60),
+                            color = if (result.passed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+                        if (result.passed) {
+                            if (effectiveMirror) Text(stringResource(R.string.sse_p2_mirror_check), style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = {
+                                prefs.edit().putString("pointing_camera_lens_id", lensId).putString("pointing_installation_phone", installation.name).apply()
+                                task.reset(); onBack()
+                            }) { Text(stringResource(R.string.wfp_continue)) }
+                        } else {
+                            Button(onClick = { task.reset() }) { Text(stringResource(R.string.sse_p2_check_again)) }
+                            TextButton(onClick = ::beginCalibration, enabled = readiness.canStart) { Text(stringResource(R.string.sse_p2_refit)) }
+                        }
+                    } else {
+                        Text(stringResource(if (mainCamera) R.string.sse_p2_remount_camera else R.string.sse_p2_remount_star))
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(locked, { locked = it }, enabled = !draft.busy)
+                            Text(stringResource(R.string.wfc_locked))
+                        }
+                        if (!mainCamera) OutlinedButton(onClick = { showStars = true }, enabled = !draft.busy) {
+                            Text(star?.let { it.name ?: "HIP ${it.hip}" } ?: stringResource(R.string.wfp_choose_star))
+                        }
+                        PointingCalibrationBlockers(readiness.acquisitionIssues, ::resolve)
+                        if (draft.busy) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            TextButton(onClick = ::stop) { Text(stringResource(R.string.wfp_cancel)) }
+                        } else if (relation?.invalidReason == PHONE_REMOUNT_PENDING) {
+                            Button(onClick = {
+                                task.checkRemount(repository, key, paths, relation, SystemClock.elapsedRealtime(), requireNotNull(workingField),
+                                    onFailure = { context.getString(R.string.sse_p2_remount_unusable) }, capture = ::capture)
+                            }, enabled = readiness.canStart && (mainCamera || star != null),
+                                modifier = Modifier.testTag("pointing-remount-expose")) { Text(stringResource(R.string.sse_p2_check_expose)) }
+                        } else if (lens != null) Text(stringResource(R.string.wfp_configuration_changed), color = MaterialTheme.colorScheme.error)
                     }
                 }
                 draft.fitted != null && !draft.busy -> {
@@ -489,6 +576,7 @@ private fun calibrationLensLabel(context: android.content.Context, camera: Phone
     val valid = value.valid && !oldPhoneAxes
     Text(stringResource(when {
         oldPhoneAxes -> R.string.push_to_recalibrate_axes
+        value.invalidReason == PHONE_REMOUNT_PENDING -> R.string.sse_p2_check_pending
         valid -> R.string.wfc_relationship_valid
         else -> R.string.wfc_relationship_invalid
     }), color = if (valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)

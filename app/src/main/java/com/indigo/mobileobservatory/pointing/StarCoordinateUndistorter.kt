@@ -45,11 +45,30 @@ object StarCoordinateUndistorter {
         coordinateDomain: LensCalibrationCoordinateDomain = LensCalibrationCoordinateDomain.PRE_CORRECTION,
         sampledFootprint: CameraPixelFootprint? = null
     ): StarExtractionResult {
+        val scaled = frameCalibration(calibration, cropLeftPx, cropTopPx, cropWidthPx, cropHeightPx,
+            frameWidth, frameHeight, alreadyCorrectedByCamera, coordinateDomain, sampledFootprint)
+        return correct(extraction, scaled)
+    }
+
+    internal fun correct(extraction: StarExtractionResult, scaled: CameraLensCalibration?): StarExtractionResult {
+        if (scaled == null) return extraction
+        return extraction.copy(stars = extraction.stars.map { star ->
+            correctPosition(star.x.toDouble(), star.y.toDouble(), scaled) { x, y ->
+                star.copy(x = x.toFloat(), y = y.toFloat())
+            }
+        })
+    }
+
+    internal fun frameCalibration(
+        calibration: CameraLensCalibration?, cropLeftPx: Int?, cropTopPx: Int?, cropWidthPx: Int?, cropHeightPx: Int?,
+        frameWidth: Int, frameHeight: Int, alreadyCorrectedByCamera: Boolean,
+        coordinateDomain: LensCalibrationCoordinateDomain, sampledFootprint: CameraPixelFootprint?
+    ): CameraLensCalibration? {
         if (calibration == null || alreadyCorrectedByCamera || coordinateDomain != LensCalibrationCoordinateDomain.PRE_CORRECTION ||
             cropLeftPx == null || cropTopPx == null || cropWidthPx == null || cropHeightPx == null ||
             cropWidthPx <= 0 || cropHeightPx <= 0 || frameWidth <= 0 || frameHeight <= 0
-        ) return extraction
-        val scaled = if (sampledFootprint != null) calibration.copy(
+        ) return null
+        return if (sampledFootprint != null) calibration.copy(
             focalX = calibration.focalX * frameWidth / sampledFootprint.widthPx,
             focalY = calibration.focalY * frameHeight / sampledFootprint.heightPx,
             principalX = (calibration.principalX - sampledFootprint.firstPixelCenterX) * frameWidth / sampledFootprint.widthPx,
@@ -58,7 +77,6 @@ object StarCoordinateUndistorter {
         ) else calibration.scaleToCrop(
             cropLeftPx, cropTopPx, cropWidthPx, cropHeightPx, frameWidth, frameHeight
         )
-        return extraction.copy(stars = extraction.stars.map { star -> star.copyPosition(scaled) })
     }
 
     private fun CameraLensCalibration.scaleToCrop(
@@ -86,7 +104,9 @@ object StarCoordinateUndistorter {
         )
     }
 
-    private fun ExtractedStar.copyPosition(calibration: CameraLensCalibration): ExtractedStar {
+    internal inline fun <T> correctPosition(
+        x: Double, y: Double, calibration: CameraLensCalibration, result: (Double, Double) -> T
+    ): T {
         // Convert distorted pixel coordinates to normalized camera coordinates, then iteratively
         // invert the Camera2 ideal-to-distorted Brown-Conrady polynomial.
         val yd = (y - calibration.principalY) / calibration.focalY
@@ -103,9 +123,9 @@ object StarCoordinateUndistorter {
             xu = (xd - dx) / radial
             yu = (yd - dy) / radial
         }
-        return copy(
-            x = (calibration.focalX * xu + calibration.skew * yu + calibration.principalX).toFloat(),
-            y = (calibration.focalY * yu + calibration.principalY).toFloat()
+        return result(
+            calibration.focalX * xu + calibration.skew * yu + calibration.principalX,
+            calibration.focalY * yu + calibration.principalY
         )
     }
 }

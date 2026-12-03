@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -9,6 +10,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import com.indigo.mobileobservatory.pointing.SkyDirection
 import com.indigo.mobileobservatory.ui.screens.AuxiliaryPushToScreen
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -41,8 +43,36 @@ class AuxiliaryPushToInstrumentedTest {
     }
     @Test fun USBPolicyIsDisclosedOnlyInContextualOptionsAndUsesNoPhoneLensPicker() {
         compose.onNodeWithText(app.getString(R.string.wfa_push_policy)).assertDoesNotExist()
-        compose.onNodeWithText(app.getString(R.string.wfp_other_options)).performScrollTo().performClick()
+        compose.onNodeWithTag("push-settings").assertIsDisplayed().performClick()
         compose.onNodeWithText(app.getString(R.string.wfa_push_policy)).performScrollTo().assertExists()
         compose.onNodeWithText(app.getString(R.string.wfp_select_lens)).assertDoesNotExist()
+    }
+
+    @Test fun manualSiteCanBeSetAndReopenedWithoutLeavingTheAuxiliaryTarget() {
+        val prefs = app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+        val previous = prefs.all.filterKeys { it.startsWith("observer_site_") }
+        try {
+            compose.onNodeWithTag("push-settings").performClick()
+            val siteButton = hasText(app.getString(R.string.wf_observer_site)) and hasClickAction()
+            compose.onNode(siteButton).performScrollTo().performClick()
+            compose.onNodeWithText(app.getString(R.string.wf_observer_manual)).performClick()
+            compose.onNodeWithTag("observer-latitude").performTextReplacement("-31.25")
+            compose.onNodeWithTag("observer-longitude").performTextReplacement("115.9")
+            compose.onNodeWithText(app.getString(R.string.wf_observer_use)).performClick()
+            compose.onNodeWithText("M42").assertExists()
+            compose.onNode(siteButton).performScrollTo().performClick()
+            compose.onNodeWithText(app.getString(R.string.wf_observer_manual)).performClick()
+            compose.onNodeWithTag("observer-latitude").assertTextContains("-31.25")
+            org.junit.Assert.assertEquals("manual", PhoneSiteProvider.savedSite(app)?.origin)
+        } finally {
+            val editor = prefs.edit()
+            prefs.all.keys.filter { it.startsWith("observer_site_") }.forEach(editor::remove)
+            previous.forEach { (key, value) -> when (value) {
+                is Long -> editor.putLong(key, value)
+                is String -> editor.putString(key, value)
+                else -> Unit
+            } }
+            editor.commit()
+        }
     }
 }

@@ -14,6 +14,8 @@ import com.indigo.mobileobservatory.camera.PhoneSkyCaptureStore
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.recording.FITSWriter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
@@ -40,8 +42,15 @@ data class PhoneSkySolveResult(
     val observation: OpticalObservation? = null,
     val exposureMotionDeg: Double? = null,
     val handEyeSample: HandEyeSample? = null,
-    val mirrorBurstFallback: Boolean = false
+    val mirrorBurstFallback: Boolean = false,
+    /** Capture metadata of a single solved image, also usable without a synchronized IMU. */
+    val quickFrame: QuickPushFrame? = null,
+    val quickLensUnidentified: Boolean = false,
+    /** A preview suggestion for the two-step wizard; it has no pointing or mount authority. */
+    val trialMirrored: Boolean? = null,
+    val previewBurst: Boolean = false
 ) {
+    val quickObservedElapsedMs: Long? get() = quickFrame?.observedElapsedMs
     init {
         require(inputFrameCount >= 0)
         require(inputFrameCount == 1 || (observation == null && handEyeSample == null)) {
@@ -49,7 +58,7 @@ data class PhoneSkySolveResult(
         }
     }
     /** A multi-exposure image has no single timed pose until celestial-time reprojection exists. */
-    val requiresSingleFrameVerification get() = success && inputFrameCount > 1
+    val requiresSingleFrameVerification get() = success && (inputFrameCount > 1 || previewBurst)
 }
 
 enum class PhoneSkySolveStage {
@@ -109,6 +118,9 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
     private var fix: SkyAttitudeFix? = null
 
     val motionGate = MotionGate()
+    private val quickMotionSampler = QuickPushMotionSampler()
+    private var quickAlignmentMotion = false
+    private var lastQuickPoseUpdateMs = -1L
     private val attitudeTimeline = AttitudeTimeline(capacity = 12_000)
 
     @Volatile
@@ -118,11 +130,27 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
     var onMotion: ((MotionPhase) -> Unit)? = null
 
     val available: Boolean get() = rotationSensor != null
+    /** A sensor may be present while registration failed, or its event stream may have stopped. */
+    fun hasRecentMotionSample(nowElapsedMs: Long): Boolean {
+        val lastNs = lastSensorTimestampNs
+        return sensorRunning && lastNs > 0 && nowElapsedMs - lastNs / 1_000_000L in 0L..500L
+    }
     val plateSolved: Boolean get() = alignment.observation != null && currentPose != null
+
+    internal fun observeRetryField(session: PushToVerificationSession, nowElapsedMs: Long, mirrored: Boolean) {
+        if (hasRecentMotionSample(nowElapsedMs)) attitudeTimeline.latest()?.let { sample ->
+            // A flat handset above a diagonal mirror can yaw while its rear camera still points
+            // down. A large change of image-up can justify another photo, never a pointing fix.
+            session.observeRetryField(sample.opticalAxis, sensorSessionRevision, nowElapsedMs,
+                if (mirrored) sample.imageUp else null)
+        }
+    }
 
     private fun clearOpticalAnchor() {
         sensorSessionRevision++
         alignment.clear(); currentPose = null; fix = null; attitudeTimeline.clear()
+        quickMotionSampler.clear()
+        lastQuickPoseUpdateMs = -1L
         anchorHandEyeUncertaintyDeg = 0.0
     }
 
@@ -136,14 +164,15 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         }
     }
 
-    fun start(): Boolean {
+    fun start(quickAlignment: Boolean = false): Boolean {
         val sensor = rotationSensor ?: return false
-        clearOpticalAnchor()
-        sampleOrdering.clear()
-        motionGate.invalidateForDiscontinuity(SystemClock.elapsedRealtime())
-        onMotion?.invoke(motionGate.phase)
         synchronized(samplingLock) {
             if (sensorRunning) return true
+            clearOpticalAnchor()
+            sampleOrdering.clear()
+            quickAlignmentMotion = quickAlignment
+            motionGate.invalidateForDiscontinuity(SystemClock.elapsedRealtime())
+            onMotion?.invoke(motionGate.phase)
             if (!sensorManager.registerListener(idleSensorListener, sensor, PhoneImuSamplingMode.IDLE.periodUs)) return false
             sensorRunning = true
             samplingPolicy.start()
@@ -212,8 +241,30 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         rawDirection?.let { publish(it, utcNowMs) }
     }
 
+    /** Called after the UI accepted the single photograph for this physical lens and task. */
+    internal fun anchorQuickGuide(result: PhoneSkySolveResult, telescope: SkyDirection, site: ObserverSite,
+                                  handEye: HandEyeCalibration?): QuickGuideRay? {
+        val observation = result.observation ?: return null
+        val sampled = result.handEyeSample ?: return null
+        if (!quickAlignmentMotion || result.inputFrameCount != 1 || !result.success ||
+            sampled.observation != observation || sampled.sensorSessionId != "$sensorStreamIdentity:$sensorSessionRevision" ||
+            !hasRecentMotionSample(SystemClock.elapsedRealtime())) return null
+        val ray = QuickGuideRay.from(observation, telescope, handEye) ?: return null
+        val sensor = attitudeTimeline.sampleElapsed(observation.stamp.elapsedMidpointMs) ?: return null
+        if (sensor.imuPose() == null) return null
+        try {
+            alignment.align(observation, sensor, site, handEye)
+        } catch (_: IllegalArgumentException) { return null }
+        observerSite = site
+        anchorHandEyeUncertaintyDeg = handEye?.takeIf { it.appliesTo(observation) }?.uncertaintyDeg ?: 0.0
+        rawDirection?.let { publish(it, System.currentTimeMillis()) }
+        return ray
+    }
+
     fun motionBetween(startElapsedMs: Long, endElapsedMs: Long): Double? =
         attitudeTimeline.motionDuring(startElapsedMs, endElapsedMs)
+
+    internal fun recentMotionSamples() = attitudeTimeline.recentMotionSamples(SystemClock.elapsedRealtime())
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
@@ -256,27 +307,32 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         attitudeTimeline.add(sensorSnapshot)
         lastRawDirection = raw
         lastSensorTimestampNs = event.timestamp
-        if (previous != null && dtSec != null) {
-            if (dtSec in 0.001..0.5) {
-                val currentSensorPose = sensorSnapshot.imuPose()
-                if (previousPose != null && currentSensorPose != null) {
-                    val rate = rotationDistanceDeg(previousPose, currentSensorPose) / dtSec
-                    val phase = motionGate.ingest(rate, SystemClock.elapsedRealtime())
-                    onMotion?.invoke(phase)
-                } else {
-                    clearOpticalAnchor()
-                    motionGate.invalidateForDiscontinuity(SystemClock.elapsedRealtime())
-                    onMotion?.invoke(motionGate.phase)
-                }
+        val currentSensorPose = sensorSnapshot.imuPose()
+        if (currentSensorPose == null) {
+            clearOpticalAnchor()
+            motionGate.invalidateForDiscontinuity(SystemClock.elapsedRealtime())
+        } else if (quickAlignmentMotion) {
+            if (previousPose != null && dtSec != null &&
+                QuickGuideRay.implausibleStep(rotationDistanceDeg(previousPose, currentSensorPose), dtSec)) {
+                clearOpticalAnchor()
+                attitudeTimeline.add(sensorSnapshot)
+                motionGate.invalidateForDiscontinuity(event.timestamp / 1_000_000L)
             }
+            quickMotionSampler.observe(currentSensorPose, event.timestamp / 1_000_000L, motionGate)
+        } else if (previous != null && previousPose != null && dtSec != null && dtSec in 0.001..0.5) {
+            val rate = rotationDistanceDeg(previousPose, currentSensorPose) / dtSec
+            motionGate.ingest(rate, SystemClock.elapsedRealtime())
         }
+        // A valid first pose after a discontinuity seeds the timeline. Keep it for the next
+        // sample, otherwise the missing previous pose perpetually clears every new sample.
+        onMotion?.invoke(motionGate.phase)
         samplingPolicy.observeMotion(motionGate.phase, SystemClock.elapsedRealtime())
         updateSensorSampling(SystemClock.elapsedRealtime())
         publish(raw, System.currentTimeMillis())
     }
 
     suspend fun captureAndSolve(
-        site: ObserverSite,
+        site: ObserverSite?,
         exposureSeconds: Double = 2.0,
         iso: Int = 1600,
         cameraId: String? = null,
@@ -289,12 +345,19 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         mirrored: Boolean = false,
         installationRevision: Long = 0,
         opticsRevision: Long = 0,
-        handEyeCalibration: HandEyeCalibration? = null
+        handEyeCalibration: HandEyeCalibration? = null,
+        allowAutoExposure: Boolean = false,
+        onCameraFrame: ((frame: FrameData, sensorOrientation: Int) -> Unit)? = null,
+        discoverTrialParity: Boolean = false,
+        quickPointing: Boolean = false,
+        requireAlignedBurst: Boolean = false,
+        onCameraBusy: (Boolean) -> Unit = {}
     ): PhoneSkySolveResult {
         // Plate solving remains available without a rotation-vector sensor. In that case it
         // returns the photographic solution while live push-to orientation awaits an IMU sample.
         val samplingLease = samplingPolicy.beginVerification(SystemClock.elapsedRealtime())
         val captureStartedAt = System.currentTimeMillis()
+        val captureStartedElapsedMs = SystemClock.elapsedRealtime()
 
         return try {
             updateSensorSampling(SystemClock.elapsedRealtime())
@@ -316,11 +379,16 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                     iso = iso,
                     preferRaw = preferRaw,
                     cameraId = cameraId,
+                    allowAutoExposure = allowAutoExposure,
                     frameCount = if (mirrored && handEyeCalibration?.valid != true) 1 else burstFrameCount,
+                    onCameraBusy = onCameraBusy,
                     onFrameCaptured = onBurstProgress
                 )
             }
             val capture = burst.first
+            // The camera session is closed. A first-use trial can now display the still while
+            // extraction and blind solving continue, or relinquish this task for quick alignment.
+            onCameraFrame?.invoke(capture.frame, capture.metadata.sensorOrientation)
             val captureOrientationMatches = activeLensKey == requestedLens &&
                 lastSensorOrientationDeg == capture.metadata.sensorOrientation
             if (updateLivePointing && !captureOrientationMatches) prepareLens(requestedLens, capture.metadata.sensorOrientation)
@@ -349,7 +417,9 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
             // Before calibration, or across a clock/sensor gap, solve the first photograph alone.
             val canAlignMirrorBurst = !mirrored || (extrinsic != null && poses.all { it != null } &&
                 capture.fovWidthDeg?.let { it > 1.0 } == true && capture.fovHeightDeg?.let { it > 1.0 } == true)
-            val includedCaptures = if (canAlignMirrorBurst) burst.captures else listOf(capture)
+            val canRegister = canAlignMirrorBurst && (!requireAlignedBurst ||
+                (poses.all { it != null } && (capture.fovWidthDeg ?: 0.0) > 1.0 && (capture.fovHeightDeg ?: 0.0) > 1.0))
+            val includedCaptures = if (canRegister) burst.captures else listOf(capture)
             val mirrorBurstFallback = mirrored && burstFrameCount > 1 && includedCaptures.size == 1
             val lastStamp = includedCaptures.last().metadata.observationStamp
             val exposureMotion = if (firstStamp != null && lastStamp != null) attitudeTimeline.motionDuring(
@@ -376,22 +446,7 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                     fovHeightDeg = capture.fovHeightDeg
                 )
             }
-            val correctedExtraction = StarCoordinateUndistorter.correct(
-                extraction = extraction,
-                calibration = capture.metadata.lensCalibration,
-                cropLeftPx = capture.metadata.cropLeftPx,
-                cropTopPx = capture.metadata.cropTopPx,
-                cropWidthPx = capture.metadata.cropWidthPx,
-                cropHeightPx = capture.metadata.cropHeightPx,
-                frameWidth = stacked.frame.width,
-                frameHeight = stacked.frame.height,
-                alreadyCorrectedByCamera = !capture.usedRaw && (capture.metadata.distortionCorrectionMode ==
-                    android.hardware.camera2.CaptureRequest.DISTORTION_CORRECTION_MODE_FAST ||
-                    capture.metadata.distortionCorrectionMode ==
-                    android.hardware.camera2.CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY),
-                coordinateDomain = capture.metadata.calibrationCoordinateDomain,
-                sampledFootprint = capture.metadata.solveFootprint
-            )
+            val correctedExtraction = StarCoordinateUndistorter.correct(extraction, capture.frameCalibration())
             val solveExtraction = if (!mirrored) correctedExtraction else correctedExtraction.copy(
                 stars = correctedExtraction.stars.map { it.copy(x = stacked.frame.width - 1 - it.x) })
             val extractionNanos = System.nanoTime() - extractionStarted
@@ -440,11 +495,14 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                 ?: if (!mirrored && captureOrientationMatches) midSnapshot?.imageUp ?: matrixAtCapture?.let { matrix ->
                 CameraAttitudePrior.imageAxesEnu(matrix, capture.metadata.sensorOrientation).imageUp
             } else null
-            val attitudePrior = imuDirection?.let { direction ->
+            val attitudePrior = if (site == null) null else imuDirection?.let { direction ->
                 CameraAttitudePrior.fromOpticalAxis(direction, imuCameraUp, observationTime, site)
             }
-            val localSolve = withContext(Dispatchers.Default) {
-                WideFieldSolver.solve(WideFieldSolveRequest(
+            val trial = discoverTrialParity && !updateLivePointing && handEyeCalibration == null &&
+                burstFrameCount == 1 && stacked.inputFrameCount == 1
+            val (localSolve, trialMirrored) = withContext(Dispatchers.Default) {
+                val solveContext = currentCoroutineContext()
+                val request = WideFieldSolveRequest(
                     extraction = solveExtraction,
                     frameWidth = stacked.frame.width,
                     frameHeight = stacked.frame.height,
@@ -460,13 +518,25 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                         capture.metadata.physicalCameraId, capture.metadata.focalLengthMm,
                         capture.capability.equivalentFocalLengthMm?.toDouble(), capture.exposureNs, capture.iso,
                         stacked.inputFrameCount, burst.sessionOpenLatencyMs, capture.captureLatencyMs,
-                        extractionNanos, mirrored, fitsFile.absolutePath)
-                ))
+                        extractionNanos, mirrored, fitsFile.absolutePath),
+                    continueBlindSearch = { solveContext.ensureActive(); true }
+                )
+                when {
+                    trial -> WideFieldSolver.solveTrial(request, mirrored)
+                    quickPointing -> WideFieldSolver.solvePhotograph(request) to null
+                    else -> WideFieldSolver.solve(request) to null
+                }
             }
             val raDeg = localSolve.raDeg
             val decDeg = localSolve.decDeg
-            writeSolveDiagnostics(fitsFile, capture, localSolve, attitudePrior)
-            if (!localSolve.success || raDeg == null || decDeg == null) {
+            writeSolveDiagnostics(fitsFile, capture, localSolve,
+                attitudePrior.takeUnless { trial || quickPointing }, trialMirrored)
+            if (trial) {
+                if (localSolve.success) onProgress(PhoneSkySolveStage.COMPLETE)
+                return PhoneSkySolveResult(localSolve.success, localSolve.message, skySolution = localSolve,
+                    fitsPath = fitsFile.absolutePath, frame = stacked.frame, extraction = extraction,
+                    cameraLabel = capture.capability.displayLabel, trialMirrored = trialMirrored)
+            } else if (!localSolve.success || raDeg == null || decDeg == null) {
                 PhoneSkySolveResult(
                     success = false,
                     message = localSolve.message,
@@ -494,7 +564,7 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                         acquisitionDeviceId = "phone/${captureIdentity.physicalLensId}",
                         plateScaleDegPerPixel = localSolve.arcsecPerPixel?.div(3600.0))
                 } else null
-                if (updateLivePointing && opticalObservation != null && midSnapshot != null && capturedSensorSession == sensorSessionRevision) {
+                if (site != null && updateLivePointing && opticalObservation != null && midSnapshot != null && capturedSensorSession == sensorSessionRevision) {
                     alignment.align(opticalObservation, midSnapshot, site, matchedHandEye)
                     anchorHandEyeUncertaintyDeg = matchedHandEye?.uncertaintyDeg ?: 0.0
                     publish(rawDirection ?: midSnapshot.opticalAxis, System.currentTimeMillis())
@@ -513,11 +583,16 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                     inputFrameCount = stacked.inputFrameCount,
                     observation = opticalObservation,
                     exposureMotionDeg = motion,
-                    handEyeSample = if (opticalObservation != null && midSnapshot?.elapsedMs != null) midSnapshot.imuPose()?.let {
+                    handEyeSample = if (site != null && opticalObservation != null && midSnapshot?.elapsedMs != null) midSnapshot.imuPose()?.let {
                         HandEyeSample(opticalObservation, it, midSnapshot.timestampMs, midSnapshot.elapsedMs, site,
                             "$sensorStreamIdentity:$capturedSensorSession")
                     } else null,
-                    mirrorBurstFallback = mirrorBurstFallback
+                    mirrorBurstFallback = mirrorBurstFallback,
+                    quickFrame = if (stacked.inputFrameCount == 1 && capture.hasIdentifiableLens) QuickPushFrame(
+                        capture.capability.cameraId, captureIdentity.physicalLensId, captureGeometry,
+                        stamp?.let { it.elapsedMidpointMs - it.clockUncertaintyMs } ?: captureStartedElapsedMs
+                    ) else null,
+                    quickLensUnidentified = !capture.hasIdentifiableLens
                 )
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -537,7 +612,9 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
             PhoneSkySolveResult(false, message, skySolution = WideFieldSolveResult(false, message, failure = WideFieldSolveFailure.RESOURCE_LIMIT),
                 inputFrameCount = 0)
         } catch (t: Throwable) {
-            PhoneSkySolveResult(false, t.message ?: t.javaClass.simpleName)
+            val message = t.message ?: t.javaClass.simpleName
+            PhoneSkySolveResult(false, message, skySolution = WideFieldSolveResult(false, message,
+                failure = WideFieldSolveFailure.CAPTURE_FAILED), inputFrameCount = 0)
         } finally {
             samplingPolicy.endVerification(samplingLease, SystemClock.elapsedRealtime())
             updateSensorSampling(SystemClock.elapsedRealtime())
@@ -548,7 +625,8 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         fitsFile: File,
         capture: com.indigo.mobileobservatory.camera.PhoneSkyCaptureResult,
         solve: WideFieldSolveResult,
-        prior: AttitudeSolvePrior?
+        prior: AttitudeSolvePrior?,
+        trialMirrored: Boolean? = null
     ) {
         val metadata = capture.metadata
         val json = JSONObject().apply {
@@ -578,6 +656,7 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
             put("raDegJ2000", solve.raDeg)
             put("decDegJ2000", solve.decDeg)
             put("imageUpPositionAngleDeg", solve.rotationDeg)
+            trialMirrored?.let { put("trialImageMirrored", it) }
             put("fovWidthDeg", capture.fovWidthDeg)
             put("fovHeightDeg", capture.fovHeightDeg)
             put("priorRaDeg", prior?.centerRaDeg)
@@ -595,7 +674,14 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
     }
 
     private fun publish(direction: Direction3, timestampMs: Long) {
-        val pose = attitudeTimeline.latest()?.let { alignment.pose(it, timestampMs, SystemClock.elapsedRealtime()) }
+        val elapsed = SystemClock.elapsedRealtime()
+        val quickAge = alignment.observation?.stamp?.let { elapsed - (it.elapsedMidpointMs - it.clockUncertaintyMs) }
+        val needPose = !quickAlignmentMotion || (motionGate.phase == MotionPhase.MOVING &&
+            quickAge != null && quickAge in 0L until QuickPushAlignment.MAX_AGE_MS)
+        // Motion detection still consumes every sensor event; the relative arrow is drawn at 15 Hz.
+        if (quickAlignmentMotion && needPose && currentPose != null && elapsed - lastQuickPoseUpdateMs in 0..65) return
+        val pose = if (needPose) attitudeTimeline.latest()?.let { alignment.pose(it, timestampMs, elapsed) } else null
+        if (quickAlignmentMotion && pose != null) lastQuickPoseUpdateMs = elapsed
         currentPose = pose
         val sky = pose?.forward?.direction()
         val h = if (sky != null && observerSite != null) CoordinateTransform.j2000ToTopocentric(

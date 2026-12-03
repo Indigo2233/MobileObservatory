@@ -22,6 +22,7 @@ internal data class PointingCalibrationDraft(
     val error: String? = null,
     val saved: Boolean = false,
     val alignmentPair: CalibrationPair? = null,
+    val remount: RemountResult? = null,
     val revisions: List<PointingRepository.CaptureRevision> = emptyList(),
     val configurationKey: String = "",
     val mirrored: Boolean = false,
@@ -69,11 +70,21 @@ internal class PointingCalibrationTask(private val testScope: CoroutineScope? = 
                mirrored: Boolean = false, alignmentOnly: Boolean = false,
                onFailure: (Throwable) -> String = { it.message ?: "Calibration failed" },
                capture: suspend () -> PointingCalibrationCapture) =
-        sample(RepositoryCalibrationTaskStore(repository), configurationKey, paths, mirrored, alignmentOnly, onFailure, capture)
+        sample(RepositoryCalibrationTaskStore(repository), configurationKey, paths, mirrored, alignmentOnly, onFailure, capture = capture)
+
+    fun checkRemount(repository: PointingRepository, configurationKey: String, paths: List<String>,
+                     expected: OpticalCalibration, requestedElapsedMs: Long, field: VerificationField,
+                     onFailure: (Throwable) -> String, capture: suspend () -> PointingCalibrationCapture) =
+        sample(RepositoryCalibrationTaskStore(repository), configurationKey, paths,
+            mirrored = expected.sourceParity == ImageParity.MIRRORED, alignmentOnly = true,
+            onFailure = onFailure, capture = capture, verifyRemount = { pair, revisions ->
+                repository.verifyPhoneRemount(expected, pair, requestedElapsedMs, field, revisions)
+            })
 
     internal fun sample(store: CalibrationTaskStore, configurationKey: String, paths: List<String>,
                         mirrored: Boolean = false, alignmentOnly: Boolean = false,
                         onFailure: (Throwable) -> String = { it.message ?: "Calibration failed" },
+                        verifyRemount: ((CalibrationPair, List<PointingRepository.CaptureRevision>) -> RemountResult)? = null,
                         capture: suspend () -> PointingCalibrationCapture) {
         if (_draft.value.busy) return
         if (!prepare(store, configurationKey, paths, mirrored, clearTraining = alignmentOnly, onFailure = onFailure)) return
@@ -84,7 +95,10 @@ internal class PointingCalibrationTask(private val testScope: CoroutineScope? = 
             try {
                 val result = capture()
                 ensureCurrent(request, store, configurationKey)
-                if (alignmentOnly) {
+                if (verifyRemount != null) {
+                    val measured = verifyRemount(result.pair, _draft.value.revisions)
+                    _draft.value = _draft.value.copy(remount = measured, alignmentPair = result.pair)
+                } else if (alignmentOnly) {
                     // Validate the same timing/motion contract as a final calibration. Never train on a rough adjustment.
                     CalibrationAlignmentOffset.fromPair(result.pair)
                     checkCapturedPaths(result.pair)

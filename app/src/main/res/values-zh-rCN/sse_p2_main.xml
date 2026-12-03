@@ -1,0 +1,18 @@
+<resources>
+    <string name="capture_camera_in_use_by_guider">导星正在使用这台相机。请先停止导星曝光，再调整拍摄。</string>
+    <string name="sse_main_camera_needed">请连接装在主镜上的相机。</string>
+    <string name="sse_main_camera_busy">主镜或相机正有任务，可换个定位来源，也可等任务结束。</string>
+    <string name="sse_main_optics_needed">在主镜光路中选择相机，并确认焦距。</string>
+    <string name="sse_main_checking">正在检查主镜相机…</string>
+    <string name="sse_main_capture">用主镜拍一张定位</string>
+    <string name="sse_main_retake">再拍一张定位</string>
+    <string name="sse_main_solving">正在测量镜筒指向…</string>
+    <string name="sse_main_first">稳住镜筒，拍一张星空就能测出指向。</string>
+    <string name="sse_main_field_hit">目标在这张照片内</string>
+    <string name="sse_main_separation">拍摄时，镜筒离目标 %1$s</string>
+    <string name="sse_main_last">上次拍摄 · %1$s</string>
+    <string name="sse_main_chart_label">拍摄时的推镜方向</string>
+    <string name="sse_main_position">镜筒光轴 · 赤经 %1$.3f h · 赤纬 %2$.2f°（J2000）</string>
+    <string name="sse_main_site_needed">设置观测地点后，可查看推镜方向。</string>
+    <string name="sse_main_failed">没有认出这片星空。检查对焦、曝光和画面里的星点，再拍一次。</string>
+</resources>

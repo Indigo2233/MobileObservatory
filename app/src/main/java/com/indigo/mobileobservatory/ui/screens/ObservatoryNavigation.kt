@@ -3,6 +3,8 @@ package com.indigo.mobileobservatory.ui.screens
 /** Only workspaces are roots. Switching them never builds a history of tabs. */
 enum class ObservatoryWorkspace { STAR_MAP, CAPTURE, MEDIA, EQUIPMENT, TOOLS }
 
+private const val RESUME_SKY_GUIDE_FROM_CAPTURE = "resume-sky-guide-from-capture"
+
 enum class ObservatoryDestination {
     SETTINGS, PREPARATION, POINTING_SETUP, AUXILIARY_CALIBRATION, TARGETS, PUSH_TO, PUSH_TO_AUXILIARY, PHONE_DEBUG,
     PLATE_SOLVE, SOLVED_FRAMING, POLAR_ALIGNMENT, GUIDE, STACK, PLAYER, SEQUENCE, SOLAR_SCAN
@@ -28,6 +30,16 @@ data class ObservatoryNavigation(
         copy(workspace = workspace, pages = suspendedPages[workspace].orEmpty(),
             suspendedPages = (suspendedPages + (this.workspace to pages)) - workspace)
     fun open(destination: ObservatoryDestination, argument: String? = null, category: String? = null): ObservatoryNavigation {
+        if (destination == ObservatoryDestination.PUSH_TO && workspace == ObservatoryWorkspace.CAPTURE && pages.isEmpty()) {
+            val sky = select(ObservatoryWorkspace.STAR_MAP)
+            val existing = sky.pages.lastOrNull { it.destination == ObservatoryDestination.PUSH_TO ||
+                it.destination == ObservatoryDestination.PUSH_TO_AUXILIARY }
+            // Resume the same target and any in-progress alignment above it.
+            return if (existing == null) sky.open(destination, category = workspace.name)
+            else sky.copy(pages = sky.pages.map {
+                if (it.id == existing.id && it.category == null) it.copy(category = RESUME_SKY_GUIDE_FROM_CAPTURE) else it
+            })
+        }
         // Each stack mode has one coordinator/task. Reopening it must not create an
         // older-looking screen backed by a newer source. Global tools also reuse their page.
         val calibrationAliases = setOf(ObservatoryDestination.POINTING_SETUP, ObservatoryDestination.AUXILIARY_CALIBRATION)
@@ -64,6 +76,11 @@ data class ObservatoryNavigation(
     }
 
     fun back(): ObservatoryNavigation = when {
+        pages.lastOrNull()?.category == RESUME_SKY_GUIDE_FROM_CAPTURE ->
+            copy(pages = pages.dropLast(1) + pages.last().copy(category = null)).select(ObservatoryWorkspace.CAPTURE)
+        (current == ObservatoryDestination.PUSH_TO || current == ObservatoryDestination.PUSH_TO_AUXILIARY) &&
+            pages.last().category == ObservatoryWorkspace.CAPTURE.name ->
+            copy(pages = pages.dropLast(1)).select(ObservatoryWorkspace.CAPTURE)
         current == ObservatoryDestination.SOLVED_FRAMING -> {
             val origin = ObservatoryWorkspace.entries.firstOrNull { it.name == pages.last().category } ?: workspace
             copy(pages = pages.dropLast(1)).select(origin)

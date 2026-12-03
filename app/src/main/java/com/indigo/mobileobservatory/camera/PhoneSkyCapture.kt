@@ -50,7 +50,10 @@ data class PhoneSkyCaptureResult(
     /** Written during capture, while the RAW [Image] is still valid. */
     val dngPath: String? = null,
     val dngError: String? = null
-)
+) {
+    /** An unpinned logical camera may switch lenses between daylight alignment and night capture. */
+    val hasIdentifiableLens get() = !capability.isLogicalMultiCamera || !metadata.physicalCameraId.isNullOrBlank()
+}
 
 /** Actual Camera2 values attached to an individual still frame for solve diagnostics. */
 data class PhoneCaptureMetadata(
@@ -135,9 +138,36 @@ class PhoneSkyCapture(private val context: Context) {
         maxLongSide: Int = 2048,
         cameraId: String? = null,
         dngOutputDirectory: File? = null,
+        allowAutoExposure: Boolean = false,
+        onCameraBusy: (Boolean) -> Unit = {},
         onFrameCaptured: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): PhoneSkyBurstCaptureResult {
         require(frameCount in 1..16) { "frameCount must be in 1..16" }
+        val captures = ArrayList<PhoneSkyCaptureResult>(frameCount)
+        captureFrames(exposureSeconds, iso, preferRaw, maxLongSide, cameraId, dngOutputDirectory, frameCount, allowAutoExposure, onCameraBusy) {
+            captures += it
+            onFrameCaptured(captures.size, frameCount)
+        }
+        return PhoneSkyBurstCaptureResult(captures, frameCount, captures.first().sessionOpenLatencyMs)
+    }
+
+    /** Live, metered stills in exactly the same native pixel geometry as a later sky solve.
+     * The consumer applies backpressure; no queue or file is created. Cancel to release Camera2. */
+    suspend fun alignmentPreview(cameraId: String, preferRaw: Boolean, onFrame: suspend (PhoneSkyCaptureResult) -> Unit) =
+        captureFrames(0.0, PhoneManualExposure.ISO_AUTO, preferRaw, 2048, cameraId, null, null, true, onFrame = onFrame)
+
+    private suspend fun captureFrames(
+        exposureSeconds: Double,
+        iso: Int,
+        preferRaw: Boolean,
+        maxLongSide: Int,
+        cameraId: String?,
+        dngOutputDirectory: File?,
+        frameCount: Int?,
+        allowAutoExposure: Boolean,
+        onCameraBusy: (Boolean) -> Unit = {},
+        onFrame: suspend (PhoneSkyCaptureResult) -> Unit
+    ) {
         require(maxLongSide in 1..8192)
         val capability = if (cameraId != null) {
             resolveCapability(cameraId)
@@ -158,43 +188,44 @@ class PhoneSkyCapture(private val context: Context) {
         } else {
             PhoneCameraCapability.probe(context, openId)
         }
-        if (!openCapability.supportsManualSensor) {
+        if (!openCapability.supportsManualSensor && !allowAutoExposure) {
             throw IllegalStateException(
                 "Camera ${capability.displayLabel} lacks MANUAL_SENSOR; try another lens"
             )
         }
 
-        val useRaw = preferRaw && openCapability.supportsRaw && openCapability.rawOutputSizes.isNotEmpty()
+        val useAe = frameCount == null || !openCapability.supportsManualSensor
+        val useRaw = preferRaw && openCapability.supportsManualSensor && openCapability.supportsRaw && openCapability.rawOutputSizes.isNotEmpty()
         val outputSize = chooseSize(
             if (useRaw) openCapability.rawOutputSizes else openCapability.yuvOutputSizes,
             maxLongSide
         ) ?: throw IllegalStateException("No suitable output size")
         val reduction = PhoneMonoFrameConverter.plan(outputSize.width, outputSize.height, maxLongSide, useRaw)
         val monoBpp = if (useRaw) 2 else 1
-        PhoneSkyResourceBudget.requireCaptureHeap(reduction, monoBpp, frameCount)
+        PhoneSkyResourceBudget.requireCaptureHeap(reduction, monoBpp, frameCount ?: 2)
         val memoryInfo = ActivityManager.MemoryInfo()
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memoryInfo)
         if (memoryInfo.lowMemory) throw PhoneSkyResourceException(PhoneSkyResourceLimit.CAMERA_BUFFERS)
         PhoneSkyResourceBudget.requireNativeCapture(outputSize.width, outputSize.height, useRaw, memoryInfo.availMem)
         val solveStorage = context.getExternalFilesDir(null) ?: context.filesDir
         val solveBytes = PhoneSkyResourceBudget.frameBytes(reduction.outputWidth, reduction.outputHeight, monoBpp) * 2 + 1_048_576
-        PhoneSkyResourceBudget.requireStorage(solveStorage.usableSpace, outputSize.width, outputSize.height, 0, solveBytes)
+        if (frameCount != null) PhoneSkyResourceBudget.requireStorage(solveStorage.usableSpace, outputSize.width, outputSize.height, 0, solveBytes)
         if (useRaw && dngOutputDirectory != null) {
             if (!dngOutputDirectory.isDirectory && !dngOutputDirectory.mkdirs()) throw PhoneSkyResourceException(PhoneSkyResourceLimit.STORAGE)
-            PhoneSkyResourceBudget.requireStorage(dngOutputDirectory.usableSpace, outputSize.width, outputSize.height, frameCount, solveBytes)
+            PhoneSkyResourceBudget.requireStorage(dngOutputDirectory.usableSpace, outputSize.width, outputSize.height, requireNotNull(frameCount), solveBytes)
         }
 
         val exposureRange = openChars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
             ?: openCapability.exposureTimeRangeNs
-            ?: throw IllegalStateException("No exposure time range")
         val isoRange = openChars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             ?: openCapability.isoRange
-            ?: throw IllegalStateException("No ISO range")
         val maxFrameDuration = openChars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
             ?: openCapability.maxFrameDurationNs ?: 0L
-        val maxNs = PhoneManualExposure.usableMaxExposureNs(exposureRange.upper, maxFrameDuration)
-        val exposureNs = (exposureSeconds * 1_000_000_000.0).toLong()
-            .coerceIn(exposureRange.lower, maxNs)
+        val exposureNs = if (useAe) 0L else {
+            requireNotNull(exposureRange) { "No exposure time range" }
+            val maxNs = PhoneManualExposure.usableMaxExposureNs(exposureRange.upper, maxFrameDuration)
+            (exposureSeconds * 1_000_000_000.0).toLong().coerceIn(exposureRange.lower, maxNs)
+        }
         val autoIso = iso == PhoneManualExposure.ISO_AUTO
 
         val thread = HandlerThread("PhoneSkyCapture").also { it.start() }
@@ -208,13 +239,16 @@ class PhoneSkyCapture(private val context: Context) {
 
         try {
             val openStart = System.nanoTime()
+            onCameraBusy(true)
             device = openCamera(openId)
             val physicalId = capability.logicalParentId?.let { capability.cameraId }
             session = createSession(device, reader.surface, physicalId, handler)
             val sessionOpenLatencyMs = (System.nanoTime() - openStart) / 1_000_000
 
-            val captures = ArrayList<PhoneSkyCaptureResult>(frameCount)
-            val sensitivity = if (!autoIso) {
+            val sensitivity = if (useAe) {
+                0 // AE supplies exposure and ISO; unknown values stay unknown.
+            } else if (!autoIso) {
+                requireNotNull(isoRange) { "No ISO range" }
                 iso.coerceIn(isoRange.lower, isoRange.upper)
             } else {
                 meterSensitivity(
@@ -223,16 +257,17 @@ class PhoneSkyCapture(private val context: Context) {
                     reader = reader,
                     handler = handler,
                     targetExposureNs = exposureNs,
-                    isoRange = isoRange,
+                    isoRange = requireNotNull(isoRange) { "No ISO range" },
                     chars = openChars
                 )
             }
-            repeat(frameCount) { index ->
+            var index = 0
+            while (frameCount == null || index < frameCount) {
                 currentCoroutineContext().ensureActive()
-                PhoneSkyResourceBudget.requireCaptureHeap(reduction, monoBpp, frameCount - index)
-                PhoneSkyResourceBudget.requireStorage(solveStorage.usableSpace, outputSize.width, outputSize.height, 0, solveBytes)
+                PhoneSkyResourceBudget.requireCaptureHeap(reduction, monoBpp, frameCount?.minus(index) ?: 2)
+                if (frameCount != null) PhoneSkyResourceBudget.requireStorage(solveStorage.usableSpace, outputSize.width, outputSize.height, 0, solveBytes)
                 if (useRaw && dngOutputDirectory != null) PhoneSkyResourceBudget.requireStorage(
-                    dngOutputDirectory.usableSpace, outputSize.width, outputSize.height, frameCount - index, solveBytes)
+                    dngOutputDirectory.usableSpace, outputSize.width, outputSize.height, requireNotNull(frameCount) - index, solveBytes)
                 val captureStart = System.nanoTime()
                 val (image, result) = stillCapture(
                     device = device,
@@ -241,14 +276,15 @@ class PhoneSkyCapture(private val context: Context) {
                     handler = handler,
                     exposureNs = exposureNs,
                     iso = sensitivity,
-                    autoIso = false,
+                    autoIso = useAe,
+                    sceneExposure = useAe,
                     chars = openChars
                 )
                 val captureLatencyMs = (System.nanoTime() - captureStart) / 1_000_000
                 var dngPath: String? = null
                 var dngError: String? = null
                 val captureContext = currentCoroutineContext()
-                try {
+                val capture = try {
                     val frame = if (useRaw) {
                         val dngFile = dngOutputDirectory?.let { directory ->
                             File(directory, "phone_sky_${System.currentTimeMillis()}_${index + 1}.dng")
@@ -269,11 +305,12 @@ class PhoneSkyCapture(private val context: Context) {
                     }
                     val metadata = captureMetadata(
                         capability, openId, physicalId, result, frame.width, frame.height, useRaw,
-                        PhoneMonoFrameConverter.plan(image.width, image.height, maxLongSide, useRaw)
+                        PhoneMonoFrameConverter.plan(image.width, image.height, maxLongSide, useRaw),
+                        requireReportedExposure = useAe
                     )
                     val actualExposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: exposureNs
                     val actualIso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: sensitivity
-                    captures += PhoneSkyCaptureResult(
+                    PhoneSkyCaptureResult(
                         frame = frame,
                         capability = capability,
                         usedRaw = useRaw,
@@ -288,15 +325,15 @@ class PhoneSkyCapture(private val context: Context) {
                         dngPath = dngPath,
                         dngError = dngError
                     )
-                    onFrameCaptured(index + 1, frameCount)
                 } finally {
                     try {
                         image.close()
                     } catch (_: Exception) {
                     }
                 }
+                onFrame(capture)
+                index++
             }
-            return PhoneSkyBurstCaptureResult(captures, frameCount, sessionOpenLatencyMs)
         } finally {
             try {
                 session?.close()
@@ -306,6 +343,7 @@ class PhoneSkyCapture(private val context: Context) {
                 device?.close()
             } catch (_: Exception) {
             }
+            onCameraBusy(false)
             reader.close()
             thread.quitSafely()
         }
@@ -326,7 +364,8 @@ class PhoneSkyCapture(private val context: Context) {
         outputWidth: Int,
         outputHeight: Int,
         usedRaw: Boolean,
-        reduction: PhoneMonoReduction
+        reduction: PhoneMonoReduction,
+        requireReportedExposure: Boolean
     ): PhoneCaptureMetadata {
         val physicalResult = if (physicalCameraId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             result.physicalCameraResults[physicalCameraId]
@@ -381,10 +420,12 @@ class PhoneSkyCapture(private val context: Context) {
         val clockBefore = android.os.SystemClock.elapsedRealtimeNanos()
         val clockUtc = System.currentTimeMillis()
         val clockAfter = android.os.SystemClock.elapsedRealtimeNanos()
-        val stamp = com.indigo.mobileobservatory.pointing.ObservationClock.fromRealtimeSensor(
-            timestampNs, lensResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
-            capability.timestampIsRealtime, clockUtc, clockBefore + (clockAfter - clockBefore) / 2,
-            (clockAfter - clockBefore + 1_999_999L) / 2_000_000L + 1)
+        val reportedExposure = lensResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+        val stamp = if (requireReportedExposure && (reportedExposure == null || reportedExposure <= 0L)) null else
+            com.indigo.mobileobservatory.pointing.ObservationClock.fromRealtimeSensor(
+                timestampNs, reportedExposure ?: 0L, capability.timestampIsRealtime,
+                clockUtc, clockBefore + (clockAfter - clockBefore) / 2,
+                (clockAfter - clockBefore + 1_999_999L) / 2_000_000L + 1)
         val frameCalibration = if (lensResult != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             calibrationFrom(
                 lensResult.get(CaptureResult.LENS_INTRINSIC_CALIBRATION),
@@ -573,13 +614,14 @@ class PhoneSkyCapture(private val context: Context) {
         exposureNs: Long,
         iso: Int,
         chars: CameraCharacteristics,
-        autoIso: Boolean = false
+        autoIso: Boolean = false,
+        sceneExposure: Boolean = false
     ): Pair<Image, TotalCaptureResult> = suspendCancellableCoroutine { cont ->
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         builder.addTarget(reader.surface)
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+        if (!sceneExposure) builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
         if (autoIso) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         } else {
@@ -594,7 +636,7 @@ class PhoneSkyCapture(private val context: Context) {
         } else {
             exposureNs
         }
-        builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDuration)
+        if (!sceneExposure) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDuration)
         if (chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.let { it > 0f } == true) {
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0f)
         }

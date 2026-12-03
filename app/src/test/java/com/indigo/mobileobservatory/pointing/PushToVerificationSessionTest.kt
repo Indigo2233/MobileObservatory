@@ -91,6 +91,20 @@ class PushToVerificationSessionTest {
         assertNotNull(s.beginCapture(now + 60_001))
     }
 
+    @Test fun receivingAResultEnforcesTheDeadlineEvenIfTheUiHasNotTicked() {
+        val session = session()
+        val late = session.beginCapture(1_000)!!
+        val delayedExposure = evidence(late).copy(observedElapsedMs = 45_900,
+            exposureStartElapsedMs = 45_800, exposureEndElapsedMs = 46_000)
+        assertFalse(session.complete(late, delayedExposure, field, 46_000))
+        assertEquals("capture_timeout", session.state.rejectionReason)
+        session.retry(46_001)
+        val old = session.beginCapture(46_001)!!
+        val observation = evidence(old)
+        assertFalse(session.complete(old, observation, field, observation.earliestObservedElapsedMs + 10_000))
+        assertEquals("observation_stale", session.state.rejectionReason)
+    }
+
     @Test fun clockExpiresAnUnmovingDobAndCaptureTimeoutDoesNotAcceptLateResult() {
         val s = session(); val ticket = s.beginCapture(1_000)!!
         s.complete(ticket, evidence(ticket), field, 1_300)

@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ObservatoryNavigationTest {
+    @Test fun disconnectedCameraOpensTheExistingSkyGuideAndReturnsToCapture() {
+        val original = ObservatoryNavigation().select(STAR_MAP).open(TARGETS).open(PUSH_TO)
+        val alignment = original.open(POINTING_SETUP)
+        val resumed = alignment.select(CAPTURE).open(PUSH_TO)
+        assertEquals(STAR_MAP, resumed.workspace)
+        assertEquals(alignment.pages.map { it.id }, resumed.pages.map { it.id })
+        val guide = ObservatoryNavigation.restore(resumed.save()).back()
+        assertEquals(PUSH_TO, guide.current)
+        assertEquals(CAPTURE, guide.back().workspace)
+        val restoredSky = guide.back().select(STAR_MAP)
+        assertEquals(original.pages, restoredSky.pages)
+        assertEquals(TARGETS, restoredSky.back().current)
+        val firstVisit = ObservatoryNavigation().open(PUSH_TO)
+        assertEquals(STAR_MAP, firstVisit.workspace)
+        assertEquals(CAPTURE, firstVisit.back().workspace)
+        assertTrue(firstVisit.back().select(STAR_MAP).pages.isEmpty())
+        assertFalse(firstVisit.back().canGoBack)
+    }
+
     @Test fun solvedFramingReturnsToTheSolvePageAndKeepsThePriorSkyTask() {
         val sky = ObservatoryNavigation().select(STAR_MAP).open(TARGETS)
         val solve = sky.select(CAPTURE).open(PLATE_SOLVE, "/frame.fits", "current-frame")

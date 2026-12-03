@@ -173,7 +173,8 @@ data class StarMapTarget(
     val raHours: Double,
     val decDegrees: Double,
     val frame: String,
-    val positionAngleDeg: Double = 0.0
+    val positionAngleDeg: Double = 0.0,
+    val solarBody: com.indigo.mobileobservatory.astro.PushSolarBody? = null
 ) {
     fun coordinatesText(): String {
         return "RA %.5f h  Dec %+.4f°  %s".format(
@@ -187,11 +188,12 @@ data class StarMapTarget(
 
 private val StarMapTargetSaver = listSaver<StarMapTarget?, Any>(
     save = { target ->
-        target?.let { listOf(it.name, it.raHours, it.decDegrees, it.frame, it.positionAngleDeg) } ?: emptyList()
+        target?.let { listOf(it.name, it.raHours, it.decDegrees, it.frame, it.positionAngleDeg, it.solarBody?.name.orEmpty()) } ?: emptyList()
     },
     restore = { values ->
-        values.takeIf { it.size == 5 }?.let {
-            StarMapTarget(it[0] as String, it[1] as Double, it[2] as Double, it[3] as String, it[4] as Double)
+        values.takeIf { it.size >= 5 }?.let {
+            StarMapTarget(it[0] as String, it[1] as Double, it[2] as Double, it[3] as String, it[4] as Double,
+                com.indigo.mobileobservatory.astro.PushSolarBody.fromId(it.getOrNull(5) as? String))
         }
     }
 )
@@ -205,7 +207,7 @@ private val StarMapInteractionSaver = listSaver<StarMapInteractionState, Any>(
 
 private fun StarMapTarget?.hasSameIdentity(other: StarMapTarget?): Boolean =
     this?.name == other?.name && this?.raHours == other?.raHours &&
-        this?.decDegrees == other?.decDegrees && this?.frame == other?.frame
+        this?.decDegrees == other?.decDegrees && this?.frame == other?.frame && this?.solarBody == other?.solarBody
 
 private fun normalizePositionAngle(value: Double): Double = ((value % 360.0) + 360.0) % 360.0
 
@@ -284,11 +286,19 @@ private class StarMapJavascriptBridge(
     private fun readTarget(payload: String, selected: Boolean) {
         val result = runCatching {
             val json = JSONObject(payload)
+            // A user can name a fixed map centre "Moon". Only an engine selection has designations.
+            val names = json.optJSONArray("designations")
+            val body = names?.let {
+                (0 until it.length()).firstNotNullOfOrNull { i ->
+                    com.indigo.mobileobservatory.astro.PushSolarBody.fromId(it.optString(i).removePrefix("NAME "))
+                }
+            }
             StarMapTarget(
                 name = json.optString("name").ifBlank { fallbackTargetName },
                 raHours = json.getDouble("raHours").mod(24.0),
                 decDegrees = json.getDouble("decDegrees").coerceIn(-90.0, 90.0),
-                frame = json.optString("frame", "JNOW")
+                frame = json.optString("frame", "JNOW"),
+                solarBody = body
             )
         }
         mainHandler.post {
@@ -375,6 +385,7 @@ fun StarMapScreen(
     onOpticalPathInvalidated: (OpticsTrainId, PointingOpticsChange) -> Unit = { _, _ -> },
     onOpenTargets: () -> Unit = {},
     onOpenPreparation: () -> Unit = {},
+    onOpenPushTo: () -> Unit = {},
     onPushTo: (StarMapTarget) -> Unit = {},
     onSlewRateChange: (MountSlewRate) -> Unit = {},
     onManualMoveStart: (MountDirection) -> Unit = {},
@@ -1678,6 +1689,12 @@ fun StarMapScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+                if (!interaction.targetCardVisible || selectedTarget == null) Card {
+                    TextButton(onClick = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
+                        modifier = Modifier.testTag("sky-open-push-to")) {
+                        Text(stringResource(R.string.sse_find_with_scope))
+                    }
+                }
                 Card {
                     TextButton(onClick = onOpenTargets) {
                         Text(stringResource(R.string.target_library_title))

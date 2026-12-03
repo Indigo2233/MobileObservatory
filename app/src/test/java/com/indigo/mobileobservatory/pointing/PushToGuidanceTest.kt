@@ -57,9 +57,29 @@ class PushToGuidanceTest {
         assertFalse(low.zenithDegenerate)
     }
 
+    @Test fun approachingAndLeavingZenithKeepTheCorrectAltitudeInstruction() {
+        assertEquals(listOf("up"), PushToGuidance.moveTokens(PushToGuidance.compute(30.0, 20.0, 85.0, 20.0)))
+        assertEquals(listOf("down"), PushToGuidance.moveTokens(PushToGuidance.compute(85.0, 20.0, 30.0, 20.0)))
+        assertEquals(listOf("up", "right"), PushToGuidance.moveTokens(PushToGuidance.compute(30.0, 359.0, 85.0, 5.0)))
+        val vertical = PushToGuidance.compute(30.0, 20.0, 90.0, 182.0)
+        assertFalse(vertical.azimuthDefined)
+        assertEquals(listOf("up"), PushToGuidance.moveTokens(vertical))
+    }
+
     @Test
     fun eyepieceFovFraction() {
         val cmd = PushToGuidance.compute(30.0, 0.0, 33.0, 0.0, eyepieceFovDeg = 1.5)
         assertEquals(3.0 / 1.5, cmd.eyepieceFovFraction, 1e-6)
+    }
+
+    @Test
+    fun nearReticleUsesSkyDistanceAcrossNorthAtHighAltitude() {
+        val cmd = PushToGuidance.compute(75.0, 359.5, 75.0, 0.5, eyepieceFovDeg = 1.0)
+        assertEquals(1.0, cmd.deltaAzDeg, 1e-9)
+        assertEquals(0.2588, cmd.separationDeg, 1e-4)
+        val (right, up) = requireNotNull(cmd.fieldOffsetDeg)
+        assertEquals(0.2588, right, 1e-4)
+        assertTrue(up in 0.0..0.003)
+        assertEquals(0.518, cmd.eyepieceFovFraction * 2, 0.001)
     }
 }

@@ -4,7 +4,24 @@ import com.indigo.mobileobservatory.astro.ObserverSite
 import kotlin.math.hypot
 
 data class AuxiliaryOpticalMotionState(val epoch: Long = 0, val phase: MotionPhase = MotionPhase.SETTLING,
-    val observedElapsedMs: Long? = null, val reliable: Boolean = false, val measuredResidualPx: Double? = null)
+    val observedElapsedMs: Long? = null, val reliable: Boolean = false, val measuredResidualPx: Double? = null,
+    val stableFrame: OpticalFrameStability? = null, val lastMeasuredMoveMs: Long? = null, val plateScaleDegPerPixel: Double? = null)
+
+/** Conservative wake-up only. Losing stars, changing ROI or tracking normally cannot validate a
+ * different field. The normal WCS and motion evidence are still required after any wake-up. */
+internal fun AuxiliaryOpticalMotionState.changedFieldSince(before: OpticalFrameStability, trackingSky: Boolean): Boolean {
+    val after = stableFrame ?: return false
+    val moved = lastMeasuredMoveMs ?: return false
+    if (!reliable || phase != MotionPhase.STILL || moved <= before.endElapsedMs ||
+        before.captureGeneration != after.captureGeneration || before.width != after.width || before.height != after.height) return false
+    val elapsedSec = (after.endElapsedMs - before.endElapsedMs) / 1000.0
+    if (elapsedSec <= 0) return false
+    val drift = if (trackingSky) 0.0 else .0042 * elapsedSec / (plateScaleDegPerPixel ?: return false)
+    val corridor = minOf(before.width, before.height) * .12 + drift
+    return before.stars.count { old ->
+        after.stars.none { new -> hypot(old.x - new.x, old.y - new.y) <= corridor }
+    } >= (before.stars.size * .6).coerceAtLeast(4.0)
+}
 
 /** Camera pixels observe the rigid auxiliary installation. Missing data never counts as quiet. */
 class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackingSky: Boolean) {
@@ -73,11 +90,13 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
         if (residual > threshold) {
             if (state.phase != MotionPhase.MOVING) state = state.copy(epoch = state.epoch + 1)
             quietFrames = 0; anchor = null
-            state = state.copy(phase = MotionPhase.MOVING, observedElapsedMs = frame.endElapsedMs, reliable = true, measuredResidualPx = residual)
+            state = state.copy(phase = MotionPhase.MOVING, observedElapsedMs = frame.endElapsedMs, reliable = true,
+                measuredResidualPx = residual, stableFrame = null, lastMeasuredMoveMs = frame.endElapsedMs)
         } else {
             quietFrames++
             state = state.copy(phase = if (quietFrames >= 3) MotionPhase.STILL else MotionPhase.SETTLING,
-                observedElapsedMs = frame.endElapsedMs, reliable = true, measuredResidualPx = residual)
+                observedElapsedMs = frame.endElapsedMs, reliable = true, measuredResidualPx = residual,
+                stableFrame = frame.takeIf { quietFrames >= 3 }, plateScaleDegPerPixel = knownScale)
         }
         return state
     }

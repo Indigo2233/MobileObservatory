@@ -174,6 +174,10 @@
     <string name="capture_target_saturn">Saturn</string>
     <string name="capture_target_mars">Mars</string>
     <string name="capture_target_venus">Venus</string>
+    <string name="target_uranus">Uranus</string>
+    <string name="target_neptune">Neptune</string>
+    <string name="target_pluto">Pluto</string>
+    <string name="target_library_dwarf_planet">Dwarf planet</string>
     <string name="capture_target_mercury">Mercury</string>
     <string name="capture_target_moon">Moon</string>
     <string name="capture_target_sun">Sun</string>
@@ -737,7 +741,7 @@
     <string name="push_to_targets">Targets</string>
     <string name="push_to_eyepiece_fov">Eyepiece FOV: %1$.1f°</string>
     <string name="push_to_on_target">On target</string>
-    <string name="push_to_zenith_warn">Near zenith: lower altitude before turning azimuth.</string>
+    <string name="push_to_zenith_warn">Near the zenith. Move a little, then hold still for a new fix.</string>
     <string name="push_to_zenith_hint">Azimuth is unstable near zenith. Lower altitude first, then turn azimuth.</string>
     <string name="push_to_status">Target %1$s · %2$s · sep %3$s · %4$s</string>
     <string name="push_to_status_compact">%1$s · %2$s</string>
@@ -769,8 +773,8 @@
     <string name="push_to_exposure_hal_max">This lens maxes out at %1$s. Stack short frames below to gather more light.</string>
     <string name="push_to_iso_auto">Auto ISO</string>
     <string name="push_to_iso_auto_on">Auto</string>
-    <string name="push_to_burst_label">Stack short frames</string>
-    <string name="push_to_burst_hint">This lens longest still is %1$s. %2$d stacked frames ≈ %3$s of light.</string>
+    <string name="push_to_burst_label">Diagnostic burst length</string>
+    <string name="push_to_burst_hint">This lens can expose for up to %1$s per frame. %2$d frames collect about %3$s of light. This setting applies to diagnostic captures only. Push-to starts with a single frame.</string>
     <string name="push_to_burst_frames_chip">%1$d</string>
     <string name="push_to_stage_capturing">Taking the sky image… Keep the telescope still.</string>
     <string name="push_to_stage_burst_capturing">Capturing sky frame %1$d / %2$d… Keep the telescope still.</string>
@@ -795,8 +799,9 @@
     <string name="push_to_bump_burst">Stack more frames</string>
     <string name="push_to_raise_tube">Raise the tube %1$s</string>
     <string name="push_to_lower_tube">Lower the tube %1$s</string>
-    <string name="push_to_yaw_right">Yaw right (around the rocker box) %1$s</string>
-    <string name="push_to_yaw_left">Yaw left (around the rocker box) %1$s</string>
+    <string name="sse_find_with_scope">Find with telescope</string>
+    <string name="push_to_yaw_right">Turn right %1$s</string>
+    <string name="push_to_yaw_left">Turn left %1$s</string>
     <string name="push_to_advanced_settings">Exposure and lens</string>
     <string name="push_to_pick_target">Choose a target</string>
     <string name="push_to_solution_summary">Sky %1$.2f° / %2$.2f° · rotation %3$.1f° · %4$.0f×%5$.0f°</string>

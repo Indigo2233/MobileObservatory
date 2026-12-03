@@ -17,8 +17,11 @@ data class CatalogObject(
     val magnitude: Double?,
     val sizeArcmin: Double? = null,
     /** Every searchable spelling, catalog ids first. */
-    val aliases: List<String> = listOf(id, name).filter { it.isNotBlank() }.distinct()
+    val aliases: List<String> = listOf(id, name).filter { it.isNotBlank() }.distinct(),
+    /** For a moving guide target raHours/decDeg are only the snapshot at selection. */
+    val solarBody: com.indigo.mobileobservatory.astro.PushSolarBody? = null
 ) {
+    val pointingTitle get() = if (solarBody != null) name else "$id · $name"
     /**
      * Names in the form the Stellarium engine's `core_search` expects: catalog
      * ids verbatim, proper names prefixed with `NAME`.

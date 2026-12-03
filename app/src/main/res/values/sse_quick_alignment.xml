@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_quick_step_one">1 of 2 · Center the target</string>
+    <string name="sse_quick_step_two">2 of 2 · Mark the same spot</string>
+    <string name="sse_quick_center_hint">Secure the phone. Center a distant landmark or bright star in a low-power eyepiece, then let go of the telescope.</string>
+    <string name="sse_quick_pick_hint">Tap the same detail. Pinch to magnify and drag the crosshair to fine-tune.</string>
+    <string name="sse_quick_direct">Direct view</string>
+    <string name="sse_quick_mirror">Mirror dock</string>
+    <string name="sse_quick_centered">Centered in the eyepiece</string>
+    <string name="sse_quick_confirm">Use this eyepiece center</string>
+    <string name="sse_quick_freeze">Freeze</string>
+    <string name="sse_quick_retake">Retake</string>
+    <string name="sse_quick_other_method">Can’t see the same target? Use star alignment</string>
+    <string name="sse_quick_permission">Camera unavailable. Go back to check camera permission.</string>
+    <string name="sse_quick_camera_error">Could not get a camera image. Close other camera apps and retry.</string>
+    <string name="sse_quick_geometry_error">This image could not be matched to the selected lens. Retake or use star alignment.</string>
+    <string name="sse_quick_choose_physical">The phone did not identify the active lens. Choose a specific rear lens in settings, or use star alignment.</string>
+    <string name="sse_quick_view">View from the selected rear camera</string>
+</resources>

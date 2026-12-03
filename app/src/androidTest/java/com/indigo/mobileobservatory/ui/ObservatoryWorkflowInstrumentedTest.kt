@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,8 +12,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -167,6 +170,119 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.runOnIdle {
             org.junit.Assert.assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR, compose.activity.requestedOrientation)
         }
+    }
+
+    @Test fun skyWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
+        verifyWorkspaceRotation("STAR_MAP", if (BuildConfig.STELLARIUM_ENABLED) "star-map-canvas" else "sky-open-push-to")
+
+    @Test fun mediaWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
+        verifyWorkspaceRotation("MEDIA", "media-post-stack")
+
+    @Test fun equipmentWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
+        verifyWorkspaceRotation("EQUIPMENT", "equipment-camera", scrollToAction = true)
+
+    @Test fun toolsWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
+        verifyWorkspaceRotation("TOOLS", "tool-post_stack", scrollToAction = true)
+
+    @Test fun deviceSheetSystemBackProtectsDraftAndReturnsThroughDeviceToMedia() {
+        compose.runOnIdle {
+            setFlow(vm.cameraManager, "_connectionState", ConnectionState.Connected(CameraInfo("WF draft camera", "ui-fixture", 1280, 960, 16)))
+            setFlow(vm, "_gainCapability", GainCapability(min = 0f, max = 100f, defaultValue = 0f))
+        }
+        selectWorkspace("MEDIA")
+        rotateWorkspaceWindow(landscape = false)
+        compose.onNodeWithContentDescription("${app.getString(R.string.camera)} status").performScrollTo().performClick()
+        val settings = compose.onNodeWithText(app.getString(R.string.wf_device_settings))
+        settings.performScrollTo().performClick()
+        val gain = compose.onNodeWithTag("device-setting-gain")
+        gain.performScrollTo().performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("42")) }
+        rotateWorkspaceWindow(landscape = true)
+        checkDeviceScrimCoversWorkspace()
+        gain.assertTextContains("42")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        val confirmation = app.getString(R.string.wf_edit_unsaved_title)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(confirmation).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(app.getString(R.string.wf_edit_keep)).performClick()
+        gain.assertTextContains("42")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(confirmation).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(app.getString(R.string.wf_edit_discard)).performClick()
+        gain.assertDoesNotExist()
+        settings.performScrollTo().assertIsDisplayed()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(app.getString(R.string.close)).fetchSemanticsNodes().isEmpty() }
+        workspace("MEDIA").assertIsSelected()
+        compose.onNodeWithTag("media-import").assertIsDisplayed()
+    }
+
+    private fun rotateWorkspaceWindow(landscape: Boolean) {
+        compose.runOnUiThread {
+            compose.activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        compose.waitUntil(10_000) {
+            val activity = compose.activity
+            val window = activity.window.decorView
+            val orientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+            activity.resources.configuration.orientation == orientation && window.width > 0 && window.height > 0 &&
+                if (landscape) window.width > window.height else window.width < window.height
+        }
+        compose.waitForIdle()
+    }
+
+    private fun checkDeviceScrimCoversWorkspace() {
+        val shell = compose.onNodeWithTag("observatory-shell").fetchSemanticsNode().boundsInRoot
+        val close = hasContentDescription(app.getString(R.string.close))
+        val popup = compose.onNode(isRoot() and hasAnyDescendant(close)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Device popup window $popup must cover shell $shell", popup.width >= shell.width - 1f)
+    }
+
+    private fun verifyWorkspaceRotation(key: String, actionTag: String, scrollToAction: Boolean = false) {
+        selectWorkspace(key)
+        fun checkWorkspace() {
+            workspace(key).assertIsSelected().assertIsDisplayed()
+            val strip = compose.onNodeWithTag("observatory-device-strip").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val content = compose.onNodeWithTag("observatory-workspace-content").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("$key device strip $strip overlaps workspace $content", strip.height > 0 && strip.bottom <= content.top + 1f)
+            val action = compose.onNodeWithTag(actionTag)
+            if (scrollToAction) action.performScrollTo()
+            val bounds = action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("$actionTag bounds $bounds outside $content", bounds.width > 0 && bounds.height > 0 && content.contains(bounds.center))
+            compose.onNodeWithContentDescription("${app.getString(R.string.tab_mount)} status").performScrollTo().assertIsDisplayed().assertHasClickAction()
+        }
+        val closeDevice = compose.onNodeWithContentDescription(app.getString(R.string.close))
+        fun openDevice() {
+            compose.onNodeWithContentDescription("${app.getString(R.string.camera)} status").performScrollTo().performClick()
+            closeDevice.assertIsDisplayed()
+        }
+        fun closeDeviceWithSystemBack() {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithContentDescription(app.getString(R.string.close)).fetchSemanticsNodes().isEmpty()
+            }
+            closeDevice.assertDoesNotExist()
+            checkWorkspace()
+        }
+        rotateWorkspaceWindow(landscape = false)
+        checkWorkspace()
+        openDevice()
+        checkDeviceScrimCoversWorkspace()
+        closeDeviceWithSystemBack()
+        openDevice()
+        rotateWorkspaceWindow(landscape = true)
+        closeDevice.assertIsDisplayed()
+        checkDeviceScrimCoversWorkspace()
+        closeDeviceWithSystemBack()
+        compose.onNodeWithContentDescription(app.getString(R.string.settings)).performClick()
+        compose.onNodeWithText(app.getString(R.string.settings)).assertIsDisplayed()
+        rotateWorkspaceWindow(landscape = false)
+        compose.onNodeWithText(app.getString(R.string.settings)).assertIsDisplayed()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(app.getString(R.string.settings)).fetchSemanticsNodes().isEmpty()
+        }
+        checkWorkspace()
+        assertFalse(compose.activity.isFinishing)
     }
 
     @Test fun starPreparationAndPolarReturnOneLevelAtATime() {
@@ -425,34 +541,94 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search)))
             .performTextReplacement("M42")
         hideKeyboard()
+        val orion = hasText("M 42 ·", substring = true)
+        val guideToOrion = hasText(app.getString(R.string.target_library_guide)) and hasAnyAncestor(orion)
         compose.waitUntil(15_000) {
-            compose.onAllNodesWithText(app.getString(R.string.target_library_guide)).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(guideToOrion).fetchSemanticsNodes().isNotEmpty()
         }
-        // A running rotation-vector feed continually drives arrow animations. Freeze the test
-        // frame clock to inspect navigation without waiting for an intentionally live view to idle.
-        compose.mainClock.autoAdvance = false
-        try {
-            compose.onAllNodesWithText(app.getString(R.string.target_library_guide)).onFirst().performClick()
-            compose.mainClock.advanceTimeBy(1_000)
-            compose.onNodeWithText(app.getString(R.string.wf_push_calibrate)).assertIsDisplayed().performClick()
-            compose.mainClock.advanceTimeBy(1_000)
-            compose.onNodeWithTag("pointing-source").assertIsDisplayed()
-            instrumentation.runOnMainSync { compose.activity.onBackPressedDispatcher.onBackPressed() }
-            compose.mainClock.advanceTimeBy(1_000)
-            compose.onNodeWithText(app.getString(R.string.wf_push_calibrate)).assertIsDisplayed()
-            compose.onNodeWithTag("push-task-target").assertTextContains("M 42", substring = true).assertIsDisplayed()
-            instrumentation.runOnMainSync { compose.activity.onBackPressedDispatcher.onBackPressed() }
-            compose.mainClock.advanceTimeBy(1_000)
-        } finally {
-            compose.mainClock.autoAdvance = true
-        }
-        compose.waitForIdle()
+        compose.onNode(guideToOrion).performScrollTo().assertIsDisplayed().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("push-settings").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("push-settings").assertIsDisplayed().performClick()
+        compose.onNode(hasText(app.getString(R.string.wf_push_calibrate)) and hasClickAction())
+            .performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("pointing-source").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pointing-source").performScrollTo().assertIsDisplayed()
+        systemBack()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("push-task-target").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("push-task-target").assertTextContains("M 42", substring = true).assertIsDisplayed()
+        systemBack()
         if (BuildConfig.STELLARIUM_ENABLED) {
             compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search))).assertTextContains("M42")
             systemBack()
         }
         workspace("STAR_MAP").assertIsSelected()
         assertFalse(compose.activity.isFinishing)
+    }
+
+    @Test fun disconnectedCameraOpensSkyGuideAndKeepsTheChosenStarUntilChanged() {
+        prepareUnconfirmedPhoneEyepiece()
+        fun openFromCapture() {
+            compose.onNodeWithTag("capture-open-sky-guide").performScrollTo().assertIsDisplayed().performClick()
+            workspace("STAR_MAP").assertIsSelected()
+        }
+        fun pick(query: String, catalogName: String, action: Int) {
+            compose.onNodeWithText(app.getString(action)).performClick()
+            compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search)))
+                .performTextReplacement(query)
+            hideKeyboard()
+            val result = hasText(catalogName, substring = true)
+            val guide = hasText(app.getString(R.string.target_library_guide)) and hasAnyAncestor(result)
+            compose.waitUntil(15_000) { compose.onAllNodes(guide).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(guide).performScrollTo().performClick()
+            compose.onNodeWithTag("push-task-target").assertTextContains(catalogName, substring = true)
+        }
+        openFromCapture()
+        compose.onNodeWithTag("push-task-target").assertTextContains(app.getString(R.string.sse_instrument_title))
+        pick("Sirius", "Sirius ·", R.string.push_to_pick_target)
+        selectWorkspace("CAPTURE")
+        openFromCapture()
+        compose.onNodeWithTag("push-task-target").assertTextContains("Sirius ·", substring = true)
+        pick("M42", "M 42 ·", R.string.push_to_change_target)
+        systemBack()
+        workspace("CAPTURE").assertIsSelected()
+        openFromCapture()
+        compose.onNodeWithTag("push-task-target").assertTextContains("M 42 ·", substring = true)
+        compose.onNodeWithContentDescription(app.getString(R.string.back)).performClick()
+        workspace("CAPTURE").assertIsSelected()
+        assertFalse(compose.activity.isFinishing)
+    }
+
+    @Test fun returningFromBorrowedSkyGuideKeepsTheOriginalSkyTask() {
+        prepareUnconfirmedPhoneEyepiece()
+        selectWorkspace("STAR_MAP")
+        compose.onNodeWithTag("sky-open-push-to").performClick()
+        compose.onNodeWithTag("push-settings").performClick()
+        selectWorkspace("CAPTURE")
+        compose.onNodeWithTag("capture-open-sky-guide").performScrollTo().performClick()
+        workspace("STAR_MAP").assertIsSelected()
+        compose.onNode(hasText(app.getString(R.string.wf_push_calibrate)) and hasClickAction())
+            .performScrollTo().assertIsDisplayed()
+        systemBack()
+        compose.onNodeWithTag("push-settings").assertIsDisplayed()
+        systemBack()
+        workspace("CAPTURE").assertIsSelected()
+        selectWorkspace("STAR_MAP")
+        compose.onNodeWithTag("push-settings").assertIsDisplayed()
+        systemBack()
+        workspace("STAR_MAP").assertIsSelected()
+        compose.onNodeWithTag("push-settings").assertDoesNotExist()
+    }
+
+    @Test fun emptyStarMapCanOpenPushToAndCancelTargetChoiceWithoutChangingWorkspace() {
+        selectWorkspace("STAR_MAP")
+        compose.onNodeWithTag("sky-open-push-to").performClick()
+        compose.onNodeWithTag("push-task-target").assertTextContains(app.getString(R.string.sse_instrument_title))
+        compose.onNodeWithText(app.getString(R.string.push_to_pick_target)).performClick()
+        compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search))).assertExists()
+        systemBack()
+        compose.onNodeWithTag("push-settings").assertIsDisplayed()
+        compose.onNodeWithContentDescription(app.getString(R.string.back)).performClick()
+        workspace("STAR_MAP").assertIsSelected()
     }
 
     @Test fun preparationAndDeviceSheetRemainOperableInRedModeAtTwoHundredPercentFonts() {

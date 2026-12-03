@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.R
 
-private enum class PreviewMenu { MAIN, SOLAR }
+private enum class PreviewMenu { MAIN, SOLAR, SIMULATION }
 
 /**
  * Shared preview chrome: panel toggle, fit, actual pixels, and one overflow.
@@ -93,12 +93,16 @@ fun CameraPreviewTools(
     onFindSolarRoi: (() -> Unit)? = null,
     findingSolarRoi: Boolean = false,
     onPlanetTracking: (() -> Unit)? = null,
-    chooseTargetEnabled: Boolean = true
+    chooseTargetEnabled: Boolean = true,
+    virtualControls: (@Composable () -> Unit)? = null
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(focusAssistEnabled) {
         if (focusAssistEnabled) menu = null
+    }
+    LaunchedEffect(virtualControls != null) {
+        if (virtualControls == null && menu == PreviewMenu.SIMULATION) menu = null
     }
 
     Row(
@@ -154,7 +158,15 @@ fun CameraPreviewTools(
                 onDismissRequest = { menu = null }
             ) {
                 PopupWindowBackHandler(enabled = menu != null) {
-                    menu = if (menu == PreviewMenu.SOLAR) PreviewMenu.MAIN else null
+                    menu = if (menu == PreviewMenu.MAIN) null else PreviewMenu.MAIN
+                }
+                if (menu == PreviewMenu.SIMULATION && virtualControls != null) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.virtual_controls)) },
+                        modifier = Modifier.testTag("virtual-controls-back"),
+                        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) },
+                        onClick = { menu = PreviewMenu.MAIN })
+                    virtualControls()
+                    return@DropdownMenu
                 }
                 if (menu == PreviewMenu.SOLAR) {
                     SolarPreviewMenu(
@@ -168,6 +180,12 @@ fun CameraPreviewTools(
                     )
                     return@DropdownMenu
                 }
+                if (virtualControls != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.virtual_controls)) },
+                    trailingIcon = { Icon(Icons.Default.ChevronRight, null) },
+                    modifier = Modifier.testTag("virtual-controls"),
+                    onClick = { menu = PreviewMenu.SIMULATION }
+                )
                 DropdownMenuItem(
                     text = {
                         Column {

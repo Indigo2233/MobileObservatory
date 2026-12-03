@@ -24,6 +24,9 @@ class SolvedImageWcs private constructor(
         return EquatorialCoordinates(p.raDeg, p.decDeg)
     }
 
+    internal fun poseAtImagePixel(point: ImagePoint): SkyPose =
+        wcs.pose((point.x + .5) * gridWidth / width + .5, (point.y + .5) * gridHeight / height + .5)
+
     internal data class CenteredFootprint(
         val center: SkyDirection,
         val widthDeg: Double,

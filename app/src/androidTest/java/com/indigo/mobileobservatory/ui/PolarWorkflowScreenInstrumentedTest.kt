@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import android.os.ParcelFileDescriptor
@@ -317,6 +319,27 @@ class PolarWorkflowScreenInstrumentedTest {
         assertEquals(3_000_000f, received.get(), .1f)
     }
 
+    private fun assertDialogContentDisplayed(tag: String) {
+        val inDialog = isDialog() or hasAnyAncestor(isDialog())
+        val content = compose.onAllNodes(hasTestTag(tag) and inDialog, useUnmergedTree = true)
+        // Compose 1.5 checks full containment across two coordinate spaces. Use the actual
+        // dialog host for both rectangles, including its insets and fractional-density edges.
+        compose.waitUntil(5_000) {
+            val node = content.fetchSemanticsNodes().singleOrNull() ?: return@waitUntil false
+            compose.runOnIdle {
+                val host = (node.root as? ViewRootForTest)?.view ?: return@runOnIdle false
+                val visible = Rect()
+                if (!host.getLocalVisibleRect(visible)) return@runOnIdle false
+                val size = node.size
+                val overlap = node.boundsInRoot.intersect(androidx.compose.ui.geometry.Rect(
+                    visible.left.toFloat(), visible.top.toFloat(), visible.right.toFloat(), visible.bottom.toFloat()))
+                host.windowToken != compose.activity.window.decorView.windowToken && host.hasWindowFocus() &&
+                    host.isShown && node.layoutInfo.isPlaced && size.width > 0 && size.height > 0 &&
+                    overlap.width >= size.width * .95f && overlap.height >= size.height * .95f
+            }
+        }
+    }
+
     @Test fun capturedImageCanBeInspectedDuringSolveAndFailureIsVisibleBesideIt() {
         val started = AtomicBoolean(); val cancelled = AtomicBoolean()
         val release = CompletableDeferred<PlateSolveResult>()
@@ -333,12 +356,12 @@ class PolarWorkflowScreenInstrumentedTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("polar-main-preview").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("polar-main-preview").assertIsDisplayed()
         compose.onNodeWithTag("polar-preview-expand").assertIsEnabled().performClick()
-        compose.onNodeWithTag("polar-fullscreen-preview").assertIsDisplayed()
+        assertDialogContentDisplayed("polar-fullscreen-preview")
         screenshot("-fullscreen")
         compose.onNodeWithTag("polar-preview-close").performClick()
         compose.runOnIdle { assertFalse(cancelled.get()) }
         compose.onNodeWithTag("polar-preview-expand").performClick()
-        compose.onNodeWithTag("polar-fullscreen-preview").assertIsDisplayed()
+        assertDialogContentDisplayed("polar-fullscreen-preview")
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("polar-fullscreen-preview").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("polar-fullscreen-preview").assertDoesNotExist()
@@ -485,7 +508,7 @@ class PolarWorkflowScreenInstrumentedTest {
         compose.onNodeWithTag("polar-current-failure").assertIsDisplayed().assert(hasText("7", substring = true))
         compose.onNodeWithTag("polar-main-preview").assertIsDisplayed()
         compose.onNodeWithTag("polar-preview-expand").assertIsEnabled().performClick()
-        compose.onNodeWithTag("polar-fullscreen-preview").assertIsDisplayed()
+        assertDialogContentDisplayed("polar-fullscreen-preview")
         compose.onNodeWithTag("polar-preview-close").performClick()
     }
 
@@ -563,7 +586,7 @@ class PolarWorkflowScreenInstrumentedTest {
         compose.onNodeWithTag("polar-error-summary").assertIsDisplayed().assert(hasText(initialErrorText, substring = true))
         screenshot("-three-point-result")
         compose.onNodeWithTag("polar-preview-expand").performClick()
-        compose.onNodeWithTag("polar-correction-inspection").assertIsDisplayed()
+        assertDialogContentDisplayed("polar-correction-inspection")
         compose.onNode(hasTestTag("polar-error-reticle") and
             hasAnyAncestor(hasTestTag("polar-fullscreen-preview"))).assertIsDisplayed()
         screenshot("-result-fullscreen")

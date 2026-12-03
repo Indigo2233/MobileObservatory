@@ -172,6 +172,10 @@
     <string name="capture_target_saturn">土星</string>
     <string name="capture_target_mars">火星</string>
     <string name="capture_target_venus">金星</string>
+    <string name="target_uranus">天王星</string>
+    <string name="target_neptune">海王星</string>
+    <string name="target_pluto">冥王星</string>
+    <string name="target_library_dwarf_planet">矮行星</string>
     <string name="capture_target_mercury">水星</string>
     <string name="capture_target_moon">月球</string>
     <string name="capture_target_sun">太阳</string>
@@ -737,7 +741,7 @@
     <string name="push_to_targets">目标</string>
     <string name="push_to_eyepiece_fov">目镜视场：%1$.1f°</string>
     <string name="push_to_on_target">已到位</string>
-    <string name="push_to_zenith_warn">接近天顶：先降高度再转方位。</string>
+    <string name="push_to_zenith_warn">接近天顶，每推一小步就停稳定位。</string>
     <string name="push_to_zenith_hint">天顶附近方位不稳。先降低高度，再转方位。</string>
     <string name="push_to_status">目标 %1$s · %2$s · 距 %3$s · %4$s</string>
     <string name="push_to_status_compact">%1$s · %2$s</string>
@@ -769,8 +773,8 @@
     <string name="push_to_exposure_hal_max">这枚镜头最长 %1$s。下面用连拍叠加来凑更多进光量。</string>
     <string name="push_to_iso_auto">自动 ISO</string>
     <string name="push_to_iso_auto_on">自动</string>
-    <string name="push_to_burst_label">连拍叠加</string>
-    <string name="push_to_burst_hint">这枚镜头单帧最长 %1$s。叠 %2$d 张约等于 %3$s 进光。</string>
+    <string name="push_to_burst_label">诊断连拍帧数</string>
+    <string name="push_to_burst_hint">这枚镜头单帧最长 %1$s，叠 %2$d 张约等于 %3$s 进光。帧数仅用于诊断拍摄，普通推镜首拍仍是单帧。</string>
     <string name="push_to_burst_frames_chip">%1$d 张</string>
     <string name="push_to_stage_capturing">正在拍摄星野，请保持镜筒静止…</string>
     <string name="push_to_stage_burst_capturing">正在拍摄星野第 %1$d / %2$d 张，请保持镜筒静止…</string>
@@ -795,8 +799,9 @@
     <string name="push_to_bump_burst">叠更多帧</string>
     <string name="push_to_raise_tube">抬高镜筒 %1$s</string>
     <string name="push_to_lower_tube">压低镜筒 %1$s</string>
-    <string name="push_to_yaw_right">向右绕竖轴（转岩板）%1$s</string>
-    <string name="push_to_yaw_left">向左绕竖轴（转岩板）%1$s</string>
+    <string name="sse_find_with_scope">用望远镜找目标</string>
+    <string name="push_to_yaw_right">向右转 %1$s</string>
+    <string name="push_to_yaw_left">向左转 %1$s</string>
     <string name="push_to_advanced_settings">曝光与镜头</string>
     <string name="push_to_pick_target">选择目标</string>
     <string name="push_to_solution_summary">天空 %1$.2f° / %2$.2f° · 旋转 %3$.1f° · %4$.0f×%5$.0f°</string>

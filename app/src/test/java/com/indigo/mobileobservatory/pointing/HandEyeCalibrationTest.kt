@@ -49,6 +49,18 @@ class HandEyeCalibrationTest {
         assertTrue(rotationDistanceDeg(extrinsic, rotation(SkyVector(1.0, 0.0, 0.0), 0.0)) > 100)
     }
 
+    @Test fun mirroredQuickGuideRequiresTheSameLiveHandEyeVersionAndGeometry() {
+        val frames = samples()
+        val model = fit(frames)
+        val optical = frames.last().observation
+        val at = optical.stamp.elapsedMidpointMs
+        val ray = requireNotNull(QuickGuideRay.from(optical, optical.direction, model))
+        assertNotNull(ray.project(optical, optical.pose, at, true, listOf(model)))
+        assertNull(ray.project(optical, optical.pose, at, true, emptyList()))
+        assertNull(ray.project(optical, optical.pose, at, true, listOf(model.invalidated("reinstalled"))))
+        assertNull(QuickGuideRay.from(optical.copy(geometry = geometry.copy(cropWidth = 990)), optical.direction, model))
+    }
+
     @Test fun randomizedWorldAndExtrinsicRotationsAreIdentifiedIncludingNearHalfTurns() {
         val random = Random(741)
         repeat(24) {

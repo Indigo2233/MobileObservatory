@@ -1,0 +1,19 @@
+<resources>
+    <string name="sse_guide_axes">Manual mount axes</string>
+    <string name="sse_guide_dob">Alt-az / Dob</string>
+    <string name="sse_guide_eq">Equatorial</string>
+    <string name="sse_guide_vibrate">Vibrate on approach or confirmation</string>
+    <string name="sse_guide_full">Expand guide</string>
+    <string name="sse_guide_coarse">Follow the arrow</string>
+    <string name="sse_guide_fine">Make small adjustments</string>
+    <string name="sse_guide_check_eyepiece">Check the eyepiece</string>
+    <string name="sse_axis_dec_n">Dec north %1$s</string>
+    <string name="sse_axis_dec_s">Dec south %1$s</string>
+    <string name="sse_axis_ra_e">RA east %1$s</string>
+    <string name="sse_axis_ra_w">RA west %1$s</string>
+    <string name="sse_guide_relative">Moving · estimated</string>
+    <string name="sse_guide_stop_to_check">Follow the arrow, then stop for a fresh sky fix.</string>
+    <string name="sse_chart_alt_scale">Altitude up · short side</string>
+    <string name="sse_chart_eq_scale">Celestial north up · short side</string>
+    <string name="sse_eq_mount_hint">Roughly polar-align first. East, west, north and south describe motion on the sky.</string>
+</resources>

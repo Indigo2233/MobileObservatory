@@ -745,6 +745,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("com.github.mik3y:usb-serial-for-android:3.9.0")
+    implementation("io.github.cosinekitty:astronomy:2.1.19")
 
     implementation(files("libs/zwocamera.jar"))
     implementation(files("libs/playerOne_AndroidSdk/playerone-camera-sdk-release.aar"))

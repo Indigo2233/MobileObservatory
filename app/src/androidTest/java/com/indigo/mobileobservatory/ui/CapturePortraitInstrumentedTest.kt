@@ -11,7 +11,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -90,8 +92,9 @@ class CapturePortraitInstrumentedTest {
         compose.runOnIdle { if (vm.longExposureEnabled.value) vm.toggleLongExposure() }
         compose.onNodeWithTag("capture-exposure").performClick()
         compose.onNodeWithTag("capture-long-exposure").assertIsOff().performClick().assertIsOn()
-        compose.onNode(hasSetTextAction()).performTextReplacement("10s")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        val exposureInput = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("capture-parameter-sheet")))
+        exposureInput.assertIsDisplayed().performTextReplacement("10s")
+        exposureInput.performImeAction()
         compose.waitUntil(5_000) { vm.exposureUs.value == 10_000_000f }
         assertTrue(vm.cameraManager.activeCamera!!.longExposureEnabled)
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
@@ -104,7 +107,7 @@ class CapturePortraitInstrumentedTest {
     @Test fun portraitFillsWidthAndSettingsNeverResizeOrReplaceThePreview() {
         startDemo()
         val width = compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot().width
-        assertEquals(compose.onRoot().getUnclippedBoundsInRoot().width.value, width.value, 1f)
+        assertEquals(compose.onNodeWithTag("observatory-workspace-content").getUnclippedBoundsInRoot().width.value, width.value, 1f)
         evidence("portrait")
         compose.onNodeWithTag("capture-settings-open").performClick()
         compose.onNodeWithTag("capture-settings-sheet").assertIsDisplayed()
@@ -113,8 +116,9 @@ class CapturePortraitInstrumentedTest {
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
         compose.onNodeWithTag("capture-settings-sheet").assertDoesNotExist()
         compose.onNodeWithTag("capture-exposure").performClick()
-        compose.onNode(hasSetTextAction()).performTextReplacement("2s")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        val exposureInput = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("capture-parameter-sheet")))
+        exposureInput.assertIsDisplayed().performTextReplacement("2s")
+        exposureInput.performImeAction()
         compose.waitUntil(5_000) { vm.exposureUs.value == 2_000_000f }
         evidence("portrait-exposure")
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
@@ -203,6 +207,145 @@ class CapturePortraitInstrumentedTest {
         compose.waitUntil(5_000) { !vm.isRecording.value }
     }
 
+    @Test fun virtualCaptureKeepsTheViewportAndRightDockAcrossRotation() = checkVirtualCaptureLayout(1f)
+
+    @Test fun imageAndBinningLabelsFitBothOrientationsAtNormalAndDoubleFont() {
+        startDemo()
+        for (scale in listOf(1f, 2f)) {
+            shell("settings put system font_scale $scale")
+            compose.waitUntil(5_000) { compose.activity.resources.configuration.fontScale == scale }
+            compose.runOnIdle { fontScale.value = scale }
+            rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+            compose.onNodeWithTag("capture-settings-open").performScrollTo().performClick()
+            checkImageAndBinningOptions("capture-settings-sheet", scale, portrait = true)
+            systemBack()
+            rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
+            checkImageAndBinningOptions("capture-parameter-panel", scale, portrait = false)
+        }
+    }
+
+    private fun checkImageAndBinningOptions(panelTag: String, scale: Float, portrait: Boolean) {
+        val withinPanel = hasAnyAncestor(hasTestTag(panelTag))
+        fun control(text: String) = compose.onNode(hasText(text) and withinPanel)
+        fun openSection(resource: Int) {
+            val tab = control(app.getString(resource))
+            // Reveal the tab strip vertically before scrolling the strip itself horizontally.
+            tab.onParent().performScrollTo()
+            tab.performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        }
+        fun singleLineLabel(resource: Int): androidx.compose.ui.unit.DpRect {
+            val label = control(app.getString(resource)).performScrollTo().assertIsDisplayed()
+            val layout = mutableListOf<TextLayoutResult>()
+            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            assertEquals(1, layout.single().lineCount)
+            assertFalse("Label clipped: ${app.getString(resource)}", layout.single().hasVisualOverflow)
+            return label.getUnclippedBoundsInRoot()
+        }
+        openSection(R.string.section_image)
+        val title = singleLineLabel(R.string.flip_rot)
+        val rotation = vm.rotation.value
+        val chips = listOf("H", "V", "${rotation}°").map { control(it).getUnclippedBoundsInRoot() }
+        val panel = compose.onNodeWithTag(panelTag).getUnclippedBoundsInRoot()
+        assertEquals(chips[0].top.value, chips[2].top.value, 1f)
+        assertTrue(chips.zipWithNext().all { (a, b) -> a.right <= b.left })
+        assertTrue(chips.first().left >= panel.left && chips.last().right <= panel.right)
+        if (scale >= 2f) assertTrue("The whole group must move below the title", title.bottom <= chips.first().top)
+        if (scale == 1f && portrait) assertTrue("Wide portrait sheet should fit one line",
+            title.right <= chips.first().left && title.bottom > chips.first().top)
+        val flip = vm.flipH.value
+        control("H").performScrollTo().performClick()
+        compose.waitUntil(3_000) { vm.flipH.value != flip }
+        control("${rotation}°").performScrollTo().performClick()
+        compose.waitUntil(3_000) { vm.rotation.value == (rotation + 90) % 360 }
+
+        openSection(R.string.section_roi)
+        val binLabel = singleLineLabel(R.string.bin_label)
+        val firstBin = control("1×1").getUnclippedBoundsInRoot()
+        if (scale >= 2f) assertTrue(binLabel.bottom <= firstBin.top)
+        control("4×4").performScrollTo().assertIsDisplayed().assertHasClickAction()
+    }
+
+    @Test fun doubleFontVirtualCaptureKeepsTheViewportAndRightDockAcrossRotation() = checkVirtualCaptureLayout(2f)
+
+    private fun checkVirtualCaptureLayout(scale: Float) {
+        compose.runOnIdle { fontScale.value = scale; vm.startVirtualObservation() }
+        compose.waitUntil(15_000) { vm.virtualObservation.value != null && vm.previewBitmap.value != null }
+        val prefix = "virtual-${(scale * 100).toInt()}"
+        val shutter = compose.onNodeWithContentDescription(app.getString(R.string.capture_desc))
+        val record = compose.onNodeWithContentDescription(app.getString(R.string.start_recording))
+        val toggle = compose.onNodeWithContentDescription(app.getString(R.string.toggle_panel))
+        val target = compose.onNodeWithTag("record-target-selector")
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
+        fun portrait() {
+            val work = bounds("observatory-workspace-content")
+            val preview = bounds("capture-preview")
+            assertEquals(work.left.value, preview.left.value, 1f)
+            assertEquals(work.right.value, preview.right.value, 1f)
+            target.assertIsDisplayed().assertHasClickAction()
+            record.assertIsDisplayed().assertHasClickAction()
+        }
+        fun landscape(expanded: Boolean) {
+            val strip = bounds("observatory-device-strip")
+            val work = bounds("observatory-workspace-content")
+            val preview = bounds("capture-preview")
+            val dock = bounds("landscape-capture-dock")
+            val badge = bounds("virtual-banner")
+            assertEquals(strip.bottom.value, preview.top.value, 1f)
+            assertEquals(work.bottom.value, preview.bottom.value, 1f)
+            assertEquals(work.left.value, preview.left.value, 1f)
+            assertEquals(preview.right.value, dock.left.value, 1f)
+            assertEquals(work.right.value, dock.right.value, 1f)
+            assertEquals(work.bottom.value, dock.bottom.value, 1f)
+            assertTrue(badge.left >= preview.left && badge.right <= preview.right &&
+                badge.top >= preview.top && badge.bottom <= preview.bottom)
+            assertTrue(shutter.assertIsDisplayed().getUnclippedBoundsInRoot().left >= dock.left)
+            assertTrue(record.assertIsDisplayed().getUnclippedBoundsInRoot().left >= dock.left)
+            if (expanded) {
+                val panel = bounds("capture-parameter-panel")
+                assertEquals(dock.left.value, panel.left.value, 1f)
+                assertEquals(preview.top.value, panel.top.value, 1f)
+                assertEquals(dock.top.value, panel.bottom.value, 1f)
+            }
+            val name = "$prefix-landscape-${if (expanded) "open" else "closed"}"
+            evidence(name)
+            val file = File(app.getExternalFilesDir(null), "capture-ui-evidence/$name.txt")
+            val tags = listOf("observatory-device-strip", "observatory-workspace-content", "capture-preview", "virtual-banner",
+                "landscape-capture-dock") + if (expanded) listOf("capture-parameter-panel") else emptyList()
+            file.writeText(tags.joinToString("\n") { "$it ${bounds(it)}" } +
+                "\nshutter ${shutter.getUnclippedBoundsInRoot()}\nrecord ${record.getUnclippedBoundsInRoot()}")
+        }
+        portrait()
+        evidence("$prefix-portrait")
+        rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("landscape-capture-dock").fetchSemanticsNodes().any {
+            it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0
+        } }
+        landscape(true)
+        if (scale >= 2f) {
+            val videoFormat = compose.onNode(hasText(app.getString(R.string.capture_video_label)) and
+                hasAnyAncestor(hasTestTag("landscape-capture-dock")))
+            videoFormat.performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithText("PSER").assertIsDisplayed()
+            systemBack()
+            compose.onNodeWithTag("record-limit").performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithText(app.getString(R.string.no_limit)).assertIsDisplayed()
+            systemBack()
+            shutter.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            record.assertIsDisplayed().assertIsEnabled()
+        }
+        val expandedWidth = bounds("capture-preview").width
+        toggle.performClick()
+        landscape(false)
+        assertTrue(bounds("capture-preview").width > expandedWidth)
+        toggle.performClick()
+        target.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText(app.getString(R.string.target_library_all_deep_sky)).assertExists()
+        systemBack()
+        rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("landscape-capture-dock").fetchSemanticsNodes().isEmpty() }
+        portrait()
+    }
+
     @Test fun rotationKeepsCameraAndExposureAndLargeTextKeepsCloseAndStopReachable() {
         startDemo()
         val camera = vm.cameraManager.activeCamera
@@ -216,6 +359,10 @@ class CapturePortraitInstrumentedTest {
         val dock = dockNode.getUnclippedBoundsInRoot()
         val panel = compose.onNodeWithTag("capture-parameter-panel").getUnclippedBoundsInRoot()
         val badge = compose.onNodeWithTag("landscape-simulation-badge").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val work = compose.onNodeWithTag("observatory-workspace-content").getUnclippedBoundsInRoot()
+        val strip = compose.onNodeWithTag("observatory-device-strip").getUnclippedBoundsInRoot()
+        assertEquals(strip.bottom.value, preview.top.value, 1f)
+        assertEquals(work.bottom.value, preview.bottom.value, 1f)
         assertEquals(viewport.top.value, preview.top.value, 0.5f)
         assertEquals(viewport.bottom.value, preview.bottom.value, 0.5f)
         assertEquals(preview.right.value, dock.left.value, 0.5f)
@@ -238,6 +385,8 @@ class CapturePortraitInstrumentedTest {
         val rail = dockNode.getUnclippedBoundsInRoot()
         assertTrue(widerPreview.width > preview.width)
         assertEquals(preview.height.value, widerPreview.height.value, 0.5f)
+        assertEquals(strip.bottom.value, widerPreview.top.value, 1f)
+        assertEquals(work.bottom.value, widerPreview.bottom.value, 1f)
         assertEquals(widerPreview.right.value, rail.left.value, 0.5f)
         assertEquals(viewport.bottom.value, rail.bottom.value, 0.5f)
         assertTrue(shutter.assertIsDisplayed().getUnclippedBoundsInRoot().left >= rail.left)

@@ -1,0 +1,12 @@
+<resources>
+    <string name="sse_acquiring_burst">正在用短曝光连拍辨认星空…</string>
+    <string name="sse_blank_field">没拍到星点。检查镜头有无遮挡，转向开阔天空。</string>
+    <string name="sse_sparse_field">这片天空星点太少。换到更开阔的方向，停稳再试。</string>
+    <string name="sse_stopped_retrying">自动识星已暂停。换片天空停稳，或点下方重试。</string>
+    <string name="sse_retry_without_motion">当前无法感知移动。停稳后点「立即重试」。</string>
+    <string name="sse_retry_now">立即重试</string>
+    <string name="sse_session_more">本次识星记录 ▾</string>
+    <string name="sse_session_less">本次识星记录 ▴</string>
+    <string name="sse_seconds_format">%1$.1f 秒</string>
+    <string name="sse_session_reading">识星成功 %1$d/%2$d 次 · 首次 %3$s · 最近复测 %4$s\n相机占用 %5$.1f%% · 整机电量 %6$s%% → %7$s%%</string>
+</resources>

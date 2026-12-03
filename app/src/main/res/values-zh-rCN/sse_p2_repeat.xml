@@ -1,0 +1,15 @@
+<resources>
+    <string name="sse_recovery_resume_calibration">返回已打开的校准</string>
+    <string name="sse_recovery_select_lens">选择要检查的镜头</string>
+    <string name="sse_p2_remount">重装后检查对准</string>
+    <string name="sse_p2_remount_star">把手机装回原位并锁紧。在目镜中居中一颗亮星，再拍照核对。</string>
+    <string name="sse_p2_remount_camera">把手机装回原位并锁紧，指向一片星空。手机和主镜相机会各拍一张核对。</string>
+    <string name="sse_p2_check_expose">拍照核对</string>
+    <string name="sse_p2_check_pass">此处对准正常 · 偏差 %1$.1f′</string>
+    <string name="sse_p2_check_miss">偏差含测量误差可达 %1$.1f′，当前视场允许 %2$.1f′。</string>
+    <string name="sse_p2_check_again">重新核对</string>
+    <string name="sse_p2_refit">重新精校</string>
+    <string name="sse_p2_check_pending">手机已重装，等待核对</string>
+    <string name="sse_p2_remount_unusable">这次未能核对。请确认镜头和参考目标，停稳再拍一次。</string>
+    <string name="sse_p2_mirror_check">停稳后可更新方向。如需边推边看，请重新校准镜面移动方向。</string>
+</resources>

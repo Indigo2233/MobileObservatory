@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sse_test_sky">试拍星空</string>
+    <string name="sse_test_again">再拍一张</string>
+    <string name="sse_align">快速对准</string>
+    <string name="sse_test_success">已识别手机画面里的星空。</string>
+    <string name="sse_test_mirror_success">已识别反射镜中的星空。快速对准时会选中“反射镜支架”。</string>
+    <string name="sse_quick_frame_mismatch">这张星图暂时不能用于推镜。请停稳重拍，若换过镜头或画幅，请重新对准。</string>
+    <string name="sse_capture_failed">相机未能拍摄，请重试。</string>
+    <string name="sse_unsupported_rear">这个后摄没有可用的星空拍摄格式。</string>
+    <string name="sse_no_rear">没有检测到后置摄像头。</string>
+    <string name="sse_camera_permission">允许使用相机后即可试拍和对准。</string>
+    <string name="sse_intro">把手机后摄对向开阔天空试拍。白天也可以先对准目镜。</string>
+    <string name="sse_choose_after_alignment">已对准。选一个今晚想看的目标。</string>
+    <string name="sse_site_hint">可以用手机定位，也可以手动输入地点。</string>
+    <string name="sse_before_alignment">先看手机拍到了什么</string>
+    <string name="sse_where_observing">你在哪里观测？</string>
+    <string name="sse_reference_field">目标附近星图</string>
+    <string name="sse_reference_orientation">北在上 · 东在左 · 图宽 24°</string>
+    <string name="sse_reference_unavailable">星表暂时无法读取。</string>
+    <string name="sse_release_scope">松开镜筒。已经停稳？点“重新定位”。</string>
+    <string name="sse_try_eyepiece">已接近目标，请用低倍目镜试找。</string>
+    <string name="sse_quick_direction">按箭头推一点，再停稳定位。</string>
+    <string name="sse_update_hint">镜筒停稳后，拍一张星空确定方向。</string>
+    <string name="sse_choose_camera">选择镜头</string>
+    <string name="sse_other_source">选择其他定位相机</string>
+    <string name="sse_found_next">看到了，找下一个</string>
+    <string name="sse_missed">没看到</string>
+    <string name="sse_missed_hint">换上低倍目镜，停稳后再定位。手机或夹具动过，请重新对准。</string>
+    <string name="sse_refresh_fix">重新定位</string>
+    <string name="sse_use_quick">使用快速对准</string>
+    <string name="sse_use_precise">使用精密标定</string>
+    <string name="sse_test_mirror">通过反射镜试拍</string>
+    <string name="sse_instrument_title">推镜找目标</string>
+    <string name="sse_test_telescope">回到推镜</string>
+    <string name="sse_opening">正在检测后置摄像头…</string>
+    <string name="sse_manual_direction">按箭头推一点，停稳后点“重新定位”。</string>
+    <string name="sse_auto_camera">此镜头使用自动曝光。</string>
+    <string name="sse_mode_quick">手机 · 快速对准</string>
+    <string name="sse_mode_precise">手机 · 精密标定</string>
+</resources>

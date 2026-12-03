@@ -6,6 +6,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionGateTest {
+    @Test fun quickAlignmentSettlesThroughFusionJitterAndInvalidatesOnASlowRealRoll() {
+        val gate = MotionGate()
+        val sampler = QuickPushMotionSampler()
+        val direction = SkyDirection(0.0, 0.0)
+        gate.invalidateForDiscontinuity(1_000)
+        fun sample(t: Long, roll: Double) {
+            sampler.observe(SkyPose.fromSolution(direction, roll), t, gate)
+            gate.tick(t)
+        }
+        // +/-0.002 degrees at 50 Hz differentiates to 0.2 deg/s, but the tube stays put.
+        val startEpoch = gate.motionEpoch
+        for (n in 0..80) sample(1_000L + n * 20, if (n % 2 == 0) 0.002 else -0.002)
+        assertEquals(MotionPhase.STILL, gate.phase)
+        assertEquals(startEpoch, gate.motionEpoch)
+        assertTrue(gate.consumeAutoCapture())
+        gate.notifyCaptureFinished()
+        for (n in 1..120) sample(2_600L + n * 20, 0.002 + n * 0.00024)
+        assertTrue("Slow, coherent 0.029° roll must invalidate the prior fix", gate.motionEpoch > startEpoch)
+        val slowEpoch = gate.motionEpoch
+        sample(5_020, 0.4)
+        assertEquals(MotionPhase.MOVING, gate.phase)
+        assertTrue(gate.motionEpoch >= slowEpoch)
+        gate.invalidateForDiscontinuity(6_100)
+        sampler.clear()
+        sample(6_110, 0.4)
+        assertEquals(MotionPhase.SETTLING, gate.tick(7_000))
+        for (n in 1..40) sample(7_000L + n * 20, 0.4)
+        assertEquals(MotionPhase.STILL, gate.phase)
+    }
+
     @Test
     fun firstStillWindowIsDueForAlignment() {
         val gate = MotionGate()

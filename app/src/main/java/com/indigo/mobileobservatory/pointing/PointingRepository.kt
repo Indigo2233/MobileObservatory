@@ -10,6 +10,7 @@ import java.io.File
 
 /** A failed fit never enters this store. Absolute observations/arrival status are session-only. */
 class PointingRepository(context: Context) {
+    private val quickAlignments = QuickPushAlignmentStore(context)
     private val directory = File(context.filesDir, "pointing").also { it.mkdirs() }
     private val file = AtomicFile(File(directory, "relationships-v1.json"))
     private val _relationships = MutableStateFlow(load())
@@ -55,11 +56,13 @@ class PointingRepository(context: Context) {
     /** A transient disconnect is not a new installation; a different actual sensor is. */
     @Synchronized fun observeConnectedCamera(opticalPathId: String, acquisitionDeviceId: String) {
         val previousCamera = connectedCameras.put(opticalPathId, acquisitionDeviceId)
-        if ((previousCamera != null && previousCamera != acquisitionDeviceId) || _directObservations.value.any {
+        val replaced = (previousCamera != null && previousCamera != acquisitionDeviceId) || _directObservations.value.any {
             it.identity.opticalPathId == opticalPathId && it.acquisitionDeviceId != acquisitionDeviceId
-        }) clearOpticalPathDirection(opticalPathId)
+        }
+        if (replaced) clearOpticalPathDirection(opticalPathId)
         val changed = _relationships.value.any { it.valid && it.target.opticalPathId == opticalPathId &&
             it.targetAcquisitionDeviceId != null && it.targetAcquisitionDeviceId != acquisitionDeviceId }
+        if (opticalPathId == "primary" && (replaced || changed)) quickAlignments.invalidateInstallation()
         if (changed) {
             persist(_relationships.value.map { value -> if (value.target.opticalPathId == opticalPathId &&
                 value.targetAcquisitionDeviceId != null && value.targetAcquisitionDeviceId != acquisitionDeviceId)
@@ -113,11 +116,14 @@ class PointingRepository(context: Context) {
             evidence.finishWrite(output)
         } catch (t: Throwable) { evidence.failWrite(output); throw t }
         persist(_relationships.value.filterNot(key) + value, nextHandEyes)
+        if (value.source.deviceId == "phone" && value.source.opticalPathId == "phone" &&
+            value.target.opticalPathId == "primary") quickAlignments.supersedeLens(value.source.physicalLensId)
         _estimate.value = null
     }
 
     @Synchronized fun invalidateSource(deviceId: String, reason: String) {
         require(reason.isNotBlank())
+        if (deviceId == "phone") quickAlignments.invalidateInstallation()
         (_relationships.value.filter { it.source.deviceId == deviceId }.map { it.source.opticalPathId } +
             _directObservations.value.filter { it.identity.deviceId == deviceId }.map { it.identity.opticalPathId })
             .distinct().forEach(::clearOpticalPathDirection)
@@ -125,7 +131,42 @@ class PointingRepository(context: Context) {
             _handEyes.value.map { if (it.source.deviceId == deviceId) it.invalidated(reason) else it })
     }
 
+    /** The observer has physically removed the phone. Its lenses share the same bracket. */
+    @Synchronized internal fun beginPhoneRemount(expected: OpticalCalibration? = null) {
+        check(expected == null || expected in _relationships.value && expected.canCheckRemount())
+        quickAlignments.invalidateInstallation()
+        clearOpticalPathDirection("phone")
+        persist(_relationships.value.map {
+            if (it.source.deviceId == "phone" && it.valid) it.copy(invalidReason = PHONE_REMOUNT_PENDING) else it
+        }, _handEyes.value.map {
+            if (it.source.deviceId == "phone" && it.valid) it.invalidated(PHONE_REMOUNT_PENDING) else it
+        })
+    }
+
+    @Synchronized internal fun verifyPhoneRemount(expected: OpticalCalibration, pair: CalibrationPair,
+        requestedElapsedMs: Long, field: VerificationField, revisions: List<CaptureRevision>): RemountResult {
+        check(revisions.map { it.path }.toSet() == setOf("phone", "primary") && revisions.all(::isCurrent))
+        check(expected in _relationships.value)
+        val result = expected.checkRemount(pair, requestedElapsedMs, field)
+        if (result.passed) {
+            val evidence = AtomicFile(File(directory, "remount-${result.measurement.measuredUtcMs}-${expected.source.hashCode()}-${expected.version + 1}.json"))
+            val data = JSONObject().put("schema", 1).put("previousVersion", expected.version)
+                .put("camera", CalibrationJson.observation(pair.camera)).put("reference", CalibrationJson.observation(pair.reference))
+                .put("referenceAtCameraRaDeg", pair.referenceDirection.raDeg).put("referenceAtCameraDecDeg", pair.referenceDirection.decDeg)
+                .put("pairingUncertaintyDeg", pair.pairingUncertaintyDeg).put("measuredMotionDeg", pair.measuredPairMotionDeg)
+                .put("residualDeg", result.measurement.residualDeg).put("errorBoundDeg", result.measurement.errorBoundDeg)
+                .put("limitDeg", result.limitDeg).toString().toByteArray(Charsets.UTF_8)
+            val out = evidence.startWrite()
+            try { out.write(data); evidence.finishWrite(out) }
+            catch (failure: Throwable) { evidence.failWrite(out); throw failure }
+            persist(_relationships.value.map { if (it != expected) it else it.copy(
+                version = it.version + 1, invalidReason = null, lastRemount = result.measurement) })
+        }
+        return result
+    }
+
     @Synchronized fun invalidateOpticalPath(opticalPathId: String, reason: String) {
+        if (opticalPathId == "phone" || opticalPathId == "primary") quickAlignments.invalidateInstallation()
         clearOpticalPathDirection(opticalPathId)
         persist(_relationships.value.map {
             if (it.source.opticalPathId == opticalPathId || it.target.opticalPathId == opticalPathId) it.copy(invalidReason = reason) else it
@@ -156,7 +197,7 @@ class PointingRepository(context: Context) {
                 Math.toDegrees(kotlin.math.atan2(it.up.dot(base.right), it.up.dot(base.up)))
             }
             relation.estimate(observation, target)?.copy(direction = direction, estimateUtcMs = utcNowMs,
-                uncertaintyDeg = relation.uncertaintyDeg + observation.uncertaintyDeg +
+                uncertaintyDeg = relation.installedUncertaintyDeg + observation.uncertaintyDeg +
                     (handEyeFor(observation)?.uncertaintyDeg ?: 0.0) + ageMs * 0.00002,
                 propagated = true, imageUpPositionAngleDeg = pa)
         } else null
@@ -229,6 +270,8 @@ internal object CalibrationJson {
         .put("uncertaintyDeg", v.uncertaintyDeg).put("validatedUtcMs", v.validatedUtcMs)
         .put("targetAcquisitionDeviceId", v.targetAcquisitionDeviceId ?: JSONObject.NULL)
         .put("intrinsics", v.sourceIntrinsicsFingerprint).put("invalidReason", v.invalidReason ?: JSONObject.NULL)
+        .put("remount", v.lastRemount?.let { JSONObject().put("camera", it.cameraId).put("reference", it.referenceId)
+            .put("utcMs", it.measuredUtcMs).put("residualDeg", it.residualDeg).put("measurementUncertaintyDeg", it.measurementUncertaintyDeg) })
     fun decode(v: JSONObject): OpticalCalibration {
         fun ids(key: String): Set<String> { val a = v.getJSONArray(key); require(a.length() in 1..32); return (0 until a.length()).map { a.getString(it) }.toSet() }
         val pose = v.optJSONArray("pose")?.let { SkyPose(vector(it.getJSONArray(0)), vector(it.getJSONArray(1)), vector(it.getJSONArray(2))) }
@@ -238,7 +281,8 @@ internal object CalibrationJson {
             ImageParity.valueOf(v.getString("parity")), vector(v.getJSONArray("axis")), pose, ids("training"), ids("validation"),
             v.getDouble("residualDeg"), v.getDouble("uncertaintyDeg"), v.getLong("validatedUtcMs"), v.getString("intrinsics"),
             invalidReason ?: if (pose != null && acquisitionId.isNullOrBlank()) "missing_reference_camera_identity" else null,
-            acquisitionId).also {
+            acquisitionId, v.optJSONObject("remount")?.let { RemountCheck(it.getString("camera"), it.getString("reference"),
+                it.getLong("utcMs"), it.getDouble("residualDeg"), it.getDouble("measurementUncertaintyDeg")) }).also {
             require(it.version > 0 && it.residualDeg.isFinite() && it.residualDeg >= 0 && it.uncertaintyDeg.isFinite() && it.uncertaintyDeg > 0)
         }
     }

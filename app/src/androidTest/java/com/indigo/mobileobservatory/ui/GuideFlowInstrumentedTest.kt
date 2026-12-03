@@ -69,6 +69,29 @@ class GuideFlowInstrumentedTest {
         assertTrue(vm.guideExposing.value)
     }
 
+    @Test fun pointingSamplingAndSettingsLeaveAnAlreadyStartingGuideAlone() = withFlow { vm, _ ->
+        clickGuideAction("guide-auto-select")
+        compose.runOnIdle {
+            val before = vm.guideExposureUs.value
+            val format = vm.guidePixelFormat.value
+            vm.startGuiding() // waiting for a new centroid, before the first calibration pulse
+            assertTrue(vm.guideAutoStarting.value)
+            assertFalse(vm.guideCalibrating.value)
+            assertFalse(vm.guideRunning.value)
+            val reason = kotlinx.coroutines.runBlocking {
+                runCatching { kotlinx.coroutines.withTimeout(1500) { vm.captureAuxiliaryReference() } }.exceptionOrNull()
+            }
+            assertEquals(compose.activity.getString(R.string.wfa_stop_guiding), reason?.message)
+            vm.setGuideExposure(2_000_000f, onlyIfIdle = true)
+            vm.setGuidePixelFormat(PixelFormat.MONO16, onlyIfIdle = true)
+            assertTrue(vm.guideAutoStarting.value)
+            assertTrue(vm.guideExposing.value)
+            assertFalse(vm.auxiliaryCaptureBusy.value)
+            assertEquals(before, vm.guideExposureUs.value)
+            assertEquals(format, vm.guidePixelFormat.value)
+        }
+    }
+
     /** StateFlow readiness can precede the enabled button and its new action reaching semantics. */
     private fun clickGuideAction(tag: String, label: Int? = null) {
         var matcher = hasTestTag(tag) and isEnabled()

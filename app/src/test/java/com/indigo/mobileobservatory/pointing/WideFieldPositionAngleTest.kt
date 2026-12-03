@@ -11,6 +11,74 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WideFieldPositionAngleTest {
+    @Test fun quickPointingIgnoresASpuriousHandsetHeadingAndRejectsAWeakOpticalMatch() {
+        val site = ObserverSite(35.0, 20.0)
+        val base = request(site, Instant.parse("2026-12-02T20:47:39Z"), 47.0)
+        val wrongDirection = Direction3.fromAltAz(-70.0, 155.0)
+        val wrongPrior = CameraAttitudePrior.fromOpticalAxis(wrongDirection, null, base.observationTime, site)
+        val solved = WideFieldSolver.solvePhotograph(base.copy(imuDirection = wrongDirection, attitudePrior = wrongPrior))
+        assertTrue(solved.message, solved.success)
+        assertEquals(40.0, solved.raDeg!!, .03)
+        assertEquals(20.0, solved.decDeg!!, .03)
+        assertFalse(solved.quality.usedImuPrior)
+        assertFalse(WideFieldSolveQuality(matchedStars = 9, rmsResidualDeg = .28436).supportsQuickPointing())
+        assertFalse(WideFieldSolveQuality(matchedStars = 5, rmsResidualDeg = .01).supportsQuickPointing())
+    }
+
+    @Test fun firstUseTrialFindsMirrorWithoutPriorsAndKeepsUncertainParityUnspecified() {
+        val base = request(ObserverSite(30.0, 120.0), Instant.parse("2026-08-12T14:00:00Z"), 47.0)
+            .copy(site = null)
+        val (direct, directParity) = WideFieldSolver.solveTrial(base, false)
+        assertTrue(direct.success); assertEquals(false, directParity)
+        val reflected = base.copy(extraction = base.extraction.copy(stars = base.extraction.stars.map {
+            it.copy(x = base.frameWidth - 1f - it.x)
+        }))
+        val (solved, parity) = WideFieldSolver.solveTrial(reflected, false, extraBudgetMs = 4_000L)
+        assertTrue(solved.message, solved.success)
+        assertEquals(true, parity)
+        assertEquals(40.0, solved.raDeg!!, .03); assertEquals(20.0, solved.decDeg!!, .03)
+        assertTrue(shortestRotationDeltaDeg(47.0, solved.rotationDeg!!) < .03)
+        assertFalse(solved.quality.usedImuPrior)
+        val (outOfBudget, unknown) = WideFieldSolver.solveTrial(reflected, false, extraBudgetMs = 0L)
+        assertFalse(outOfBudget.success); assertNull(unknown)
+        val sparse = reflected.copy(extraction = reflected.extraction.copy(stars = reflected.extraction.stars.take(4)))
+        assertNull(WideFieldSolver.solveTrial(sparse, true).second)
+        val twins = base.catalog.stars + base.catalog.stars.map { it.copy(raDeg = (it.raDeg + 180) % 360) }
+        val (ambiguous, suggested) = WideFieldSolver.solveTrial(base.copy(catalog = PhoneBrightStarCatalog.of(twins)), false)
+        assertEquals(WideFieldSolveFailure.AMBIGUOUS_CANDIDATE, ambiguous.failure); assertNull(suggested)
+    }
+
+    @Test fun quickLandmarkFindsOffAxisCatalogStarWithNoSiteInBothMirrorModes() {
+        val site = ObserverSite(30.0, 120.0)
+        val request = request(site, Instant.parse("2026-08-12T14:00:00Z"), 47.0).copy(site = null)
+        val solution = WideFieldSolver.solve(request)
+        assertTrue(solution.message, solution.success)
+        val star = request.extraction.stars[1]
+        val expectedStar = request.catalog.stars[1]
+        val expected = SkyDirection(expectedStar.raDeg, expectedStar.decDeg).vector()
+        for (mirrored in listOf(false, true)) {
+            val parity = if (mirrored) ImageParity.MIRRORED else ImageParity.NORMAL
+            val geometry = CameraGeometry(request.frameWidth, request.frameHeight,
+                parity = parity, intrinsicsFingerprint = "same-optics")
+            val frame = QuickPushFrame("rear", "rear/wide", geometry, 200)
+            val result = PhoneSkySolveResult(true, "OK", skySolution = solution, quickFrame = frame)
+            val x = if (mirrored) geometry.width - 1.0 - star.x else star.x.toDouble()
+            val alignment = QuickPushAlignment("rear", mirrored, 42, "rear/wide", "same-optics",
+                geometry.width, geometry.height, x, star.y.toDouble())
+            val reloaded = QuickPushAlignment.decode(alignment.encode())!!
+            assertEquals(alignment, reloaded)
+            assertTrue(expected.angleDeg(reloaded.project(result, 300)!!.vector()) < 0.03)
+            assertNull(reloaded.project(result, 10_200))
+            assertNull(reloaded.project(result, 199))
+            assertNull(reloaded.project(result.copy(exposureMotionDeg = 1.0), 300))
+            assertNull(reloaded.project(result.copy(inputFrameCount = 2), 300))
+            assertNull(reloaded.project(result.copy(quickFrame = frame.copy(physicalLensId = "rear/tele")), 300))
+            assertNull(reloaded.project(result.copy(quickFrame = frame.copy(
+                geometry = geometry.copy(intrinsicsFingerprint = "different-crop"))), 300))
+        }
+        assertNull(QuickPushAlignment.decode("""{"schema":9}"""))
+    }
+
     @Test fun localAndBlindImageUpUseTheSameJ2000PositionAngleAtDifferentSitesAndTimes() {
         val cases = listOf(ObserverSite(30.0, 120.0) to Instant.parse("2026-08-12T14:00:00Z"),
             ObserverSite(-33.0, 18.0) to Instant.parse("2026-12-22T21:00:00Z"))

@@ -1,0 +1,18 @@
+<resources>
+    <string name="capture_camera_in_use_by_guider">The guide camera is using this camera. Stop guide exposure to change capture settings.</string>
+    <string name="sse_main_camera_needed">Connect the camera on the telescope.</string>
+    <string name="sse_main_camera_busy">The telescope or main camera is in use. Choose another pointing source or wait for the task to finish.</string>
+    <string name="sse_main_optics_needed">In telescope optics, select Camera and confirm the focal length.</string>
+    <string name="sse_main_checking">Checking the main camera…</string>
+    <string name="sse_main_capture">Measure with main camera</string>
+    <string name="sse_main_retake">Take another measurement</string>
+    <string name="sse_main_solving">Measuring the telescope direction…</string>
+    <string name="sse_main_first">Hold the telescope still and take one exposure.</string>
+    <string name="sse_main_field_hit">Target inside the captured frame</string>
+    <string name="sse_main_separation">Target was %1$s from the telescope axis</string>
+    <string name="sse_main_last">Last exposure · %1$s</string>
+    <string name="sse_main_chart_label">Direction at exposure</string>
+    <string name="sse_main_position">Telescope axis · RA %1$.3f h · Dec %2$.2f° (J2000)</string>
+    <string name="sse_main_site_needed">Set the observing site to see which way to push.</string>
+    <string name="sse_main_failed">No star field measured. Check focus, exposure and visible stars, then try again.</string>
+</resources>

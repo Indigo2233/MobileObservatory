@@ -44,8 +44,9 @@ import java.time.Instant
 private val NavigationSaver = listSaver<ObservatoryNavigation, String>(
     save = { it.save() }, restore = { ObservatoryNavigation.restore(it) })
 private val TargetSaver = listSaver<StarMapTarget?, String>(
-    save = { target -> target?.let { listOf(it.name, it.raHours.toString(), it.decDegrees.toString(), it.frame, it.positionAngleDeg.toString()) } ?: emptyList() },
-    restore = { if (it.isEmpty()) null else StarMapTarget(it[0], it[1].toDouble(), it[2].toDouble(), it[3], it[4].toDouble()) })
+    save = { target -> target?.let { listOf(it.name, it.raHours.toString(), it.decDegrees.toString(), it.frame, it.positionAngleDeg.toString(), it.solarBody?.name.orEmpty()) } ?: emptyList() },
+    restore = { if (it.isEmpty()) null else StarMapTarget(it[0], it[1].toDouble(), it[2].toDouble(), it[3], it[4].toDouble(),
+        com.indigo.mobileobservatory.astro.PushSolarBody.fromId(it.getOrNull(5))) })
 private val SolvedFramingSaver = listSaver<SolvedFrameFraming?, Any>(
     save = { value ->
         value?.let {
@@ -99,6 +100,18 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val playerRequested by viewModel.showPlayer.collectAsStateWithPageLifecycle()
     val motion by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
     LaunchedEffect(motion.isActive) { if (motion.isActive) viewModel.pointingRepository.invalidateCurrentDirections() }
+    val primaryConnection by viewModel.connectionState.collectAsStateWithPageLifecycle()
+    val auxiliaryConnection by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
+    LaunchedEffect(viewModel, primaryConnection) {
+        val id = viewModel.primaryReferenceCameraId().takeIf { primaryConnection is ConnectionState.Connected }
+        if (id != null) viewModel.pointingRepository.observeConnectedCamera("primary", id)
+        else viewModel.pointingRepository.clearOpticalPathDirection("primary")
+    }
+    LaunchedEffect(viewModel, auxiliaryConnection) {
+        val id = viewModel.auxiliaryReferenceCameraId().takeIf { auxiliaryConnection is ConnectionState.Connected }
+        if (id != null) viewModel.pointingRepository.observeConnectedCamera("secondary", id)
+        else viewModel.pointingRepository.clearOpticalPathDirection("secondary")
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel = viewModel()
     val context = LocalContext.current
@@ -158,7 +171,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         }
         navigation = parent
         if (old?.destination == ObservatoryDestination.SOLVED_FRAMING) solvedFraming = null
-        old?.let { savedScreens.removeState("page-${it.id}") }
+        old?.takeIf { page -> parent.allPages.none { it.id == page.id } }
+            ?.let { savedScreens.removeState("page-${it.id}") }
     }
     val selectNow: (ObservatoryWorkspace) -> Unit = { workspace ->
         focus.clearFocus()
@@ -242,8 +256,11 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     // the user as a short toast, so nothing covers the live view.
     StatusMessageToast(viewModel)
 
-    CompositionLocalProvider(LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion) {
+    CompositionLocalProvider(LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion,
+        LocalPushCaptureCovered provides (quickDevice != null || (updateState.promptVisible && updateState.manifest != null))) {
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("observatory-shell")) {
+        // Classify the capture workspace and the shell from the same measured window on rotation.
+        val portrait = maxWidth < maxHeight
         // A full-screen picture covers the navigation as well, the rail included.
         val rail = !immersion.active && !immersion.pictureFullScreen &&
             (maxWidth >= 600.dp || (maxWidth >= 520.dp && maxWidth > maxHeight))
@@ -269,8 +286,10 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                 }
                 ObservatorySequenceSummary(viewModel, navigation.current, open)
                 SolarScanSummary(solarScanViewModel, navigation.current, open)
-                VirtualObservationBar(viewModel)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (navigation.workspace != ObservatoryWorkspace.CAPTURE || navigation.current != null) {
+                    VirtualObservationBar(viewModel)
+                }
+                Box(Modifier.weight(1f).fillMaxWidth().testTag("observatory-workspace-content")) {
                     val workspaceStacks = navigation.workspaceStacks
                     ObservatoryWorkspace.entries.filter { it in workspaceStacks }.forEach { owner ->
                     key(owner) {
@@ -289,11 +308,14 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                 (page == navigation.pages.lastOrNull() || showFraming)
                             ObservatoryPageHost(visible) {
                                 savedScreens.SaveableStateProvider(screenKey) {
-                                    ObservatoryContent(viewModel, solarScanViewModel, pageNavigation, target,
+                                    ObservatoryContent(viewModel, solarScanViewModel, pageNavigation, portrait, target,
                                         if (page?.destination == ObservatoryDestination.STACK) page.argument?.let(StackMode::valueOf) ?: stackMode else stackMode,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.argument else null,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.category?.let(MediaCategory::valueOf) ?: MediaCategory.RECENT else MediaCategory.RECENT,
                                         redNightMode, open, back, select, chooseTarget, pushTo, openStack,
+                                        openRemountCheck = { relationship, lens ->
+                                            requestOpen(ObservatoryDestination.POINTING_SETUP, relationship, lens)
+                                        },
                                         openSolar = { tab -> requestOpen(ObservatoryDestination.SOLAR_SCAN, null, tab.name) },
                                         onSolarTabSelected = { tab ->
                                             val current = navigation.pages.lastOrNull()
@@ -344,10 +366,11 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
 private fun ObservatoryContent(
     vm: CameraViewModel,
     solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
-    navigation: ObservatoryNavigation, target: StarMapTarget?, stackMode: StackMode,
+    navigation: ObservatoryNavigation, portrait: Boolean, target: StarMapTarget?, stackMode: StackMode,
     playerFile: String?, playerCategory: MediaCategory, redNightMode: Boolean,
     open: (ObservatoryDestination) -> Unit, back: () -> Unit, select: (ObservatoryWorkspace) -> Unit,
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
+    openRemountCheck: (String, String) -> Unit,
     openSolar: (SolarTab) -> Unit,
     onSolarTabSelected: (SolarTab) -> Unit,
     onCurrentFrameSolve: (File) -> Unit,
@@ -360,13 +383,13 @@ private fun ObservatoryContent(
     val pointingPreferences = remember(context) { context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE) }
     var preferredPointingSource by remember {
         mutableStateOf(pointingPreferences.getString("pointing_camera_source", null)?.let {
-            runCatching { PointingCameraSource.valueOf(it) }.getOrNull()
+            FieldGuideSource.entries.find { source -> source.name == it }
         })
     }
     DisposableEffect(pointingPreferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
             if (key == "pointing_camera_source") preferredPointingSource = prefs.getString(key, null)?.let {
-                runCatching { PointingCameraSource.valueOf(it) }.getOrNull()
+                FieldGuideSource.entries.find { source -> source.name == it }
             }
         }
         pointingPreferences.registerOnSharedPreferenceChangeListener(listener)
@@ -380,14 +403,6 @@ private fun ObservatoryContent(
     val roi by vm.roi.collectAsStateWithPageLifecycle()
     val binning by vm.binning.collectAsStateWithPageLifecycle()
     val opticsConfiguration = remember(opticsRevision, connection, guideConnection, guideGeometry, roi, binning) { vm.pointingOpticsConfiguration() }
-    LaunchedEffect(connection, guideConnection) {
-        if (connection is ConnectionState.Connected) vm.primaryReferenceCameraId()?.let { id ->
-            vm.pointingRepository.observeConnectedCamera("primary", id)
-        } else vm.pointingRepository.clearOpticalPathDirection("primary")
-        if (guideConnection is ConnectionState.Connected) vm.auxiliaryReferenceCameraId()?.let { id ->
-            vm.pointingRepository.observeConnectedCamera("secondary", id)
-        } else vm.pointingRepository.clearOpticalPathDirection("secondary")
-    }
     val cameraInfo = (connection as? ConnectionState.Connected)?.info
     val cameraFrameHints = remember(connection, roi, binning) {
         PlateSolveOptics.cameraHints(cameraInfo, roi, vm.cameraManager.activeCamera?.roiSensorScale ?: 1, binning)
@@ -415,7 +430,10 @@ private fun ObservatoryContent(
         ObservatoryDestination.SETTINGS -> SettingsScreen(vm, back)
         ObservatoryDestination.PREPARATION -> ObservingPreparationScreen(open, back)
         ObservatoryDestination.POINTING_SETUP -> CalibrationWizardScreen(viewModel = vm, onBack = back,
-            opticsConfiguration = opticsConfiguration, initialSource = preferredPointingSource ?: PointingCameraSource.PHONE,
+            opticsConfiguration = opticsConfiguration,
+            remountRelationId = navigation.pages.last().argument, remountCameraId = navigation.pages.last().category,
+            initialSource = if (navigation.pages.last().argument == null && preferredPointingSource == FieldGuideSource.AUXILIARY)
+                PointingCameraSource.AUXILIARY else PointingCameraSource.PHONE,
             onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
             onGuide = { open(ObservatoryDestination.GUIDE) })
         ObservatoryDestination.AUXILIARY_CALIBRATION -> CalibrationWizardScreen(viewModel = vm, onBack = back,
@@ -478,63 +496,98 @@ private fun ObservatoryContent(
             } else null,
             onAddToSequence = { obj -> vm.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg) },
             showSequenceActions = SequenceFeature.ENABLED)
-        ObservatoryDestination.PUSH_TO -> {
-            // A candidate selected elsewhere cannot silently retarget this retained task.
+        ObservatoryDestination.PUSH_TO, ObservatoryDestination.PUSH_TO_AUXILIARY -> {
+            // Freeze the chosen object's identity. The guide resolves moving bodies at observation time.
             var taskTarget by rememberSaveable(stateSaver = TargetSaver) { mutableStateOf(frozenTaskTarget(target)) }
-            // The phone solver uses J2000. A moving mount target can instead be JNOW.
-            val direction = remember(taskTarget) {
-                taskTarget?.let { if (it.frame.equals("JNOW", true)) EquatorialEpoch.jnowToJ2000(
-                    EquatorialCoordinates(it.raHours * 15.0, it.decDegrees), Instant.now()) else EquatorialCoordinates(it.raHours * 15.0, it.decDegrees) }
+            // Checking a bright star borrows the guide. The observing target and active tasks keep their identity.
+            var checkStar by rememberSaveable(stateSaver = TargetSaver) { mutableStateOf<StarMapTarget?>(null) }
+            val guideBack: () -> Unit = { if (checkStar != null) checkStar = null else back() }
+            val checkWithStar: ((com.indigo.mobileobservatory.catalog.CatalogObject) -> Unit)? =
+                if (checkStar != null || taskTarget == null) null else { star ->
+                    checkStar = StarMapTarget(star.name, star.raHours, star.decDeg, "J2000")
+                }
+            val legacyAuxiliary = navigation.current == ObservatoryDestination.PUSH_TO_AUXILIARY
+            val available = rememberFieldGuideAvailability(vm, opticsConfiguration,
+                vm.primaryReferenceCameraId().takeIf { connection is ConnectionState.Connected },
+                vm.auxiliaryReferenceCameraId().takeIf { guideConnection is ConnectionState.Connected })
+            var selected by rememberSaveable { mutableStateOf(
+                if (legacyAuxiliary) FieldGuideSource.AUXILIARY else preferredPointingSource
+                    ?.takeIf { available.device(it) != null } ?: FieldGuideSource.PHONE) }
+            var selectedDevice by rememberSaveable { mutableStateOf(available.device(selected)) }
+            var previousPreference by rememberSaveable { mutableStateOf(preferredPointingSource) }
+            var lostSource by rememberSaveable { mutableStateOf<FieldGuideSource?>(null) }
+            LaunchedEffect(preferredPointingSource) {
+                val preference = preferredPointingSource
+                if (preference != previousPreference && preference != null) {
+                    selected = preference
+                    selectedDevice = available.device(preference)
+                    lostSource = null
+                }
+                previousPreference = preference
             }
-            var selectedSource by rememberSaveable {
-                mutableStateOf(preferredPointingSource ?: PointingCameraSource.PHONE.takeIf { guideConnection !is ConnectionState.Connected })
+            val device = available.device(selected)
+            val lost = selectedDevice != null && selectedDevice != device
+            val source = if (lost) FieldGuideSource.PHONE else selected
+            LaunchedEffect(selected, device) {
+                if (lost) {
+                    lostSource = selected
+                    selected = FieldGuideSource.PHONE
+                    selectedDevice = null
+                } else selectedDevice = device
             }
-            LaunchedEffect(preferredPointingSource) { preferredPointingSource?.let { selectedSource = it } }
-            fun chooseSource(source: PointingCameraSource) {
-                selectedSource = source
-                pointingPreferences.edit().putString("pointing_camera_source", source.name).apply()
+            fun chooseSource(value: FieldGuideSource) {
+                selected = value
+                selectedDevice = available.device(value)
+                lostSource = null
+                previousPreference = value
+                preferredPointingSource = value
+                pointingPreferences.edit().putString("pointing_camera_source", value.name).apply()
             }
-            if (direction != null && selectedSource == null) {
-                PointingSourceChooser(onBack = back, onPhone = { chooseSource(PointingCameraSource.PHONE) },
-                    onAuxiliary = { chooseSource(PointingCameraSource.AUXILIARY) })
-            } else if (direction != null && selectedSource == PointingCameraSource.AUXILIARY) {
-                AuxiliaryPushToScreen(vm, com.indigo.mobileobservatory.pointing.SkyDirection(direction.raDeg, direction.decDeg),
-                    taskTarget?.name.orEmpty(), back,
-                    onCalibration = { open(ObservatoryDestination.AUXILIARY_CALIBRATION) },
-                    opticsConfiguration = opticsConfiguration,
-                    onPhoneGuide = { chooseSource(PointingCameraSource.PHONE) })
-            } else if (direction != null) PushToScreen(onBack = back,
-                pointingRepository = vm.pointingRepository,
-                opticsConfiguration = opticsConfiguration,
-                onCalibration = { open(ObservatoryDestination.POINTING_SETUP) },
-                onAuxiliaryGuide = { chooseSource(PointingCameraSource.AUXILIARY) },
-                initialTargetName = taskTarget?.name, targetRaHours = direction.raDeg / 15.0, targetDecDeg = direction.decDeg,
-                onTargetChanged = { obj ->
-                    taskTarget = StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")
-                    taskTarget?.let(chooseTarget)
-                })
-            else TargetLibraryScreen(onBack = back, onGuideTo = { obj ->
-                taskTarget = StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")
-                taskTarget?.let(chooseTarget)
-            }, showSequenceActions = false)
-        }
-        ObservatoryDestination.PUSH_TO_AUXILIARY -> {
-            var taskTarget by rememberSaveable(stateSaver = TargetSaver) { mutableStateOf(frozenTaskTarget(target)) }
-            val direction = taskTarget?.let { selected ->
-                val raw = EquatorialCoordinates(selected.raHours * 15.0, selected.decDegrees)
-                val p = if (EquatorialEpoch.isJ2000(selected.frame)) raw else EquatorialEpoch.jnowToJ2000(raw, Instant.now())
-                com.indigo.mobileobservatory.pointing.SkyDirection(p.raDeg, p.decDeg)
+            val changeTarget: (com.indigo.mobileobservatory.catalog.CatalogObject) -> Unit = { obj ->
+                checkStar = null
+                val chosen = StarMapTarget(obj.pointingTitle, obj.raHours, obj.decDeg, "J2000", solarBody = obj.solarBody)
+                taskTarget = chosen
+                chooseTarget(chosen)
             }
-            if (direction != null) AuxiliaryPushToScreen(vm, direction, taskTarget?.name.orEmpty(), back,
-                onCalibration = { open(ObservatoryDestination.AUXILIARY_CALIBRATION) }, opticsConfiguration = opticsConfiguration,
-                onPhoneGuide = {
-                    pointingPreferences.edit().putString("pointing_camera_source", PointingCameraSource.PHONE.name).apply()
-                    taskTarget?.let(chooseTarget); open(ObservatoryDestination.PUSH_TO)
-                })
-            else TargetLibraryScreen(onBack = back, onGuideTo = { obj ->
-                taskTarget = StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")
-                taskTarget?.let(chooseTarget)
-            }, showSequenceActions = false)
+            val chosen = checkStar ?: taskTarget
+            val returnTargetName = taskTarget?.name?.takeIf { checkStar != null }
+            val direction = chosen?.let { com.indigo.mobileobservatory.pointing.SkyDirection(it.raHours * 15.0, it.decDegrees) }
+            val options: @Composable () -> Unit = {
+                FieldGuideSourceOptions(source, available, ::chooseSource)
+                if (source != FieldGuideSource.MAIN) FieldMountControls(vm, chosen)
+            }
+            val offer = available.offer(source, preferredPointingSource)
+            CompositionLocalProvider(LocalFieldGuideNotice provides {
+                val lostCamera = lostSource
+                if (offer != null) TextButton(onClick = { chooseSource(offer) },
+                    modifier = Modifier.testTag("field-guide-offer")) {
+                    Text(stringResource(R.string.sse_source_use, stringResource(offer.label)))
+                } else if (lostCamera != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.sse_source_lost, stringResource(lostCamera.label)),
+                        Modifier.weight(1f).padding(start = 16.dp), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { lostSource = null }) { Text(stringResource(R.string.sse_source_dismiss)) }
+                }
+            }) {
+                when (source) {
+                    FieldGuideSource.MAIN -> MainCameraPushToScreen(vm, direction, chosen?.name.orEmpty(), guideBack,
+                        changeTarget, solarBody = chosen?.solarBody, settingsContent = options,
+                        mountControls = { reference -> FieldMountControls(vm, chosen, reference) },
+                        blocker = available.mainIssue, onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
+                        returnTargetName = returnTargetName)
+                    FieldGuideSource.AUXILIARY -> AuxiliaryPushToScreen(vm, direction, chosen?.name.orEmpty(), guideBack,
+                        solarBody = chosen?.solarBody, onCalibration = { open(ObservatoryDestination.AUXILIARY_CALIBRATION) },
+                        opticsConfiguration = opticsConfiguration, sourceOptions = options,
+                        onTargetChanged = changeTarget, onCheckStar = checkWithStar, returnTargetName = returnTargetName)
+                    FieldGuideSource.PHONE -> PushToScreen(onBack = guideBack, pointingRepository = vm.pointingRepository,
+                        onRemountCheck = openRemountCheck,
+                        calibrationPageOpen = navigation.allPages.any { it.destination == ObservatoryDestination.POINTING_SETUP ||
+                            it.destination == ObservatoryDestination.AUXILIARY_CALIBRATION },
+                        opticsConfiguration = opticsConfiguration, onCalibration = { open(ObservatoryDestination.POINTING_SETUP) },
+                        sourceOptions = options, initialTargetName = chosen?.name, initialSolarBody = chosen?.solarBody,
+                        targetRaHours = chosen?.raHours ?: 0.0, targetDecDeg = chosen?.decDegrees ?: 0.0,
+                        onTargetChanged = changeTarget, onCheckStar = checkWithStar, returnTargetName = returnTargetName)
+                }
+            }
         }
         ObservatoryDestination.PHONE_DEBUG -> PhoneCameraDebugScreen(back)
         ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceScreen(vm, redNightMode,
@@ -564,8 +617,9 @@ private fun ObservatoryContent(
         }
         ObservatoryDestination.SOLVED_FRAMING -> Unit // The star-map root displays this task in its existing renderer.
         null -> when (navigation.workspace) {
-            ObservatoryWorkspace.CAPTURE -> CaptureWorkspaceScreen(vm,
+            ObservatoryWorkspace.CAPTURE -> CaptureWorkspaceScreen(vm, portrait,
                 onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
+                onFindWithScope = { open(ObservatoryDestination.PUSH_TO) },
                 onTargets = { open(ObservatoryDestination.TARGETS) },
                 onSequence = { open(ObservatoryDestination.SEQUENCE) },
                 onSolarScan = { openSolar(SolarTab.HARDWARE) },
@@ -574,6 +628,7 @@ private fun ObservatoryContent(
             ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode,
                 onTargets = { open(ObservatoryDestination.TARGETS) },
                 onPreparation = { open(ObservatoryDestination.PREPARATION) }, onPushTo = pushTo,
+                onOpenPushTo = { open(ObservatoryDestination.PUSH_TO) },
                 onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
                 solvedFraming = solvedFraming,
                 onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
@@ -611,22 +666,13 @@ private fun ObservatoryContent(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PointingSourceChooser(onBack: () -> Unit, onPhone: () -> Unit, onAuxiliary: () -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.wfp_source_title)) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) } }) }) { padding ->
-        Column(Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onPhone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.wfp_source_phone)) }
-            OutlinedButton(onClick = onAuxiliary, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.wfp_source_auxiliary)) }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun ObservingPreparationScreen(open: (ObservatoryDestination) -> Unit, onBack: () -> Unit) {
     Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.wf_preparation)) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) } }) }) { padding ->
         Column(Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { open(ObservatoryDestination.PUSH_TO) }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.sse_find_with_scope))
+            }
             OutlinedButton(onClick = { open(ObservatoryDestination.PLATE_SOLVE) }, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.solve_and_offline_database))
             }

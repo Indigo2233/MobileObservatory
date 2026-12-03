@@ -127,6 +127,11 @@ class AstapSum2InputTest {
         assertFalse(astapNeedsSum2Retry(PlateSolveResult(true, "Solved", log = "Only 4 stars found in image. Abort")))
         assertFalse(astapNeedsSum2Retry(PlateSolveResult(false, "timed out", log = "No solution found")))
         assertFalse(astapNeedsSum2Retry(PlateSolveResult(false, "catalog missing")))
+        val sparse = PlateSolveResult(false, "failed", log = "5 stars, 5 quads selected in the image.\nNo solution found!")
+        assertTrue(astapNeedsSum2Retry(sparse, sparseCfa = true))
+        assertFalse(astapNeedsSum2Retry(sparse))
+        assertFalse(astapNeedsSum2Retry(sparse.copy(log = sparse.log.replace("5 stars", "28 stars")), true))
+        assertFalse(astapNeedsSum2Retry(sparse.copy(log = sparse.log.replace("No solution found!", "Error, no star database found")), true))
     }
 
     @Test fun restoredWcsMapsEveryOriginalPixelToTheSameSkyPosition() {

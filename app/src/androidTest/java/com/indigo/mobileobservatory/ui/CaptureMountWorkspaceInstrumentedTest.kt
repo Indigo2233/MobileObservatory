@@ -93,6 +93,48 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.onNodeWithTag("capture-mount-pad-toggle").performClick()
     }
 
+    @Test fun guideKeepsOrionWhenUsbIsPluggedSwitchedAndUnplugged() {
+        app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE).edit()
+            .remove("pointing_camera_source").commit()
+        compose.onNodeWithTag("capture-open-sky-guide").performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.push_to_pick_target)).performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("M42")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        val orion = hasText("M 42 ·", substring = true)
+        val pick = hasText(app.getString(R.string.target_library_guide)) and hasAnyAncestor(orion)
+        compose.waitUntil(15_000) { compose.onAllNodes(pick).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(pick).performScrollTo().performClick()
+        val title = compose.onNodeWithTag("push-task-target")
+        title.assertTextContains("M 42", substring = true)
+        compose.runOnIdle { vm.startVirtualObservation() }
+        compose.waitUntil(20_000) { vm.virtualObservation.value != null }
+        compose.onNodeWithTag("push-settings").performClick()
+        compose.onNodeWithTag("field-guide-sources").assertTextContains(app.getString(R.string.wfc_phone), substring = true)
+            .performScrollTo().performClick()
+        compose.onNodeWithTag("field-guide-select-PHONE").performScrollTo().performClick()
+        assertEquals("PHONE", app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+            .getString("pointing_camera_source", null))
+        compose.onNodeWithTag("field-guide-sources").performScrollTo().performClick()
+        compose.onNodeWithTag("field-guide-select-MAIN").performScrollTo().assertIsEnabled().performClick()
+        title.assertTextContains("M 42", substring = true)
+        compose.onNodeWithTag("field-mount-center").assertDoesNotExist()
+        compose.onNodeWithTag("push-settings").performClick()
+        compose.onNodeWithTag("field-guide-sources").assertTextContains(app.getString(R.string.wfp_main_camera), substring = true)
+        compose.runOnIdle { vm.stopVirtualObservation() }
+        compose.waitUntil(15_000) {
+            vm.virtualObservation.value == null && compose.onAllNodesWithTag("push-settings").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText(app.getString(R.string.sse_source_lost,
+                    app.getString(R.string.wfp_main_camera))).fetchSemanticsNodes().isNotEmpty()
+        }
+        title.assertTextContains("M 42", substring = true)
+        compose.onNodeWithText(app.getString(R.string.wf_push_verified)).assertDoesNotExist()
+        compose.onNodeWithTag("push-settings").performClick()
+        compose.onNodeWithTag("field-guide-sources").assertTextContains(app.getString(R.string.wfc_phone), substring = true)
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag("capture-open-sky-guide").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun captureMenusShareTargetsAndFrameTypeSurvivesAChangeOfSubject() {
         app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
             .edit().remove("pointing_camera_source").commit()
@@ -132,10 +174,12 @@ class CaptureMountWorkspaceInstrumentedTest {
         results.performScrollToNode(hasText(moon))
         compose.onNodeWithText(moon).assertTextContains(app.getString(R.string.target_library_satellite))
         compose.onNode(hasSetTextAction()).performTextInput("jUpItEr")
+        compose.onNode(hasSetTextAction()).performImeAction()
         deepSkyChip.performClick().assertIsSelected()
         assertEquals("", compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         solarChip.performClick()
         compose.onNode(hasSetTextAction()).assertTextContains("jUpItEr")
+        results.performScrollToNode(hasText(jupiter))
         jupiterRow.assertIsDisplayed().performClick()
         connect()
         frameType.assertTextContains(light)

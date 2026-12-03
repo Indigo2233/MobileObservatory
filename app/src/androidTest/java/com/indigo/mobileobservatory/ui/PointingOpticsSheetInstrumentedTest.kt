@@ -73,7 +73,7 @@ class PointingOpticsSheetInstrumentedTest {
         compose.onNode(hasSetTextAction() and hasText(context.getString(R.string.focal_length_mm)))
             .performScrollTo().performTextReplacement("")
         compose.onNodeWithText(context.getString(R.string.wf_optics_use_setup)).performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText(context.getString(R.string.fov_summary_incomplete)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.fov_summary_incomplete)).performScrollTo().assertIsDisplayed()
         compose.onNode(hasSetTextAction() and hasText(context.getString(R.string.focal_length_mm)))
             .performScrollTo().performTextReplacement("500")
         compose.onNodeWithText(context.getString(R.string.wf_optics_use_setup)).performScrollTo().performClick()

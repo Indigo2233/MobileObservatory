@@ -1,0 +1,16 @@
+<resources>
+    <string name="sse_recovery_first">Hold the telescope still and take a photo to find where it points.</string>
+    <string name="sse_recovery_continue">Continue guiding</string>
+    <string name="sse_recovery_locate">Locate telescope</string>
+    <string name="sse_recovery_guiding">Follow the arrow until the target enters the eyepiece field.</string>
+    <string name="sse_recovery_moved">Hold the telescope still and take a new reading.</string>
+    <string name="sse_recovery_check_mount">Bumped the bracket? Check alignment</string>
+    <string name="sse_recovery_title">Can’t see %1$s?</string>
+    <string name="sse_recovery_low_power">Start with your lowest-power eyepiece.</string>
+    <string name="sse_recovery_expired">The last position has expired. Hold the tube still and locate it again.</string>
+    <string name="sse_recovery_field">Changed eyepiece? Set the field of view</string>
+    <string name="sse_recovery_align">Bumped the bracket or always off? Align again</string>
+    <string name="sse_recovery_bright">Faint target? Check with %1$s</string>
+    <string name="sse_recovery_return">Return to %1$s</string>
+    <string name="sse_recovery_original">Original target</string>
+</resources>
