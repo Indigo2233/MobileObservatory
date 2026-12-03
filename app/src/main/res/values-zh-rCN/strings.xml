@@ -240,6 +240,8 @@
 
     <string name="fine_step">精细步进</string>
     <string name="max_step">最大步数</string>
+    <string name="focuser_travel_unavailable">调焦行程不可用。请在设备设置中检查最大步数。</string>
+    <string name="focuser_command_failed">调焦操作失败。可在设置 → 诊断中导出日志。</string>
     <string name="overshoot_steps">过冲步数</string>
 
     <!-- SettingsScreen -->

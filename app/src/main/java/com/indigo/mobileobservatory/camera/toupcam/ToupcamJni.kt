@@ -137,8 +137,9 @@ object ToupcamJni {
 
     fun eafOpen(fd: Int, vid: Int, pid: Int): Boolean = nEafOpen(fd, vid, pid)
     fun eafClose() = nEafClose()
-    fun eafGet(action: Int): Int = nEafAAF(action, 0)
-    fun eafSet(action: Int, value: Int): Boolean = nEafAAFSet(action, value)
+    internal fun eafCommand(action: Int, argument: Int, result: IntArray?): Int = nEafAAF(action, argument, result)
+    internal fun sdkVersion(): String? = nSdkVersion()
+    internal fun eafVersions(): String? = nEafVersions()
     fun fwOpen(fd: Int, vid: Int, pid: Int): Boolean = nFwOpen(fd, vid, pid)
     fun fwClose() = nFwClose()
     fun fwGetSlotCount(): Int = nFwGetSlotCount()
@@ -192,8 +193,9 @@ object ToupcamJni {
     private external fun nIsAutoFocuser(vid: Int, pid: Int): Boolean
     private external fun nEafOpen(fd: Int, vid: Int, pid: Int): Boolean
     private external fun nEafClose()
-    private external fun nEafAAF(action: Int, outVal: Int): Int
-    private external fun nEafAAFSet(action: Int, outVal: Int): Boolean
+    private external fun nEafAAF(action: Int, outVal: Int, result: IntArray?): Int
+    private external fun nSdkVersion(): String?
+    private external fun nEafVersions(): String?
 }
 
 interface NativeEventCallback {

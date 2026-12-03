@@ -17,7 +17,11 @@ object ToupTekDevices {
     const val CYPRESS_VENDOR_ID = 0x04B4
     const val U3V_VENDOR_ID = 0x2BA2
 
+    private const val GS_AAF_PRODUCT_ID = 0x16c4
+
     enum class Kind { CAMERA, FILTER_WHEEL, FOCUSER }
+
+    internal fun isGsAaf(vid: Int, pid: Int): Boolean = vid == VENDOR_ID && pid == GS_AAF_PRODUCT_ID
 
     fun isProtocolVendor(vid: Int): Boolean =
         vid == VENDOR_ID || vid == CYPRESS_VENDOR_ID
@@ -39,6 +43,8 @@ object ToupTekDevices {
     fun usbIdentity(device: UsbDevice): String =
         "VID=0x${device.vendorId.toString(16)} PID=0x${device.productId.toString(16)} " +
             "product=${device.productName ?: "-"} mfr=${device.manufacturerName ?: "-"}"
+
+    internal fun focuserUsbIdentity(device: UsbDevice): String = "deviceId=${device.deviceId} ${usbIdentity(device)}"
 
     fun hintedModelName(productName: String?, manufacturerName: String? = null): String? {
         val compact = listOfNotNull(productName, manufacturerName)

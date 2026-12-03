@@ -330,6 +330,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val eafPosition: StateFlow<Int> = accessoryManager.focuserController.currentPosition
     val eafMoving: StateFlow<Boolean> = accessoryManager.focuserController.isMoving
     val eafTemperature: StateFlow<Float?> = accessoryManager.focuserController.temperature
+    val eafCommandFailed: StateFlow<Boolean> = accessoryManager.focuserController.commandFailed
 
     val coverConnected = accessoryManager.coverController.isConnected
     val coverState = accessoryManager.coverController.coverState
@@ -3903,7 +3904,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             FocuserDefaults(
                 fineStep = it.fineStep,
                 coarseStep = it.coarseStep,
-                maxStep = it.maxStep,
+                maxStep = it.maxStep.takeIf { value -> value > 0 },
                 direction = it.direction,
                 backlashSteps = it.backlashSteps,
                 backlashDirection = it.backlashDirection
@@ -4011,6 +4012,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun applyFocuserDefaults(settings: FocuserDefaults) {
+        FileLogger.i("Focuser", "Applying settings model=${eafInfo.value?.name} deviceId=${activeFocuserDeviceId.value} $settings")
         eafSetFineStep(settings.fineStep)
         eafSetCoarseStep(settings.coarseStep)
         settings.maxStep?.let(::eafSetMaxStep)

@@ -497,27 +497,32 @@ JNIEXPORT void JNICALL JNI_FN(nEafClose)(JNIEnv*, jobject) {
     LOGI("EAF closed");
 }
 
-JNIEXPORT jint JNICALL JNI_FN(nEafAAF)(JNIEnv*, jobject, jint action, jint outVal) {
-    if (!g_heaf) return -1;
-    int inVal = 0;
-    HRESULT hr = Toupcam_AAF(g_heaf, action, outVal, &inVal);
-    if (SUCCEEDED(hr)) return inVal;
-    LOGE("AAF action 0x%02x failed: 0x%08x", action, hr);
-    return -1;
+JNIEXPORT jstring JNICALL JNI_FN(nSdkVersion)(JNIEnv* env, jobject) {
+    const char* version = Toupcam_Version();
+    return version ? env->NewStringUTF(version) : nullptr;
 }
 
-JNIEXPORT jboolean JNICALL JNI_FN(nEafAAFSet)(JNIEnv*, jobject, jint action, jint outVal) {
-    if (!g_heaf) {
-        LOGE("EAF AAFSet: handle is null");
-        return JNI_FALSE;
+JNIEXPORT jstring JNICALL JNI_FN(nEafVersions)(JNIEnv* env, jobject) {
+    if (!g_heaf) return nullptr;
+    char firmware[17] = {}, hardware[17] = {};
+    const HRESULT firmwareStatus = Toupcam_get_FwVersion(g_heaf, firmware);
+    const HRESULT hardwareStatus = Toupcam_get_HwVersion(g_heaf, hardware);
+    char versions[128];
+    snprintf(versions, sizeof(versions), "firmware=%s firmwareHr=0x%08x hardware=%s hardwareHr=0x%08x",
+             SUCCEEDED(firmwareStatus) && firmware[0] ? firmware : "unavailable", static_cast<unsigned>(firmwareStatus),
+             SUCCEEDED(hardwareStatus) && hardware[0] ? hardware : "unavailable", static_cast<unsigned>(hardwareStatus));
+    return env->NewStringUTF(versions);
+}
+
+JNIEXPORT jint JNICALL JNI_FN(nEafAAF)(JNIEnv* env, jobject, jint action, jint outVal, jintArray result) {
+    if (!g_heaf) return static_cast<jint>(0x80070006u); // E_HANDLE
+    int input = 0;
+    const HRESULT hr = Toupcam_AAF(g_heaf, action, outVal, result ? &input : nullptr);
+    if (result && SUCCEEDED(hr)) {
+        const jint value = input;
+        env->SetIntArrayRegion(result, 0, 1, &value);
     }
-    HRESULT hr = Toupcam_AAF(g_heaf, action, outVal, nullptr);
-    if (SUCCEEDED(hr)) {
-        LOGI("EAF AAFSet OK: action=0x%02x, val=%d", action, outVal);
-        return JNI_TRUE;
-    }
-    LOGE("EAF AAFSet FAILED: action=0x%02x, val=%d, hr=0x%08x", action, outVal, hr);
-    return JNI_FALSE;
+    return static_cast<jint>(hr);
 }
 
 } // extern "C"

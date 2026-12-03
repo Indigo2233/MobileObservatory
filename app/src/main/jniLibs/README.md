@@ -41,7 +41,23 @@ llvm-readelf -d <库文件> | grep -E "SONAME|NEEDED"
 
 ## 其他文件
 
-### ToupTek SDK 60.33015.20261024 / GPM585M
+### ToupTek SDK 62.33261.20261122
+
+2026-12-03 从维护者提供的 `E:\download\toupcamsdk.20261122` 原样更新四种 Android ABI 和公共头文件。文件与[官方 2026-11-22 SDK 包](https://www.touptekphotonics.com/downloads/beta/toupcamsdk.20261122.zip)的对应文件 SHA-256 一致。
+
+| 文件 | SHA-256 |
+|---|---|
+| `arm64-v8a/libtoupcam.so` | `d46463415bae1906f7b1d960e489b079582a01fb7909bd652798a460db259eb9` |
+| `armeabi-v7a/libtoupcam.so` | `5dc3cd4dfbf7a23dbdc0cdd9a3d720f8320fbe0ff0e8374fd3dd26b6a55da05e` |
+| `x86/libtoupcam.so` | `2cf3d00fee517fa69c6898f0be28d9405f4d8791d6b30c682439500735faac1c` |
+| `x86_64/libtoupcam.so` | `d50d4c79f73c2f54b8aca5acf8905dfef3bd38c342f55d374f0f881612246bc9` |
+| `../cpp/toupcam.h` | `bb5366c6c9b738ff65aa75c233c6fc2619587143637064de9e65a94597a770a0` |
+
+四种 ABI 均保留 JNI 使用的 39 个导出。SONAME 为 `libtoupcam.so`，依赖系统 `libm.so`、`libdl.so` 和 `libc.so`。
+
+GS-AAF（`0547:16c4`）经 Android SDK 的 USB 文件描述符接口打开时，实机的移动和停止均返回 `E_NOTIMPL`。应用对此 USB 型号使用独立的 Android USB HID 传输。64 字节报文和移动、位置、停止寄存器与同版 Windows/Linux SDK 对应。应用读到实际位置、运动状态与行程后才确认连接。普通 AAF 继续使用 SDK 接口。型号探测只验证 SDK 识别，HID 控制需连接 GS-AAF 实机验证。
+
+### ToupTek SDK 60.33015.20261024 / GPM585M 历史记录
 
 2026-10-29 从维护者提供的 `E:\download\toupcamsdk.20261024` 原样更新：
 `inc/toupcam.h` → `cpp/toupcam.h`；`android/arm64`、`android/arm`、
@@ -72,7 +88,7 @@ ST4、RAW8/RAW16、CGHDR。产品页的传感器 ADC 规格为 12 位；应用�
 仅依赖系统 `libm.so`、`libdl.so`、`libc.so`。三份 libusb 的 SONAME 仍分别为
 `libusb-1.0.so`、`libusb1.0.so`、`libusb-1.0-po.so`；其他相机 SDK 二进制保持原字节。
 
-`scripts/tests/toupcam_sdk_probe.c` 在 Android 上通过 `RTLD_NOW` 实际加载库，检查版本、
+`scripts/tests/toupcam_sdk_probe.c` 初版在 Android 上通过 `RTLD_NOW` 实际加载库，检查版本、
 GPM585M 参数、GPM462M/C 型号及无效 USB ID。2026-10-29 已在 V2324HA 上通过。
 该检查仅执行库加载和型号查询；GPM585M USB 连接、首帧、曝光/增益、ROI、断开重连、
 导星与已有图谱相机采集仍需硬件验收。
@@ -81,6 +97,8 @@ GPM585M 参数、GPM462M/C 型号及无效 USB ID。2026-10-29 已在 V2324HA �
 ARM64 文件字节一致。设备识别、帧尺寸和 USB connection 保持共 13 项测试通过；
 Gradle 测试入口遇到 Kotlin 堆内存不足及共享缓存文件锁，最终使用 Kotlin 1.9.22 / JUnit 4
 在独立输出目录编译并运行对应现有测试源，结果为 13 tests / 0 failures。
+
+以下命令使用工作区当前的图谱库运行型号探测。
 
 ```powershell
 $ndkBin = 'D:/Unity/AndroidSDK34/ndk/25.1.8937393/toolchains/llvm/prebuilt/windows-x86_64/bin'

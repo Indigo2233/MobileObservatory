@@ -50,6 +50,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 class AccessoryDeviceManager(context: Context) {
@@ -76,6 +77,7 @@ class AccessoryDeviceManager(context: Context) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var registered = false
     private val probeMutex = Mutex()
+    private val gsAafConnectMutex = Mutex()
     private var probeJob: Job? = null
     private var probeGeneration = 0
     @Volatile
@@ -154,6 +156,11 @@ class AccessoryDeviceManager(context: Context) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> scan()
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
+                    if (_activeFocuserDeviceId.value == device.deviceId ||
+                        pendingFocuserDeviceId == device.deviceId || connectingFocuserDeviceId == device.deviceId) {
+                        FileLogger.i(TAG, "Focuser USB detached ${ToupTekDevices.focuserUsbIdentity(device)} " +
+                            "active=${_activeFocuserDeviceId.value} pending=$pendingFocuserDeviceId")
+                    }
                     val detached = _devices.value.firstOrNull {
                         it.usbDevice.deviceId == device.deviceId
                     } ?: return
@@ -204,6 +211,8 @@ class AccessoryDeviceManager(context: Context) {
                 ACTION_FOCUSER_PERMISSION -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    FileLogger.i(TAG, "Focuser USB permission response granted=$granted pending=$pendingFocuserDeviceId " +
+                        "device=${device?.let(ToupTekDevices::focuserUsbIdentity)}")
                     if (granted && device != null &&
                         pendingFocuserDeviceId == device.deviceId) {
                         connectFocuserGranted(device)
@@ -321,24 +330,37 @@ class AccessoryDeviceManager(context: Context) {
                     return@forEach
                 }
                 if (ToupTekDevices.isVendor(device.vendorId)) {
+                    val isGsAaf = ToupTekDevices.isGsAaf(device.vendorId, device.productId)
                     val type = when {
                         runCatching {
                             ToupcamJni.isFilterWheel(device.vendorId, device.productId)
                         }.getOrDefault(false) -> AccessoryType.FILTER_WHEEL
                         runCatching {
                             ToupcamJni.isAutoFocuser(device.vendorId, device.productId)
+                        }.onFailure { error ->
+                            FileLogger.e(TAG, "ToupTek focuser classification failed ${ToupTekDevices.focuserUsbIdentity(device)}", error)
                         }.getOrDefault(false) -> AccessoryType.FOCUSER
                         else -> null
-                    } ?: return@forEach
+                    }
+                    if (type == null) {
+                        if (isGsAaf) {
+                            FileLogger.w(TAG, "GS-AAF missing from accessory list ${ToupTekDevices.focuserUsbIdentity(device)}")
+                        }
+                        return@forEach
+                    }
                     val fallbackName = when (type) {
                         AccessoryType.FILTER_WHEEL -> "ToupTek Filter Wheel"
                         AccessoryType.FOCUSER -> "ToupTek Focuser"
                         AccessoryType.EFUCOSER_FOCUSER -> "EFucoser"
                         AccessoryType.SERIAL_DEVICE -> "USB Serial Device"
                     }
-                    val name = runCatching {
+                    val sdkModel = runCatching {
                         ToupcamJni.getModelName(device.vendorId, device.productId)
-                    }.getOrNull() ?: fallbackName
+                    }.getOrNull()
+                    val name = if (isGsAaf) "GS-AAF" else sdkModel ?: fallbackName
+                    if (type == AccessoryType.FOCUSER && _devices.value.none { it.usbDevice.deviceId == device.deviceId }) {
+                        FileLogger.i(TAG, "Focuser discovered ${ToupTekDevices.focuserUsbIdentity(device)} sdkModel=$sdkModel")
+                    }
                     discovered += AccessoryDeviceEntry(name, type, device)
                 }
             }
@@ -363,7 +385,7 @@ class AccessoryDeviceManager(context: Context) {
                 )
             }
         } catch (e: Throwable) {
-            Log.e(TAG, "Accessory scan failed", e)
+            FileLogger.e(TAG, "Accessory scan failed", e)
             _scanError.value = e.message ?: "Accessory scan failed"
         }
         _devices.value = discovered
@@ -392,6 +414,8 @@ class AccessoryDeviceManager(context: Context) {
             }
             AccessoryType.FOCUSER -> {
                 pendingFocuserDeviceId = device.usbDevice.deviceId
+                FileLogger.i(TAG, "Focuser connect requested ${ToupTekDevices.focuserUsbIdentity(device.usbDevice)} " +
+                    "hasPermission=${usbManager.hasPermission(device.usbDevice)}")
                 requestPermission(
                     device.usbDevice,
                     ACTION_FOCUSER_PERMISSION,
@@ -508,13 +532,53 @@ class AccessoryDeviceManager(context: Context) {
             connectOasisFocuser(device)
             return
         }
-        val connected = toupTekFocuser.open(appContext, device).also { opened ->
-            if (opened) focuserController.useToupTek()
+        if (ToupTekDevices.isGsAaf(device.vendorId, device.productId)) {
+            connectGsAaf(device)
+            return
         }
-        if (connected) {
+        _scanError.value = null
+        if (toupTekFocuser.open(appContext, device)) {
+            focuserController.useToupTek()
             _activeFocuserDeviceId.value = device.deviceId
+            FileLogger.i(TAG, "Focuser controller activated deviceId=${device.deviceId} driver=ToupTek")
         } else {
+            if (!focuserController.isConnected.value || _activeFocuserDeviceId.value == device.deviceId) {
+                _activeFocuserDeviceId.value = null
+            }
             _scanError.value = "Failed to connect focuser"
+        }
+    }
+
+    private fun connectGsAaf(device: UsbDevice) {
+        focuserConnectJob?.cancel()
+        val generation = ++focuserConnectGeneration
+        connectingFocuserDeviceId = device.deviceId
+        _scanError.value = null
+        focuserConnectJob = scope.launch {
+            gsAafConnectMutex.withLock {
+                var activated = false
+                try {
+                    val connected = toupTekFocuser.open(appContext, device)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (focuserConnectGeneration != generation) return@withContext
+                        if (connected) {
+                            focuserController.useToupTek()
+                            _activeFocuserDeviceId.value = device.deviceId
+                            activated = true
+                            FileLogger.i(TAG, "Focuser controller activated deviceId=${device.deviceId} driver=GS-AAF-HID")
+                        } else {
+                            if (!focuserController.isConnected.value || _activeFocuserDeviceId.value == device.deviceId) {
+                                _activeFocuserDeviceId.value = null
+                            }
+                            _scanError.value = "Failed to connect GS-AAF. Export the diagnostic log for details."
+                        }
+                        connectingFocuserDeviceId = null
+                        focuserConnectJob = null
+                    }
+                } finally {
+                    if (!activated) toupTekFocuser.closeGsAaf(device.deviceId)
+                }
+            }
         }
     }
 

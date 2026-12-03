@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.accessories.focuser
 
 import com.indigo.mobileobservatory.camera.toupcam.EAFController
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
+import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +39,7 @@ class ToupTekFocuserAdapter(
     override val currentPosition = controller.currentPosition
     override val isMoving = controller.isMoving
     override val temperature = controller.temperature
+    val commandFailed = controller.commandFailed
 
     override fun moveTo(position: Int) = controller.moveTo(position)
     override fun moveRelative(steps: Int) = controller.moveRelative(steps)
@@ -88,6 +90,11 @@ class FocuserControllerRouter(
         .flatMapLatest { it?.temperature ?: flowOf(null) }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val commandFailed = active
+        .flatMapLatest { (it as? ToupTekFocuserAdapter)?.commandFailed ?: flowOf(false) }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
     fun useToupTek() {
         if (active.value !== toupTek) {
             active.value?.close()
@@ -123,8 +130,17 @@ class FocuserControllerRouter(
         }
     }
 
-    override fun moveTo(position: Int) = active.value?.moveTo(position) ?: Unit
-    override fun moveRelative(steps: Int) = active.value?.moveRelative(steps) ?: Unit
+    override fun moveTo(position: Int) {
+        val controller = active.value
+        if (controller == null) FileLogger.w("Focuser", "Absolute move dropped because no controller is active target=$position")
+        else controller.moveTo(position)
+    }
+
+    override fun moveRelative(steps: Int) {
+        val controller = active.value
+        if (controller == null) FileLogger.w("Focuser", "Relative move dropped because no controller is active steps=$steps")
+        else controller.moveRelative(steps)
+    }
     override fun halt() = active.value?.halt() ?: Unit
     override fun setZero() = active.value?.setZero() ?: Unit
     override fun setDirection(direction: Int) = active.value?.setDirection(direction) ?: Unit

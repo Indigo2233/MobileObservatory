@@ -242,6 +242,8 @@
 
     <string name="fine_step">Fine Step</string>
     <string name="max_step">Max Step</string>
+    <string name="focuser_travel_unavailable">Focuser travel is unavailable. Check Max Step in device settings.</string>
+    <string name="focuser_command_failed">Focuser operation failed. Export the log from Settings → Diagnostics for details.</string>
     <string name="overshoot_steps">Overshoot Steps</string>
 
     <!-- SettingsScreen -->

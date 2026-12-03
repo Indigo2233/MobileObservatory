@@ -65,6 +65,7 @@ import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import com.indigo.mobileobservatory.ui.devices.DeviceConnectionRules
 import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.util.FileLogger
 import kotlin.math.roundToInt
 
 /**
@@ -519,6 +520,7 @@ private fun EnvironmentLevelControl(title: String, current: Int, maximum: Int, o
 private fun FocuserControls(viewModel: CameraViewModel) {
     val position by viewModel.eafPosition.collectAsStateWithPageLifecycle()
     val moving by viewModel.eafMoving.collectAsStateWithPageLifecycle()
+    val commandFailed by viewModel.eafCommandFailed.collectAsStateWithPageLifecycle()
     val temperature by viewModel.eafTemperature.collectAsStateWithPageLifecycle()
     val info by viewModel.eafInfo.collectAsStateWithPageLifecycle()
     val deviceId by viewModel.activeFocuserDeviceId.collectAsStateWithPageLifecycle()
@@ -528,10 +530,23 @@ private fun FocuserControls(viewModel: CameraViewModel) {
         return
     }
     var target by rememberSaveable(active.name, deviceId) { mutableStateOf(position.toString()) }
+    val travelConfigured = active.maxPosition > active.minPosition
+    val canMoveIn = travelConfigured && !moving && position > active.minPosition
+    val canMoveOut = travelConfigured && !moving && position < active.maxPosition
+    LaunchedEffect(deviceId, moving, travelConfigured, canMoveIn, canMoveOut) {
+        FileLogger.i("FocuserUI", "Controls deviceId=$deviceId model=${active.name} moving=$moving " +
+            "travelConfigured=$travelConfigured position=$position range=${active.minPosition}..${active.maxPosition} " +
+            "canMoveIn=$canMoveIn canMoveOut=$canMoveOut")
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.pos_format, position, active.maxPosition))
             temperature?.let { Text("%.1f °C".format(it), style = MaterialTheme.typography.bodySmall) }
+            if (!travelConfigured) {
+                Text(stringResource(R.string.focuser_travel_unavailable), color = MaterialTheme.colorScheme.error)
+            } else if (commandFailed) {
+                Text(stringResource(R.string.focuser_command_failed), color = MaterialTheme.colorScheme.error)
+            }
             OutlinedTextField(
                 value = target, onValueChange = { target = it },
                 label = { Text(stringResource(R.string.wf_device_focus_position)) },
@@ -541,7 +556,8 @@ private fun FocuserControls(viewModel: CameraViewModel) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { parsed?.let(viewModel::eafMoveTo) }, modifier = Modifier.weight(1f),
-                    enabled = !moving && parsed != null && parsed in active.minPosition..active.maxPosition
+                    enabled = travelConfigured && !moving && parsed != null &&
+                        parsed != position && parsed in active.minPosition..active.maxPosition
                 ) { Text(stringResource(R.string.wf_device_move_to)) }
                 OutlinedButton(onClick = viewModel::eafHalt) { Text(stringResource(R.string.stop)) }
             }
@@ -551,12 +567,14 @@ private fun FocuserControls(viewModel: CameraViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { viewModel.eafMoveRelative(-step) }, enabled = !moving,
+                        onClick = { viewModel.eafMoveRelative(-step) },
+                        enabled = canMoveIn,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("−$step") }
                     Text(stringResource(R.string.wf_device_focus_step, step), style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(
-                        onClick = { viewModel.eafMoveRelative(step) }, enabled = !moving,
+                        onClick = { viewModel.eafMoveRelative(step) },
+                        enabled = canMoveOut,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("+$step") }
                 }

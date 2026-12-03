@@ -7,6 +7,13 @@ import org.junit.Test
 
 class ToupTekDevicesTest {
     @Test
+    fun gsAafUsesItsExactUsbIdentity() {
+        assertTrue(ToupTekDevices.isGsAaf(0x0547, 0x16c4))
+        assertFalse(ToupTekDevices.isGsAaf(0x0547, 0x14ad))
+        assertFalse(ToupTekDevices.isGsAaf(0x04b4, 0x16c4))
+    }
+
+    @Test
     fun gpm585mUsesItsOfficialPidAfterTheActualUsbIdentity() {
         for (vid in listOf(ToupTekDevices.CYPRESS_VENDOR_ID, ToupTekDevices.U3V_VENDOR_ID)) {
             assertEquals(

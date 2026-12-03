@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
     const char* (*version)(void) = dlsym(sdk, "Toupcam_Version");
     const ToupcamModelV2* (*get_model)(unsigned short, unsigned short) =
         dlsym(sdk, "Toupcam_get_Model");
-    if (!version || !get_model || strcmp(version(), "60.33015.20261024")) {
+    if (!version || !get_model || strcmp(version(), "62.33261.20261122")) {
         fprintf(stderr, "SDK version or required exports mismatch\n");
         return 1;
     }
@@ -50,6 +50,12 @@ int main(int argc, char** argv) {
             }
         }
     }
+    const ToupcamModelV2* gs_aaf = get_model(0x0547, 0x16c4);
+    if (!gs_aaf || !gs_aaf->name || !(gs_aaf->flag & TOUPCAM_FLAG_AUTOFOCUSER)) {
+        fprintf(stderr, "GS-AAF model or capability mismatch\n");
+        return 1;
+    }
+    printf("0547:16c4 %s flags=0x%llx\n", gs_aaf->name, gs_aaf->flag);
     if (get_model(0, 0) || get_model(0x0547, 0xffff)) {
         fprintf(stderr, "Unexpected model for an invalid USB identity\n");
         return 1;
