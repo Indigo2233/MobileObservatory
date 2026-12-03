@@ -15,7 +15,9 @@ suspend fun captureSingleExposureFrame(
     snapshot: (FrameData) -> CameraCfaLayout.Snapshot = { CameraCfaLayout.ownedSnapshot(it, camera.sciencePixelTraits) }
 ): CameraCfaLayout.Snapshot? = captureOneFrame(camera, timeoutMs, elapsedMs, checkCamera, acceptFrame, snapshot)
 
-internal data class TimedScienceExposure(val frame: FrameData, val exposureStartedAt: Instant)
+internal data class TimedScienceExposure(val snapshot: CameraCfaLayout.Snapshot, val exposureStartedAt: Instant) {
+    val frame get() = snapshot.frame
+}
 
 internal suspend fun captureTimedScienceExposure(
     camera: Camera,
@@ -40,7 +42,7 @@ internal suspend fun captureTimedScienceExposure(
         // from host delivery time. SDK timestamps use different epochs and units.
         val start = if (single) requestedUtc
             else requestedUtc.plusMillis(elapsedMs() - requestedMs).minusNanos(exposureNs)
-        TimedScienceExposure(snapshot(frame).frame, start)
+        TimedScienceExposure(snapshot(frame), start)
     }
 }
 

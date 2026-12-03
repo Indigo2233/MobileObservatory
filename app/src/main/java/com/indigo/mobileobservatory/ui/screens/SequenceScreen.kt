@@ -191,7 +191,7 @@ fun SequenceScreen(
         document?.plannedFrames()
     }
     fun requestStart(confirmRestart: Boolean = false) {
-        if (checkingRecovery) return
+        if (checkingRecovery || viewModel.sequenceStartBlockedByAutofocus()) return
         if (state.phase == SequencePhase.Interrupted && !confirmRestart) {
             confirmFullRestart = true
             return
@@ -561,7 +561,9 @@ fun SequenceScreen(
             confirmButton = {
                 TextButton(enabled = !checkingRecovery, onClick = {
                     startIssues = null
-                    runtime.start(sequenceSettings, confirmRestart = restartAfterPreflight)
+                    if (!viewModel.sequenceStartBlockedByAutofocus()) {
+                        runtime.start(sequenceSettings, confirmRestart = restartAfterPreflight)
+                    }
                 }) {
                     Text(stringResource(R.string.sequence_preflight_continue))
                 }

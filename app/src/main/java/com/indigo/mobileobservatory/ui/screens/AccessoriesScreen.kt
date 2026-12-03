@@ -328,6 +328,7 @@ private fun DeviceDetailContent(
 @Composable
 private fun AccessoryDeviceContent(viewModel: CameraViewModel, destination: DeviceControlDestination, onSettings: (() -> Unit)?) {
     val summary = deviceSummary(viewModel, destination)
+    val autofocus by viewModel.autofocusProgress.collectAsStateWithPageLifecycle()
     if (summary.connected) {
             DeviceIdentity(summary)
             when (destination) {
@@ -340,7 +341,7 @@ private fun AccessoryDeviceContent(viewModel: CameraViewModel, destination: Devi
             }
             if (destination != DeviceControlDestination.POWER) onSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.wf_device_settings)) } }
             // Connection is secondary; opening/closing a page never disconnects the device.
-            TextButton(onClick = {
+            TextButton(enabled = destination != DeviceControlDestination.FOCUSER || !autofocus.running, onClick = {
                 when (destination) {
                     DeviceControlDestination.FILTER -> viewModel.disconnectFilterWheel()
                     DeviceControlDestination.FOCUSER -> viewModel.disconnectEaf()
@@ -553,6 +554,7 @@ private fun EnvironmentLevelControl(title: String, current: Int, maximum: Int, o
 
 @Composable
 private fun FocuserControls(viewModel: CameraViewModel) {
+    val autofocus by viewModel.autofocusProgress.collectAsStateWithPageLifecycle()
     val position by viewModel.eafPosition.collectAsStateWithPageLifecycle()
     val moving by viewModel.eafMoving.collectAsStateWithPageLifecycle()
     val commandFailed by viewModel.eafCommandFailed.collectAsStateWithPageLifecycle()
@@ -566,13 +568,15 @@ private fun FocuserControls(viewModel: CameraViewModel) {
     }
     var target by rememberSaveable(active.name, deviceId) { mutableStateOf(position.toString()) }
     val travelConfigured = active.maxPosition > active.minPosition
-    val canMoveIn = travelConfigured && !moving && position > active.minPosition
-    val canMoveOut = travelConfigured && !moving && position < active.maxPosition
+    val manualMoveAvailable = travelConfigured && !moving && !autofocus.running
+    val canMoveIn = manualMoveAvailable && position > active.minPosition
+    val canMoveOut = manualMoveAvailable && position < active.maxPosition
     LaunchedEffect(deviceId, moving, travelConfigured, canMoveIn, canMoveOut) {
         FileLogger.i("FocuserUI", "Controls deviceId=$deviceId model=${active.name} moving=$moving " +
             "travelConfigured=$travelConfigured position=$position range=${active.minPosition}..${active.maxPosition} " +
             "canMoveIn=$canMoveIn canMoveOut=$canMoveOut")
     }
+    FocuserAutofocus(viewModel, travelConfigured, moving)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.pos_format, position, active.maxPosition))
@@ -585,16 +589,18 @@ private fun FocuserControls(viewModel: CameraViewModel) {
             OutlinedTextField(
                 value = target, onValueChange = { target = it },
                 label = { Text(stringResource(R.string.wf_device_focus_position)) },
-                modifier = Modifier.fillMaxWidth(), singleLine = true
+                modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !autofocus.running
             )
             val parsed = target.toIntOrNull()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { parsed?.let(viewModel::eafMoveTo) }, modifier = Modifier.weight(1f),
-                    enabled = travelConfigured && !moving && parsed != null &&
+                    enabled = manualMoveAvailable && parsed != null &&
                         parsed != position && parsed in active.minPosition..active.maxPosition
                 ) { Text(stringResource(R.string.wf_device_move_to)) }
-                OutlinedButton(onClick = viewModel::eafHalt) { Text(stringResource(R.string.stop)) }
+                OutlinedButton(onClick = viewModel::eafHalt, enabled = !autofocus.running) {
+                    Text(stringResource(R.string.stop))
+                }
             }
             listOf(active.fineStep, active.coarseStep).distinct().forEach { step ->
                 Row(

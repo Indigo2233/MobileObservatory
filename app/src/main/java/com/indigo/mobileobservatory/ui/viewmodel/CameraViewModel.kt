@@ -130,6 +130,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusFailure
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusMeter
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusPhase
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusProgress
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusSettings
+import com.indigo.mobileobservatory.accessories.focuser.runAutofocusSweep
 import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
@@ -4070,6 +4076,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun saveFocuserDefaults(settings: FocuserDefaults) = saveFocuserDefaults(settings, onSaved = {}, onFailure = {})
 
     fun saveFocuserDefaults(settings: FocuserDefaults, onSaved: () -> Unit = {}, onFailure: (Throwable) -> Unit) {
+        if (autofocusProgress.value.running) {
+            onFailure(IllegalStateException(app.getString(R.string.autofocus_focuser_busy)))
+            return
+        }
         val deviceId = eafInfo.value?.name
         if (!eafConnected.value || deviceId == null) { onFailure(IllegalStateException("device_changed")); return }
         try {
@@ -4335,7 +4345,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun togglePreviewPause() {
         val cam = cameraManager.activeCamera ?: return
         val newPaused = !_previewPaused.value
-        if (pausedQhyForCentering.get() === cam ||
+        if (autofocusProgress.value.running || pausedQhyForCentering.get() === cam ||
             primaryCaptureOwner.get() != null && (!newPaused || cam is QhyCamera && cam.supportsSingleExposure)) {
             _statusMessage.value = app.getString(R.string.polar_capture_busy)
             return
@@ -4395,10 +4405,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         fwController.setSlotCount(count)
     }
 
-    fun eafMoveTo(position: Int) { eafCtrl.moveTo(position) }
-    fun eafMoveRelative(steps: Int) { eafCtrl.moveRelative(steps) }
-    fun eafHalt() { eafCtrl.halt() }
-    fun eafSetZero() { eafCtrl.setZero() }
+    fun eafMoveTo(position: Int) { if (!autofocusProgress.value.running) eafCtrl.moveTo(position) }
+    fun eafMoveRelative(steps: Int) { if (!autofocusProgress.value.running) eafCtrl.moveRelative(steps) }
+    fun eafHalt() {
+        if (autofocusProgress.value.running) stopStandaloneAutofocus() else eafCtrl.halt()
+    }
+    fun eafSetZero() { if (!autofocusProgress.value.running) eafCtrl.setZero() }
     fun eafSetDirection(dir: Int) { eafCtrl.setDirection(dir) }
     fun eafSetFineStep(step: Int) { eafCtrl.setFineStep(step) }
     fun eafSetCoarseStep(step: Int) { eafCtrl.setCoarseStep(step) }
@@ -4424,6 +4436,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disconnectEaf() {
+        if (autofocusProgress.value.running) return
         accessoryManager.disconnectFocuser()
     }
 
@@ -5911,7 +5924,196 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private val _autofocusProgress = MutableStateFlow(AutofocusProgress())
+    internal val autofocusProgress = _autofocusProgress.asStateFlow()
+    private var standaloneAutofocus: Job? = null
+
+    internal fun autofocusSettings(): AutofocusSettings = AutofocusSettings(
+        exposureSeconds = prefs.getFloat("autofocus_exposure_s", 2f).toDouble(),
+        stepSize = prefs.getInt("autofocus_step_size", 50),
+        offsetSteps = prefs.getInt("autofocus_offset_steps", 4),
+        framesPerPosition = prefs.getInt("autofocus_frames_per_point", 1)
+    ).takeIf { it.valid } ?: AutofocusSettings()
+
+    internal fun startStandaloneAutofocus(settings: AutofocusSettings) {
+        if (!settings.valid || autofocusProgress.value.running) return
+        prefs.edit().putFloat("autofocus_exposure_s", settings.exposureSeconds.toFloat())
+            .putInt("autofocus_step_size", settings.stepSize).putInt("autofocus_offset_steps", settings.offsetSteps)
+            .putInt("autofocus_frames_per_point", settings.framesPerPosition).apply()
+        _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
+        standaloneAutofocus = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val result = withContext(Dispatchers.IO) { captureAutofocusSweep(settings) }
+                _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
+            } catch (cancel: CancellationException) {
+                _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPED) }
+                throw cancel
+            } catch (failure: Exception) {
+                FileLogger.e(TAG, "Autofocus failed", failure)
+                _autofocusProgress.update { it.copy(phase = AutofocusPhase.FAILED,
+                    issue = (failure as? AutofocusFailure)?.issue, detail = it.detail ?: failure.message) }
+            }
+        }
+    }
+
+    internal fun stopStandaloneAutofocus() {
+        val job = standaloneAutofocus ?: return
+        if (!job.isActive) return
+        _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPING) }
+        job.cancel()
+    }
+
+    internal fun sequenceStartBlockedByAutofocus(): Boolean {
+        if (!autofocusProgress.value.running) return false
+        _statusMessage.value = app.getString(R.string.autofocus_stop_before_sequence)
+        return true
+    }
+
+    private suspend fun captureAutofocusSweep(settings: AutofocusSettings): AutofocusProgress = captureSettingsMutex.withLock {
+        val cam = cameraManager.activeCamera ?: throw DeviceUnavailable(app.getString(R.string.autofocus_connect_camera))
+        val deviceId = activeFocuserDeviceId.value
+        val info = eafInfo.value
+        check(eafConnected.value && deviceId != null && info != null && !eafMoving.value) {
+            app.getString(R.string.autofocus_focuser_busy)
+        }
+        check(cam.isOpen.value && cam.recordsLiveViewAsScience && !cam.currentPixelFormat.isRgb) {
+            app.getString(R.string.autofocus_raw_required)
+        }
+        val scope = currentCoroutineContext()
+        val exposureUs = (settings.exposureSeconds * 1_000_000.0).toFloat()
+        check(exposureUs in cam.exposureRange.min..cam.hwExposureMaxUs) {
+            app.getString(R.string.polar_exposure_out_of_range, cam.exposureRange.min / 1_000_000f, cam.hwExposureMaxUs / 1_000_000f)
+        }
+        synchronized(recordingLifecycleLock) {
+            check(!_isRecording.value && recordingWriteSession == null && currentRecordingFile == null &&
+                stacking.live.state.value.phase != LiveStackPhase.RUNNING && frameSnapshots.currentState == null &&
+                pendingCaptureChanges.get() == 0 && autoExposureController.mode == AutoExposureMode.OFF &&
+                !precisionGotoProgress.value.isActive && (!SequenceFeature.ENABLED || !sequenceRuntime.running()) &&
+                tryClaimPrimaryCapture(cam)) { app.getString(R.string.autofocus_capture_busy) }
+        }
+        val origin = eafPosition.value
+        val limits = info.minPosition..info.maxPosition
+        val oldExposure = cam.currentExposureUs
+        val oldLongExposure = cam.longExposureEnabled
+        val restorePreview = cam.isCapturing.value && !_previewPaused.value
+        val filter = filterWheelPosition.value
+        val filterDevice = activeFilterWheelDeviceId.value
+        val filterConnected = filterWheelConnected.value
+        val meter = AutofocusMeter()
+        var moved = false
+        fun sameFocuser() = eafConnected.value && activeFocuserDeviceId.value == deviceId
+        fun checkOptics() {
+            scope.ensureActive()
+            check(sameFocuser()) { app.getString(R.string.autofocus_focuser_busy) }
+            check(!filterWheelMoving.value && filterWheelPosition.value == filter &&
+                activeFilterWheelDeviceId.value == filterDevice && filterWheelConnected.value == filterConnected) {
+                app.getString(R.string.autofocus_filter_changed)
+            }
+        }
+        suspend fun move(position: Int) {
+            check(sameFocuser() && position in limits) { app.getString(R.string.autofocus_focuser_busy) }
+            if (!eafMoving.value && eafPosition.value == position) return
+            moved = true
+            eafCtrl.moveTo(position)
+            awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value && eafPosition.value == position }
+        }
+        try {
+            invalidatePreviewRun()
+            previewPipeline.stop(clearFrame = false)
+            stopExposureTimer()
+            scienceProvenance.clear()
+            _scienceCaptureReady.value = false
+            withContext(NonCancellable) { cam.stopCapture() }
+            check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
+            checkOptics()
+            check(cameraManager.activeCamera === cam && cam.isOpen.value) { app.getString(R.string.autofocus_connect_camera) }
+            cam.longExposureEnabled = oldLongExposure || exposureUs > ExposureLimits.SHORT_MAX_US
+            exposureWriteMutex.withLock { cam.setExposureTime(exposureUs) }
+            val exposure = cam.currentExposureUs
+            check(com.indigo.mobileobservatory.polar.PolarExposure.matchesReadback(exposureUs, exposure)) {
+                app.getString(R.string.polar_exposure_not_applied, exposureUs / 1_000_000f, exposure / 1_000_000f)
+            }
+            val gain = cam.currentGain
+            val roi = cam.currentRoi
+            val bin = _binning.value
+            val format = cam.currentPixelFormat
+            runAutofocusSweep(origin, limits, settings,
+                move = { checkOptics(); move(it) },
+                measureFrame = {
+                    checkOptics()
+                    val captured = acquireScienceExposure(cam, exposure, gain, roi, bin, format)
+                    checkOptics()
+                    meter.measure(captured.snapshot, scope::ensureActive)
+                },
+                publish = { progress ->
+                    _autofocusProgress.update { if (it.phase == AutofocusPhase.STOPPING) it else progress }
+                })
+        } catch (failure: Exception) {
+            if (moved) withContext(NonCancellable) {
+                if (!sameFocuser()) return@withContext
+                eafCtrl.halt()
+                try {
+                    awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value }
+                    if (failure !is CancellationException && _autofocusProgress.value.phase != AutofocusPhase.STOPPING) {
+                        _autofocusProgress.update { it.copy(phase = AutofocusPhase.RETURNING) }
+                        // A stop during the return must interrupt the move as well.
+                        eafCtrl.moveTo(origin)
+                        awaitStandaloneFocuser(sameDevice = ::sameFocuser) {
+                            _autofocusProgress.value.phase == AutofocusPhase.STOPPING ||
+                                (!eafMoving.value && eafPosition.value == origin)
+                        }
+                        if (_autofocusProgress.value.phase == AutofocusPhase.STOPPING && sameFocuser()) {
+                            eafCtrl.halt()
+                            awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value }
+                        } else {
+                            _autofocusProgress.update { it.copy(positionRestored = true) }
+                        }
+                    }
+                } catch (restoreFailure: Exception) {
+                    if (sameFocuser()) eafCtrl.halt()
+                    _autofocusProgress.update { it.copy(detail = app.getString(R.string.autofocus_return_failed)) }
+                    FileLogger.e(TAG, "Could not stop or return focuser", restoreFailure)
+                }
+            }
+            throw failure
+        } finally {
+            try {
+                withContext(NonCancellable) {
+                    if (cameraManager.activeCamera === cam && cam.isOpen.value) {
+                        check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
+                        cam.longExposureEnabled = oldLongExposure
+                        if (cam.currentExposureUs != oldExposure) exposureWriteMutex.withLock { cam.setExposureTime(oldExposure) }
+                        _exposureUs.value = cam.currentExposureUs
+                        _longExposureEnabled.value = oldLongExposure
+                        refreshExposureUiLimits()
+                        if (restorePreview) {
+                            startPreview()
+                            check(cam.isCapturing.value) { cam.lastCaptureError ?: app.getString(R.string.autofocus_preview_failed) }
+                        }
+                    }
+                }
+            } catch (restoreFailure: Exception) {
+                FileLogger.e(TAG, "Could not restore camera after autofocus", restoreFailure)
+                _autofocusProgress.update {
+                    it.copy(detail = listOfNotNull(it.detail, app.getString(R.string.autofocus_preview_failed)).joinToString("\n"))
+                }
+            } finally {
+                meter.release()
+                primaryCaptureOwner.compareAndSet(cam, null)
+            }
+        }
+    }
+
+    private suspend fun awaitStandaloneFocuser(sameDevice: () -> Boolean, reached: () -> Boolean) {
+        val done = withTimeoutOrNull(30_000) {
+            while (sameDevice() && !eafCommandFailed.value && !reached()) delay(100)
+            sameDevice() && !eafCommandFailed.value && reached()
+        }
+        check(done == true) { app.getString(R.string.autofocus_focuser_busy) }
+    }
+
     suspend fun moveFocuserAndWait(position: Int) {
+        if (autofocusProgress.value.running) throw DeviceUnavailable(app.getString(R.string.autofocus_capture_busy))
         if (!eafConnected.value) throw DeviceUnavailable("focuser")
         eafMoveTo(position)
         val deadline = System.currentTimeMillis() + 20_000L
