@@ -223,11 +223,15 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
             verification.observeMotion(value.epoch, value.phase, nowElapsed)
             if (armed && !solving && attempts > 0 && value.phase == MotionPhase.STILL && value.reliable) {
                 val sample = value.stableFrame
-                if (sample != null && failedField?.captureGeneration != sample.captureGeneration) failedField = sample
-                if (failedField?.let { value.changedFieldSince(it, trackingSky) } == true) {
+                val baseline = failedField
+                if (baseline != null && value.changedFieldSince(baseline, trackingSky)) {
                     attempts = 0
                     failedField = null
                     verification.retry(nowElapsed)
+                } else if (sample != null && baseline?.captureGeneration != sample.captureGeneration) {
+                    // A fresh SDK stream cannot be compared with the exhausted stream.
+                    // Keep its first settled frame as the baseline for subsequent pushes.
+                    failedField = sample
                 }
             }
             verificationState = verification.tick(nowElapsed)

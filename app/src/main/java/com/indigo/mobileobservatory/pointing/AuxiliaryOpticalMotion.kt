@@ -41,8 +41,11 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
         if (certifiedQuiet) state = state.copy(phase = MotionPhase.STILL, reliable = true,
             observedElapsedMs = observedElapsedMs ?: state.observedElapsedMs)
     }
-    @Synchronized fun invalidate() {
-        state = AuxiliaryOpticalMotionState(state.epoch + 1, MotionPhase.SETTLING, state.observedElapsedMs)
+    @Synchronized fun invalidate() = resetMotion()
+
+    private fun resetMotion(lastMeasuredMoveMs: Long? = null) {
+        state = AuxiliaryOpticalMotionState(state.epoch + 1, MotionPhase.SETTLING, state.observedElapsedMs,
+            lastMeasuredMoveMs = lastMeasuredMoveMs)
         previous = null; anchor = null; quietFrames = 0
     }
     @Synchronized fun tick(nowElapsedMs: Long, maximumGapMs: Long): AuxiliaryOpticalMotionState {
@@ -77,7 +80,17 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
             used += index; distance
         }
         if (distances.size < 5 || distances.size < minOf(stars.size, frame.stars.size) * .6) {
-            invalidate(); previous = frame; return state
+            // Two consecutive valid star fields may have no common stars after a large push.
+            // Keep this motion boundary only for retry; a stable new field and a fresh solve
+            // are still required after old optical proof is revoked.
+            val lastMove = when {
+                controlledRestart -> null
+                state.reliable && before?.captureGeneration == frame.captureGeneration -> frame.endElapsedMs
+                else -> state.lastMeasuredMoveMs
+            }
+            resetMotion(lastMove)
+            previous = frame
+            return state
         }
         val residual = distances.maxOrNull()!!
         val intervalMs = frame.endElapsedMs - frame.startElapsedMs

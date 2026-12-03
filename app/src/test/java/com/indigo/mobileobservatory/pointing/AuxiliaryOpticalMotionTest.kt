@@ -87,5 +87,19 @@ class AuxiliaryOpticalMotionTest {
         assertFalse(still.copy(phase = MotionPhase.SETTLING).changedFieldSince(origin, true))
         assertFalse(still.copy(lastMeasuredMoveMs = null).changedFieldSince(origin, true))
         assertFalse(still.copy(plateScaleDegPerPixel = null).changedFieldSince(origin, false))
+        assertFalse(still.copy(stableFrame = other.copy(captureGeneration = 9)).changedFieldSince(origin, true))
+    }
+
+    @Test fun aValidNewFieldAfterACompleteLossOfOverlapReopensRetriesOnceSettled() {
+        val gate = AuxiliaryOpticalMotion(ObserverSite(35.0, 120.0), trackingSky = true)
+        for (id in 1L..4L) gate.ingest(frame(id), "layout")
+        val failed = requireNotNull(gate.state.stableFrame)
+        fun displaced(id: Long) = frame(id).copy(stars = stars.map { star ->
+            star.copy(x = (star.x + 125) % 400, y = (star.y + 120) % 300)
+        })
+        assertFalse(gate.ingest(displaced(5), "layout").changedFieldSince(failed, true))
+        for (id in 6L..8L) gate.ingest(displaced(id), "layout")
+        assertEquals(MotionPhase.STILL, gate.state.phase)
+        assertTrue(gate.state.changedFieldSince(failed, true))
     }
 }

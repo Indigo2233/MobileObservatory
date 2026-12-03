@@ -159,6 +159,8 @@ class PointingRepository(context: Context) {
             val out = evidence.startWrite()
             try { out.write(data); evidence.finishWrite(out) }
             catch (failure: Throwable) { evidence.failWrite(out); throw failure }
+            // A single static field can revalidate the telescope axis. Restoring the mirror
+            // extrinsic requires new independent measurements across multiple IMU orientations.
             persist(_relationships.value.map { if (it != expected) it else it.copy(
                 version = it.version + 1, invalidReason = null, lastRemount = result.measurement) })
         }
