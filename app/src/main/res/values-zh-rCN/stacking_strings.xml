@@ -24,7 +24,7 @@
     <string name="stack_export">保存 FITS + PNG</string>
     <string name="stack_export_hint">FITS 保留原始线性叠加数据。PNG 使用当前处理参数，同时保存元数据及各对比状态的处理参数。</string>
     <string name="stack_load">选择 SER / PSER</string>
-    <string name="stack_local_files">我的拍摄录像</string>
+    <string name="stack_local_files">我的拍摄</string>
     <string name="stack_source">源文件：%1$s · %2$d × %3$d · %4$d 位 · %5$d 帧</string>
     <string name="stack_roi">目标 ROI（原图像素坐标）</string>
     <string name="stack_roi_x">左侧 X</string>
@@ -70,7 +70,7 @@
     <string name="stack_offline_stats">选中 %1$d · 叠加 %2$d · 对齐点 %3$d · 平均相关度 %4$.3f\n耗时 %5$d 毫秒 · 估算内存 %6$d MiB</string>
     <string name="stack_modes">实际配准模式：%1$s</string>
     <string name="stack_rejections">拒收帧统计：%1$s</string>
-    <string name="stack_unknown_exposure">SER 不保存曝光时长。%1$d 帧的曝光信息未知；不会将帧间时间当作曝光时长。</string>
+    <string name="stack_unknown_exposure">%1$d 帧缺少曝光时间，未计入总曝光。</string>
     <string name="stack_endian">SER 字节序约定</string>
     <string name="stack_endian_compat">常见 SER（标志 0 为小端）</string>
     <string name="stack_endian_spec">字面规范（标志 1 为小端）</string>
@@ -125,7 +125,7 @@
     <string name="stack_reason_reset_offline">请先完成或清空离线工作区，再开始实时叠加</string>
     <string name="stack_reason_storage">存储空间不足，请清理空间后重试。</string>
     <string name="stack_reason_source">源文件已变化，请重新分析。</string>
-    <string name="stack_reason_choose">请先选择 SER 或 PSER 录像</string>
+    <string name="stack_reason_choose">请先选择要叠加的图像或录像。</string>
     <string name="stack_reason_analyze">请先分析当前文件和 ROI</string>
     <string name="stack_reason_roi">ROI 必须位于图像内，且至少为 12 × 12 像素。</string>
     <string name="stack_reason_selection">请选择大于 0 且不超过 100 的比例，或填写正整数帧数。</string>

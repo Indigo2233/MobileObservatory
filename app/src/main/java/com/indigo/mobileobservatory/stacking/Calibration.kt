@@ -16,12 +16,15 @@ data class CalibrationGeometry(val width: Int, val height: Int, val layout: Stri
         // budgets belong at processing/master-loading entry points, not in this value object.
         require(width > 0 && height > 0 && width.toLong() * height <= Int.MAX_VALUE / channels) { "calibration_dimensions" }
         require(layout in setOf("MONO", "RGB", "RGGB", "GRBG", "GBRG", "BGGR")) { "calibration_layout" }
-        require(validBits in 1..16) { "calibration_depth" }
+        // A normalized floating-point FITS can carry the same sensor samples without a sensor bit count.
+        require(validBits in 0..32) { "calibration_depth" }
         if (isBayer) require(width >= 2 && height >= 2) { "calibration_dimensions" }
     }
     val channels: Int get() = if (layout == "RGB") 3 else 1
     val sampleCount: Int get() = width * height * channels
     val isBayer: Boolean get() = layout != "MONO" && layout != "RGB"
+    internal fun matches(other: CalibrationGeometry) = width == other.width && height == other.height &&
+        layout == other.layout && (validBits == other.validBits || validBits == 0 || other.validBits == 0)
     internal fun group(sample: Int): Int = if (channels == 3) sample % 3 else if (isBayer)
         ((sample / width) and 1) * 2 + (sample % width and 1) else 0
     fun check(image: LinearImage) {
@@ -48,13 +51,15 @@ data class CalibrationCapture(
     val camera: String? = null, val exposureUs: Double? = null, val gain: Double? = null,
     val offset: Double? = null, val roiX: Int? = null, val roiY: Int? = null,
     val hardwareBin: Int? = null, val filter: String? = null, val readout: String? = null,
-    val temperatureC: Double? = null
+    val temperatureC: Double? = null, val hardwareBinY: Int? = null, val iso: Int? = null,
+    val rowOrder: String? = null
 ) {
     init {
         require(exposureUs == null || exposureUs.isFinite() && exposureUs > 0) { "calibration_exposure" }
         require(listOf(gain, offset, temperatureC).all { it == null || it.isFinite() }) { "calibration_capture" }
         require(roiX == null || roiX >= 0); require(roiY == null || roiY >= 0)
         require(hardwareBin == null || hardwareBin >= 1)
+        require(hardwareBinY == null || hardwareBinY >= 1)
     }
     companion object {
         fun from(key: StackSessionKey, temperatureC: Double? = null) = CalibrationCapture(key.camera, key.exposureUs, key.gain.toDouble(),
@@ -149,7 +154,7 @@ class CalibrationMaster internal constructor(
 
 /** Compares only science-relevant fields. Bias exposure and flat exposure need not equal lights;
  * dark exposure MUST equal lights because this implementation never rescales darks. */
-private fun captureIssues(type: CalibrationType, master: CalibrationCapture, light: CalibrationCapture): Pair<List<String>, List<String>> {
+internal fun captureIssues(type: CalibrationType, master: CalibrationCapture, light: CalibrationCapture): Pair<List<String>, List<String>> {
     val mismatch = mutableListOf<String>(); val unknown = mutableListOf<String>()
     fun compare(field: String, a: Any?, b: Any?, required: Boolean = true) {
         val left = if (a is String) a.takeIf { it.isNotBlank() } else a
@@ -163,6 +168,10 @@ private fun captureIssues(type: CalibrationType, master: CalibrationCapture, lig
     compare("offset", master.offset, light.offset, false)
     compare("roiX", master.roiX, light.roiX); compare("roiY", master.roiY, light.roiY)
     compare("hardwareBin", master.hardwareBin, light.hardwareBin)
+    if (master.hardwareBinY != null || light.hardwareBinY != null)
+        compare("hardwareBinY", master.hardwareBinY ?: master.hardwareBin, light.hardwareBinY ?: light.hardwareBin)
+    compare("iso", master.iso, light.iso, false)
+    compare("rowOrder", master.rowOrder, light.rowOrder, false)
     compare("readout", master.readout, light.readout)
     if (type == CalibrationType.DARK) {
         compare("exposureUs", master.exposureUs, light.exposureUs)
@@ -213,13 +222,13 @@ class CalibrationSelection(
     val nativeBytes: Long get() = listOfNotNull(bias, dark, flat).sumOf { it.nativeBytes }
     fun unknownWarnings(geometry: CalibrationGeometry, capture: CalibrationCapture): List<String> =
         listOfNotNull(bias, dark, flat).flatMap { master ->
-            require(master.descriptor.geometry == geometry) { "calibration_geometry_mismatch" }
+            require(master.descriptor.geometry.matches(geometry)) { "calibration_geometry_mismatch" }
             captureIssues(master.descriptor.type, master.descriptor.capture, capture).second.map { "${master.descriptor.type}:$it" }
         }.distinct()
 
     fun validate(geometry: CalibrationGeometry, capture: CalibrationCapture) {
         for (master in listOfNotNull(bias, dark, flat)) {
-            require(master.descriptor.geometry == geometry) { "calibration_geometry_mismatch" }
+            require(master.descriptor.geometry.matches(geometry)) { "calibration_geometry_mismatch" }
             val (mismatch, _) = captureIssues(master.descriptor.type, master.descriptor.capture, capture)
             require(mismatch.isEmpty()) { "calibration_settings_mismatch: ${master.descriptor.type} ${mismatch.joinToString()}" }
         }
@@ -302,10 +311,16 @@ class CalibrationSelection(
                                      capture: CalibrationCapture, region: PixelRoi,
                                      workspace: Workspace,
                                      cancelCheck: () -> Unit = {}): LinearImage {
+        validate(geometry, capture)
+        return applyValidatedRegion(sensor, geometry, region, workspace, cancelCheck)
+    }
+
+    /** The FITS worker validates the header once per frame before visiting its tiles. */
+    internal fun applyValidatedRegion(sensor: LinearImage, geometry: CalibrationGeometry, region: PixelRoi,
+                                      workspace: Workspace, cancelCheck: () -> Unit): LinearImage {
         region.checked(geometry.width, geometry.height)
         require(sensor.width == region.width && sensor.height == region.height &&
             sensor.channels == geometry.channels) { "calibration_geometry_mismatch" }
-        validate(geometry, capture)
         cancelCheck()
         if (!enabled) return sensor
         val subtraction = dark ?: bias
@@ -402,12 +417,19 @@ object CalibrationBuilder {
               frameCount: Long, readFrame: (Long) -> LinearImage, name: String = "", sourceIdentity: String = "",
               bias: CalibrationMaster? = null,
               memoryBudgetBytes: Long = 256L * 1024 * 1024,
-              cancelCheck: () -> Unit = {}, progress: (Long, Long) -> Unit = { _, _ -> }): CalibrationMaster {
+              cancelCheck: () -> Unit = {}, progress: (Long, Long) -> Unit = { _, _ -> },
+              reusableFitsInput: Boolean = false, preparedFlat: Boolean = false): CalibrationMaster {
+        val buildBytes = if (reusableFitsInput) {
+            // One reusable Float frame, the mean (handed to the library) and the FITS reader's byte row.
+            val sampleBytes = if (type == CalibrationType.FLAT) 11L else 8L
+            geometry.sampleCount * sampleBytes + geometry.width * 4L + 4L * 1024 * 1024
+        } else estimatedBuildBytes(geometry, bias != null, type == CalibrationType.FLAT)
         require(geometry.width.toLong() * geometry.height <= LinearImage.MAX_PIXELS &&
-            estimatedBuildBytes(geometry, bias != null, type == CalibrationType.FLAT) <= memoryBudgetBytes) { "memory_budget" }
+            buildBytes <= memoryBudgetBytes) { "memory_budget" }
         require(frameCount in 1..10_000_000L) { "calibration_frame_count" }
         require(type != CalibrationType.FLAT || frameCount <= 65_535L) { "calibration_frame_count" }
         require(type == CalibrationType.FLAT || bias == null) { "Dark and bias masters are uncalibrated sensor means" }
+        require(!preparedFlat || (type == CalibrationType.FLAT && frameCount == 1L && bias == null))
         if (bias != null) CalibrationSelection(bias = bias).validate(geometry, capture)
         cancelCheck()
         val output = FloatArray(geometry.sampleCount)
@@ -421,9 +443,9 @@ object CalibrationBuilder {
             for (index in output.indices) {
                 if (index % 16384 == 0) cancelCheck()
                 val value = image.pixels[index]
-                require(value.isFinite() && value in 0f..1f) { "calibration_invalid_source" }
+                require(value.isFinite() && (value in 0f..1f || (preparedFlat && value > 1f))) { "calibration_invalid_source" }
                 if (flatSamples != null) {
-                    if (value == 0f || value == 1f) {
+                    if (value == 0f || (value == 1f && !preparedFlat)) {
                         clipped++
                         continue
                     }
@@ -487,6 +509,7 @@ object CalibrationBuilder {
         cancelCheck()
         val descriptor = CalibrationDescriptor(UUID.randomUUID().toString(), name, type, geometry, capture,
             sourceIdentity, frameCount, System.currentTimeMillis(), bias?.descriptor?.id)
+        if (reusableFitsInput) return CalibrationMaster(descriptor, output)
         val direct = ByteBuffer.allocateDirect(output.size * 4).order(ByteOrder.BIG_ENDIAN)
         direct.asFloatBuffer().put(output)
         return CalibrationMaster.direct(descriptor, direct)

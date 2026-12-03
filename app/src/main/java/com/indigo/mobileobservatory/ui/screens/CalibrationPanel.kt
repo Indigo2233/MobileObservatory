@@ -2,6 +2,7 @@
 
 package com.indigo.mobileobservatory.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -26,15 +27,15 @@ import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 @Composable
 internal fun CalibrationEntry(vm: CameraViewModel, onOpen: () -> Unit) {
     val state by vm.stacking.calibration.state.collectAsStateWithPageLifecycle()
-    OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.stack_cal_entry, if (state.selectedIds.isEmpty())
-            stringResource(R.string.stack_cal_none) else CalibrationType.values().filter { it in state.selectedIds }.joinToString(" + ") { it.name }))
+    OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth().testTag("stack-calibration-open")) {
+        val labels = CalibrationType.values().filter { it in state.selectedIds }.map { calibrationShortLabel(it) }
+        Text(stringResource(R.string.stack_cal_entry, labels.joinToString(" + ").ifEmpty { stringResource(R.string.stack_cal_none) }))
     }
 }
 
 /** A compact library first; each type exposes its own short capture guide on demand. */
 @Composable
-internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCamera: () -> Unit) {
+internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCamera: () -> Unit, fitsChoices: Boolean = false) {
     val coordinator = vm.stacking
     val library = coordinator.calibration
     val state by library.state.collectAsStateWithPageLifecycle()
@@ -46,6 +47,30 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
     var masterCfa by rememberSaveable { mutableStateOf(SerCfaInterpretation.AUTO) }
     var browse by rememberSaveable { mutableStateOf(false) }
     var selectionMenu by rememberSaveable { mutableStateOf<String?>(null) }
+    var fitsType by rememberSaveable { mutableStateOf<CalibrationType?>(null) }
+    var browseFits by rememberSaveable { mutableStateOf(false) }
+    var applyingFits by rememberSaveable { mutableStateOf(false) }
+    val dismiss = { library.discardChoices(); onDismiss() }
+    fun chooseStored(category: CalibrationType, id: String?) {
+        if (fitsChoices) library.stageChoice(category, CalibrationChoice.Stored(id))
+        else library.selectMaster(category, id)
+    }
+    LaunchedEffect(applyingFits, state.busy, state.pendingChoices, state.message) {
+        if (applyingFits && !state.busy) {
+            if (state.pendingChoices.isEmpty() && state.message.isEmpty()) onDismiss()
+            if (state.pendingChoices.isEmpty() || state.message.isNotEmpty()) applyingFits = false
+        }
+    }
+    val fitsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        fitsType?.let { if (uris.isNotEmpty()) library.stageFits(it, uris) }
+        fitsType = null
+    }
+    if (browseFits) {
+        AppRecordingPicker(vm, onDismiss = { browseFits = false }, onCamera = onCamera, fitsOnly = true,
+            onSelect = { file -> fitsType?.let { library.stageFits(it, listOf(Uri.fromFile(file))) }; browseFits = false },
+            onSelectFits = { files -> fitsType?.let { library.stageFits(it, files.map(Uri::fromFile)) }; browseFits = false })
+        return
+    }
     var resetConfirmation by remember { mutableStateOf(false) }
     var deleteId by remember { mutableStateOf<String?>(null) }
     val latestType by rememberUpdatedState(type)
@@ -74,14 +99,15 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
             confirmButton = { TextButton(onClick = { library.deleteMaster(id); deleteId = null }) { Text(stringResource(R.string.delete)) } },
             dismissButton = { TextButton(onClick = { deleteId = null }) { Text(stringResource(R.string.cancel)) } })
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth().fillMaxHeight(.94f).padding(16.dp), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (type != null) TextButton(onClick = { if (guideStep >= 0) guideStep = -1 else typeName = null }) { Text(stringResource(if (guideStep >= 0) R.string.stack_cal_library_back else R.string.back)) }
                     Text(if (type == null) stringResource(R.string.stack_cal_title) else calibrationTypeLabel(type),
                         style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.stack_cal_done)) }
+                    TextButton(onClick = dismiss) { Text(stringResource(if (state.pendingChoices.isEmpty() || state.busy)
+                        R.string.stack_cal_done else R.string.cancel)) }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (state.busy) {
@@ -107,28 +133,44 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                         Text(stringResource(R.string.stack_cal_optional), style = MaterialTheme.typography.bodySmall)
                         CalibrationType.values().forEach { category ->
                             val selected = state.masters.firstOrNull { it.id == state.selectedIds[category] }
+                            val pending = state.pendingChoices[category]
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedButton(onClick = { typeName = category.name; guideStep = -1; library.clearMessage() },
+                                OutlinedButton(onClick = {
+                                    if (fitsChoices && state.initialized && !state.locked && !state.busy) selectionMenu = category.name
+                                    else { typeName = category.name; guideStep = -1; library.clearMessage() }
+                                },
                                     modifier = Modifier.weight(1f)) {
                                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(calibrationTypeLabel(category), style = MaterialTheme.typography.titleSmall)
-                                        Text(selected?.name ?: stringResource(R.string.stack_cal_none), style = MaterialTheme.typography.bodySmall)
+                                        val label = when (pending) {
+                                            is CalibrationChoice.Fits -> stringResource(R.string.stack_cal_fits_count, pending.files.size)
+                                            is CalibrationChoice.Stored -> state.masters.firstOrNull { it.id == pending.id }?.name
+                                            null -> selected?.name
+                                        }
+                                        Text(label ?: stringResource(R.string.stack_cal_none), style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                                 Box {
                                     TextButton(
                                         onClick = { selectionMenu = category.name },
-                                        enabled = !state.locked && !state.busy &&
-                                            (state.masters.any { it.type == category } || selected != null)
+                                        enabled = state.initialized && !state.locked && !state.busy &&
+                                            (fitsChoices || state.masters.any { it.type == category } || selected != null),
+                                        modifier = Modifier.testTag("calibration-select-${category.name}")
                                     ) { Text(stringResource(R.string.stack_cal_select)) }
                                     DropdownMenu(
                                         expanded = selectionMenu == category.name,
                                         onDismissRequest = { selectionMenu = null }
                                     ) {
+                                        if (fitsChoices) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.stack_cal_local_fits)) },
+                                                onClick = { selectionMenu = null; fitsType = category; browseFits = true })
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.stack_cal_external_fits)) },
+                                                onClick = { selectionMenu = null; fitsType = category; fitsPicker.launch(arrayOf("*/*")) })
+                                        }
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.stack_cal_use_none)) },
                                             onClick = {
-                                                library.selectMaster(category, null)
+                                                chooseStored(category, null)
                                                 selectionMenu = null
                                             }
                                         )
@@ -136,16 +178,21 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                                             DropdownMenuItem(
                                                 text = { Text(master.name) },
                                                 onClick = {
-                                                    library.selectMaster(category, master.id)
+                                                    chooseStored(category, master.id)
                                                     selectionMenu = null
                                                 }
                                             )
                                         }
+                                        if (fitsChoices) DropdownMenuItem(text = { Text(stringResource(R.string.stack_cal_guide)) },
+                                            onClick = { selectionMenu = null; typeName = category.name; guideStep = 0 })
                                     }
                                 }
                             }
                         }
-                        if (state.selectedIds.isNotEmpty()) TextButton(onClick = library::clearSelection,
+                        if (state.selectedIds.isNotEmpty() && state.pendingChoices.isEmpty()) TextButton(onClick = {
+                            if (fitsChoices) state.selectedIds.keys.forEach { chooseStored(it, null) }
+                            else library.clearSelection()
+                        },
                             enabled = state.initialized && !state.locked && !state.busy) {
                             Text(stringResource(R.string.stack_cal_clear_all))
                         }
@@ -160,22 +207,25 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                             1 -> when (type) {
                                 CalibrationType.BIAS -> R.string.stack_cal_bias_settings
                                 CalibrationType.DARK -> R.string.stack_cal_dark_settings
-                                CalibrationType.FLAT -> R.string.stack_cal_flat_settings
+                                CalibrationType.FLAT -> if (fitsChoices) R.string.stack_cal_fits_flat_settings else R.string.stack_cal_flat_settings
                             }
-                            else -> R.string.stack_cal_record_steps
+                            else -> if (fitsChoices) R.string.stack_cal_fits_record_steps else R.string.stack_cal_record_steps
                         }))
                         if (guideStep == 2) {
                             OutlinedButton(onClick = {
-                                vm.setRecordFormat("SER")
+                                vm.setRecordFormat(if (fitsChoices) "FITS" else "SER")
                                 vm.setCaptureFrameType(type)
-                                onDismiss()
+                                dismiss()
                                 onCamera()
                             },
                                 enabled = !recording && !state.locked && !state.busy, modifier = Modifier.fillMaxWidth()) {
-                                Text(stringResource(R.string.stack_cal_go_camera))
+                                Text(stringResource(if (fitsChoices) R.string.stack_cal_go_fits_camera else R.string.stack_cal_go_camera))
                             }
-                            TextButton(onClick = { guideStep = -1; browse = true }, enabled = !state.locked && !state.busy) {
-                                Text(stringResource(R.string.stack_cal_already_recorded))
+                            TextButton(onClick = {
+                                guideStep = -1
+                                if (fitsChoices) { fitsType = type; typeName = null; browseFits = true } else browse = true
+                            }, enabled = !state.locked && !state.busy) {
+                                Text(stringResource(if (fitsChoices) R.string.stack_cal_local_fits else R.string.stack_cal_already_recorded))
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,12 +234,12 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                         }
                     } else {
                         OutlinedButton(onClick = { guideStep = 0 }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_cal_guide)) }
-                        TextButton(onClick = { library.selectMaster(type, null) }, enabled = !state.locked && !state.busy) {
+                        TextButton(onClick = { chooseStored(type, null); if (fitsChoices) typeName = null }, enabled = !state.locked && !state.busy) {
                             Text(stringResource(R.string.stack_cal_use_none))
                         }
                         state.masters.filter { it.type == type }.forEach { master ->
                             val selected = state.selectedIds[type] == master.id
-                            OutlinedButton(onClick = { library.selectMaster(type, master.id) },
+                            OutlinedButton(onClick = { chooseStored(type, master.id); if (fitsChoices) typeName = null },
                                 enabled = !state.locked && !state.busy, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(if (selected) stringResource(R.string.stack_cal_selected, master.name) else master.name)
@@ -210,6 +260,12 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
                         TextButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !state.locked && !state.busy) { Text(stringResource(R.string.stack_cal_import_ser)) }
                     }
                 }
+                if (type == null && fitsChoices && state.pendingChoices.isNotEmpty()) {
+                    Button(onClick = { applyingFits = true; library.applyChoices() },
+                        enabled = !state.busy && !state.locked, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.stack_cal_apply_fits))
+                    }
+                }
             }
         }
     }
@@ -227,4 +283,11 @@ internal fun calibrationTypeLabel(type: CalibrationType) = stringResource(when (
     CalibrationType.BIAS -> R.string.stack_cal_bias
     CalibrationType.DARK -> R.string.stack_cal_dark
     CalibrationType.FLAT -> R.string.stack_cal_flat
+})
+
+@Composable
+internal fun calibrationShortLabel(type: CalibrationType) = stringResource(when (type) {
+    CalibrationType.BIAS -> R.string.capture_target_bias
+    CalibrationType.DARK -> R.string.capture_target_dark
+    CalibrationType.FLAT -> R.string.capture_target_flat
 })

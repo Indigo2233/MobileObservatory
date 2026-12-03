@@ -1,12 +1,15 @@
 package com.indigo.mobileobservatory.stacking
 
 import android.app.Application
+import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.recording.SERWriter
+import com.indigo.mobileobservatory.recording.FITSWriter
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -347,6 +350,95 @@ class CalibrationCoordinatorInstrumentedTest {
         } finally {
             release.countDown(); calibration.close(); scope.cancel(); dispatcher.close()
             directory.deleteRecursively(); preferences.edit().clear().commit()
+        }
+    }
+
+    @Test fun fitsLightsFirstThenOptionalMixedLocationMastersAreAppliedThroughDeepSkyExport() = runBlocking {
+        val folder = File(app.cacheDir, "updates/fits-deep-${System.nanoTime()}").apply { mkdirs() }
+        val directory = File(folder, "masters-${System.nanoTime()}")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val c = StackingCoordinator(app, scope, calibrationDirectory = directory)
+        val exported = mutableListOf<File>()
+        try {
+            fun fits(name: String, type: String, time: Float, intensity: (Int, Int) -> Int): File {
+                val bytes = ByteArray(128 * 96 * 2)
+                for (i in 0 until 128 * 96) put(bytes, i, intensity(i % 128, i / 128))
+                return File(folder, "$name.fit").also {
+                    FITSWriter().write(it, FrameData(bytes, 128, 96, PixelFormat.MONO16, 0, 0),
+                        time, 20f, cameraName = "Test camera", imageType = type)
+                }
+            }
+            val stars = listOf(13 to 11, 36 to 22, 72 to 16, 104 to 28, 22 to 47, 58 to 44,
+                88 to 58, 111 to 78, 41 to 76, 69 to 83)
+            fun signal(x: Int, y: Int) = 2000 + stars.sumOf { (cx, cy) ->
+                (18000 * exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / 4.0)).roundToInt()
+            }
+            fun response(x: Int) = if (x < 64) .5 else 1.5
+            val lights = List(3) { frame -> fits("light-$frame", "LIGHT", 5f) { x, y ->
+                1600 + (signal(x, y) * response(x)).roundToInt()
+            } }
+            val bias = fits("sensor-bias", "BIAS", .01f) { _, _ -> 1000 }
+            val flat = fits("sensor-flat", "FLAT", .1f) { x, _ -> 1000 + (12000 * response(x)).roundToInt() }
+            val darkDir = File(folder, "dark-session").apply { mkdirs() }
+            for (level in listOf(1500, 1700)) {
+                val dark = fits("dark-$level", "DARK", 5f) { _, _ -> level }
+                assertTrue(dark.renameTo(File(darkDir, dark.name)))
+            }
+            await { c.calibration.state.value.initialized }
+            main { c.open(StackMode.PLANETARY); c.setTarget(StackMode.PLANETARY, StackTarget.DEEP_SKY); c.loadFitsFiles(lights) }
+            awaitPhase(c, StackTaskPhase.READY)
+            assertFalse(c.calibration.state.value.locked)
+            // Deliberately pick the flat before the bias and use a real content provider for the flat.
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", flat)
+            main {
+                c.calibration.stageFits(CalibrationType.FLAT, listOf(uri))
+                c.calibration.stageFits(CalibrationType.DARK, listOf(Uri.fromFile(darkDir)))
+                c.calibration.stageFits(CalibrationType.BIAS, listOf(Uri.fromFile(bias)))
+                c.calibration.applyChoices()
+            }
+            await { !c.calibration.state.value.busy }
+            val state = c.calibration.state.value
+            assertEquals(state.message, 3, state.selectedIds.size)
+            assertEquals(2L, c.calibration.snapshot().dark!!.descriptor.frameCount)
+            assertEquals(state.selectedIds[CalibrationType.BIAS], c.calibration.snapshot().flat!!.descriptor.biasId)
+            assertEquals(lights, c.task.value.source!!.fitsFiles)
+            // A bad second input must not leave an orphaned first master or replace the active selections.
+            main {
+                c.calibration.stageFits(CalibrationType.BIAS, listOf(Uri.fromFile(bias)))
+                c.calibration.stageFits(CalibrationType.DARK, listOf(Uri.fromFile(flat)))
+                c.calibration.applyChoices()
+            }
+            await { !c.calibration.state.value.busy }
+            assertEquals("calibration_fits_type:DARK", c.calibration.state.value.message)
+            assertEquals(state.selectedIds, c.calibration.state.value.selectedIds)
+            assertEquals(3, CalibrationLibrary(directory).list().size)
+            main { c.calibration.discardChoices() }
+            main { c.stackDeepSky() }
+            awaitPhase(c, StackTaskPhase.COMPLETE)
+            assertEquals(3, c.task.value.deepSkyStats!!.stack.accepted)
+            main { c.selectPreset(ProcessingPreset.RAW); c.export() }
+            await { c.task.value.exportedFiles.size == 3 && !c.hasPlanetaryWork() }
+            exported += c.task.value.exportedFiles.map(::File)
+            val result = exported.single { it.extension == "fits" }
+            val meta = StackFitsReader.readMetadata(result)
+            assertEquals("true", meta["calibrated"])
+            assertEquals(15.0, meta.getValue("exposureSeconds").toDouble(), .00001)
+            val pixels = StackFitsReader.read(result).pixels
+            for (x in listOf(8, 100)) assertEquals(2000.0 / 65535, pixels[40 * 128 + x].toDouble(), .0001)
+            main { c.clearPlanetary() }
+            await { !c.hasPlanetaryWork() && !c.calibration.state.value.locked }
+            main { c.calibration.clearSelection() }
+            await { !c.calibration.state.value.busy }
+            main { c.loadFitsFiles(lights) }
+            awaitPhase(c, StackTaskPhase.READY)
+            main { c.stackDeepSky() }
+            awaitPhase(c, StackTaskPhase.COMPLETE)
+            assertEquals(3, c.task.value.deepSkyStats!!.stack.accepted)
+        } finally {
+            main { c.close() }; scope.cancel()
+            exported.forEach { it.delete() }
+            app.getSharedPreferences("stack-calibration-selection-${directory.name}", 0).edit().clear().commit()
+            folder.deleteRecursively()
         }
     }
 

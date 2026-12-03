@@ -1,5 +1,36 @@
 # Calibration and background correction acceptance record
 
+## Deep-sky FITS calibration
+
+In **Images → Offline stacking → Deep sky**, choose the light frames you photographed.
+Open **Calibration** to add any darks, flats or biases. Each type accepts multiple
+`.fit` or `.fits` files from the document picker, individual app captures, or one
+app-recorded FITS sequence. Use **Apply calibration frames** once for the batch.
+With all three slots empty, start stacking immediately. Previously saved masters
+are available from the same selectors. All changes can be made with lights loaded
+until analysis or a result owns the selection.
+
+The batch builds its bias before its flat regardless of selection order. For
+each light, subtract the dark (which includes the bias), or subtract the bias
+when there is no dark. Divide by the selected flat response after subtracting.
+Raw flats are bias-corrected when that batch has a bias and are normalized per
+mono, RGB or Bayer group. A single FITS explicitly tagged as a master flat is
+used as a prepared response and gets no second bias subtraction. A precombined
+bias or dark can be used singly; the dark must still include its bias. A saved
+flat keeps the bias used to make it. Select its raw files again to rebuild it.
+
+Processing uses the physical linear samples and full sensor coordinates before
+demosaicing, software binning or registration. The shared reader accepts uncompressed
+primary images with one mono/CFA plane or three RGB planes, stored as 8-, 16- or
+32-bit integers or 32-bit floats. Floating-point raw counts marked as ADU need
+their sensor bit depth (`VALIDBIT` or `BITDEPTH`) to match integer light frames.
+FITS headers supply known camera,
+exposure, gain/ISO, offset, filter, ROI, binning, row order, readout and temperature.
+Known mismatches block the operation. Missing header fields are recorded as unknown
+in the exported metadata. Already-calibrated lights can be stacked with all slots
+empty. A batch that fails or is cancelled before applying leaves the previous
+selection available. Imported originals stay untouched.
+
 ## Live start readiness and current heap budget (2026-10-31)
 
 Field feedback exposed two different budgets: readiness, hardware Bin suggestions and
@@ -58,10 +89,10 @@ master, then explicitly select that master. Creating a master does not select it
   filter and sensor geometry. Avoid clipping. Select a compatible bias first if
   bias subtraction is wanted while creating the flat.
 
-The inputs are raw **SER and PSER recordings**, including app recordings and
+The original calibration workflow used raw **SER and PSER recordings**, including app recordings and
 document-picker imports. Importing a recording builds a new master from its
-sensor frames; it does not import a precomputed master. There is no FITS-master
-import/export in this version, and the external picker does not copy the recording
+sensor frames. For current FITS inputs, see the deep-sky workflow above.
+The external SER picker does not copy the recording
 into My recordings or import a separate capture-context sidecar.
 Masters are versioned Float32 `.icm` files in the app-private `stack-calibration`
 directory, with descriptors and a whole-file SHA-256 integrity check. They are
@@ -142,8 +173,9 @@ truncate the old sidecar so it cannot remain a valid-looking context. It never
 deletes the sidecar to turn a known-invalid recording into an unknown one.
 The selected master descriptors, source identities, subtraction choice, unknown
 setting acknowledgement and calibration order are carried into result metadata.
-Library selections are locked while a source, analysis, result or live session is
-in use; reset/clear the workspace before changing them.
+Deep-sky FITS lights can stay loaded while choosing masters. For other sources,
+an existing analysis or result, or a live session, reset the workspace to change
+the calibration selection.
 
 ## Automatic GC and manual DBE
 

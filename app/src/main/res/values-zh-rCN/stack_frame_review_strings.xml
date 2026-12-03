@@ -29,7 +29,6 @@
     <string name="stack_fits_files">FITS 单张</string>
     <string name="stack_fits_library_hint">可选择 SER/PSER 录像、整组 FITS 序列，或多张 FITS 单帧。</string>
     <string name="stack_load_fits_files">使用 %1$d 张</string>
-    <string name="stack_fits_disable_calibration">叠加 FITS 序列前，请关闭 SER 校准主帧。</string>
     <string name="stack_fits_invalid">FITS 帧损坏，或使用了暂不支持的编码。</string>
     <string name="stack_fits_layout">请保留尺寸、采样类型和 CFA 布局一致的 FITS 帧。</string>
     <string name="stack_fits_float_scale">此浮点 FITS 的数值标度未知，请使用归一化的线性数据。</string>

@@ -29,7 +29,6 @@
     <string name="stack_fits_files">FITS images</string>
     <string name="stack_fits_library_hint">Choose a SER/PSER recording, a FITS sequence, or several FITS images.</string>
     <string name="stack_load_fits_files">Use %1$d images</string>
-    <string name="stack_fits_disable_calibration">Turn off SER calibration masters before stacking a FITS sequence.</string>
     <string name="stack_fits_invalid">The FITS frame is invalid or uses an unsupported encoding.</string>
     <string name="stack_fits_layout">The FITS frames must have compatible dimensions, sample types, and CFA layouts.</string>
     <string name="stack_fits_float_scale">This floating-point FITS uses an unknown scale. Use normalized linear data.</string>

@@ -24,7 +24,7 @@
     <string name="stack_export">Save FITS + PNG</string>
     <string name="stack_export_hint">FITS retains the original linear stack. PNG uses the selected recipe; metadata and all comparison recipes are saved alongside it.</string>
     <string name="stack_load">Select SER / PSER</string>
-    <string name="stack_local_files">My recordings</string>
+    <string name="stack_local_files">My captures</string>
     <string name="stack_source">Source: %1$s · %2$d × %3$d · %4$d bit · %5$d frames</string>
     <string name="stack_roi">Target ROI (original image pixels)</string>
     <string name="stack_roi_x">Left X</string>
@@ -70,7 +70,7 @@
     <string name="stack_offline_stats">Selected %1$d · stacked %2$d · alignment points %3$d · mean correlation %4$.3f\nTime %5$d ms · estimated memory %6$d MiB</string>
     <string name="stack_modes">Actual registration modes: %1$s</string>
     <string name="stack_rejections">Rejected frames: %1$s</string>
-    <string name="stack_unknown_exposure">SER does not store exposure duration. Exposure is unknown for %1$d frames; frame timestamps are not treated as exposure.</string>
+    <string name="stack_unknown_exposure">%1$d frames have no recorded exposure time and are excluded from the exposure total.</string>
     <string name="stack_endian">SER byte order convention</string>
     <string name="stack_endian_compat">Common SER (flag 0 = little endian)</string>
     <string name="stack_endian_spec">Literal specification (flag 1 = little endian)</string>
@@ -125,7 +125,7 @@
     <string name="stack_reason_reset_offline">Finish or clear the offline workspace before starting live stacking</string>
     <string name="stack_reason_storage">Not enough storage. Free space and retry.</string>
     <string name="stack_reason_source">The source file changed. Analyze it again.</string>
-    <string name="stack_reason_choose">Select a SER or PSER recording first</string>
+    <string name="stack_reason_choose">Choose your source frames first.</string>
     <string name="stack_reason_analyze">Analyze the selected file and ROI first</string>
     <string name="stack_reason_roi">ROI must be inside the image and at least 12 × 12 pixels.</string>
     <string name="stack_reason_selection">Use a percentage above 0 and at most 100, or a positive frame count.</string>
