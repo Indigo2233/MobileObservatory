@@ -18,6 +18,86 @@ class LiveStackSessionTest {
     private fun frame(id: Long, value: Int = 64) = FrameData(ByteArray(4) { value.toByte() }, 2, 2, PixelFormat.MONO8, id, id * 1_000)
     private fun decode(frame: FrameData, ignored: StackSessionKey) = LinearImage(2, 2, 1, FloatArray(4) { (frame.data[it].toInt() and 255) / 255f })
 
+    private fun exportEngine(events: MutableList<String>) = object : LiveStackEngine {
+        private val base = Engine()
+
+        override fun add(image: LinearImage, exposureSeconds: Double, cancelled: () -> Boolean) =
+            base.add(image, exposureSeconds, cancelled)
+
+        override fun snapshot(state: LiveStackState) = base.snapshot(state)
+
+        override fun exportSource(state: LiveStackState): LiveExportSource {
+            events += "export"
+            val snapshot = checkNotNull(base.snapshot(state))
+            return LiveExportSource(snapshot.image, snapshot.weights, state, snapshot.details)
+        }
+
+        override fun exportAdditionalMemoryBytes(): Long = 1234L
+
+        override fun releaseExportSource() {
+            events += "release"
+        }
+    }
+
+    @Test fun exportReleasesBorrowedSourceAfterSuccessAndFailure() = runTest {
+        val events = mutableListOf<String>()
+        val engine = exportEngine(events)
+        val session = LiveStackSession(this, { engine }, ::decode, {})
+        try {
+            session.start(key)
+            session.offer(frame(1), key)
+            runCurrent()
+            session.withExportSnapshot(session.state.value.generation) {
+                events += "save"
+            }
+            assertEquals(listOf("export", "save", "release"), events)
+
+            events.clear()
+            assertThrows(IllegalStateException::class.java) {
+                session.withExportSnapshot(session.state.value.generation) {
+                    events += "failed-save"
+                    error("export_failed")
+                }
+            }
+            assertEquals(listOf("export", "failed-save", "release"), events)
+        } finally {
+            session.close()
+            runCurrent()
+        }
+    }
+
+    @Test fun exportRefreshesSystemBudgetBeforeAllocatingAndCanRetryAfterRejection() = runTest {
+        val events = mutableListOf<String>()
+        val engine = exportEngine(events)
+        var deny = true
+        var requiredBytes = 0L
+        val session = LiveStackSession(this, { engine }, ::decode, {}, requireAdditionalSystemMemory = {
+            requiredBytes = it
+            if (deny) throw IllegalStateException("memory_budget")
+        })
+        try {
+            session.start(key)
+            session.offer(frame(1), key)
+            runCurrent()
+
+            assertThrows(IllegalStateException::class.java) {
+                session.withExportSnapshot(session.state.value.generation) {}
+            }
+            assertEquals(1234L, requiredBytes)
+            assertEquals(listOf("release"), events)
+
+            deny = false
+            events.clear()
+            session.withExportSnapshot(session.state.value.generation) {
+                events += "save"
+            }
+            assertEquals(listOf("export", "save", "release"), events)
+        } finally {
+            session.close()
+            runCurrent()
+        }
+    }
+
     @Test fun targetIsScientificForLiveSessionsButDoesNotChangeRawRecordingProvenance() = runTest {
         val session = LiveStackSession(this, { Engine() }, ::decode, {})
         try {

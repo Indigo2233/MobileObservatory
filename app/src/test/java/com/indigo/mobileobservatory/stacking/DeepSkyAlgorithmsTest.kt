@@ -102,6 +102,13 @@ class DeepSkyAlgorithmsTest {
         assertNull(cancellable.snapshot())
     }
 
+    @Test fun nativeAccumulatorAllocationRefreshesSystemBudget() {
+        val requested = mutableListOf<Long>()
+        val stack = DeepSkyStacker(requireAdditionalSystemMemory = { requested += it })
+        assertTrue(stack.add(field(), 1.0).accepted)
+        assertEquals(listOf(w.toLong() * h * 10), requested)
+    }
+
     @Test fun detectionWorkspacePreservesResultsAndRecoversAfterCancellation() {
         val image=field()
         val expected=StarRegistration.detect(image)

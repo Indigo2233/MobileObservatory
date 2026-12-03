@@ -67,6 +67,9 @@ internal class NativeStackAccumulator private constructor(
     }
 
     companion object {
+        fun accumulatorBytes(width: Int, height: Int, channels: Int): Long =
+            width.toLong() * height * (channels * 8L + 2L)
+
         val available: Boolean = try {
             System.loadLibrary("stack_accumulator_jni")
             true

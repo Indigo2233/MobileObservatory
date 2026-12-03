@@ -199,6 +199,7 @@ class StackingCoordinator(
             }
         } },
         nativeHeapBytes = { Debug.getNativeHeapAllocatedSize() },
+        requireAdditionalSystemMemory = ::requireLiveSystemMemory,
         onWorkerReset = {
             liveDecoder.release()
             heapAdmission.allocationsReleased()
@@ -225,8 +226,17 @@ class StackingCoordinator(
     private fun createLiveEngine(): LiveStackEngine {
         val budget = memoryBudgetBytes - liveDecoderBytes
         return if (live.state.value.key?.target == StackTarget.PLANETARY)
-            LivePlanetaryEngine(budget, previewMaxSide = LiveStackMemory.PREVIEW_MAX_SIDE)
-        else LiveDeepSkyEngine(budget, LiveStackMemory.PREVIEW_MAX_SIDE)
+            LivePlanetaryEngine(budget, previewMaxSide = LiveStackMemory.PREVIEW_MAX_SIDE,
+                requireAdditionalSystemMemory = ::requireLiveSystemMemory)
+        else LiveDeepSkyEngine(budget, LiveStackMemory.PREVIEW_MAX_SIDE,
+            requireAdditionalSystemMemory = ::requireLiveSystemMemory)
+    }
+
+    private fun requireLiveSystemMemory(requiredBytes: Long) {
+        if (requiredBytes <= 0) return
+        val available = systemBudget(retainedHeap = 0, refresh = true)
+        FileLogger.i("Stacking", "Live system memory recheck required=$requiredBytes available=$available")
+        if (available < requiredBytes) throw IllegalStateException("memory_budget")
     }
 
     fun open(mode: StackMode, file: File? = null) {

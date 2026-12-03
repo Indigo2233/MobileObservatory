@@ -20,7 +20,8 @@ data class DeepSkySnapshot(val image: LinearImage, val weights: PixelWeights, va
  * while reset/close cancels and discards the engine. Previously returned snapshots stay valid.
  */
 class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), private val livePreviewOverlap: Boolean = true,
-                     private val reusableOfflineInput: Boolean = false, private val livePreviewMaxSide: Int? = null) {
+                     private val reusableOfflineInput: Boolean = false, private val livePreviewMaxSide: Int? = null,
+                     private val requireAdditionalSystemMemory: (Long) -> Unit = {}) {
     private val starDetectionWorkspace = StarRegistration.Workspace()
     private var reference: StarField? = null
     private var width = 0; private var height = 0; private var channels = 0
@@ -76,7 +77,11 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         if (ref != null && (registration.transparency < config.minimumTransparency || field.stars.size < ref.stars.size * 0.25 || field.background > ref.background + max(0.08, ref.noise * 20))) return reject(DeepSkyRejection.CLOUD)
         if (ref == null) {
             width = image.width; height = image.height; channels = image.channels
-            if (image is LinearImage) native = NativeStackAccumulator.create(width, height, channels)
+            if (image is LinearImage) {
+                requireAdditionalSystemMemory(
+                    NativeStackAccumulator.accumulatorBytes(width, height, channels))
+                native = NativeStackAccumulator.create(width, height, channels)
+            }
             if (native == null) {
                 mean = FloatArray(image.pixelCount * channels)
                 m2 = FloatArray(image.pixelCount * channels)
@@ -210,6 +215,14 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         }
         return DeepSkySnapshot(LinearImage(width, height, channels, mean),
             DensePixelWeights(FloatArray(width * height) { weights!![it].toFloat() }), stats)
+    }
+
+    internal fun borrowedExportBytes(): Long =
+        if (stats.accepted == 0) 0L
+        else width.toLong() * height * (if (native != null) channels * 4L + 2L else 4L)
+
+    internal fun releaseBorrowedSnapshot() {
+        native?.releaseBorrowedExport()
     }
 
     /** Finish a sequential offline pass by moving its accumulated arrays into the result.

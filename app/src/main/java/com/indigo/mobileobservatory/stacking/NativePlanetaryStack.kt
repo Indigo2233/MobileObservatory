@@ -50,6 +50,9 @@ internal class NativePlanetaryAccumulator private constructor(
     companion object {
         val available get() = NativePlanetaryLibraries.loaded
 
+        fun accumulatorBytes(width: Int, height: Int, channels: Int): Long =
+            width.toLong() * height * (channels * 8L + 2L)
+
         fun create(width: Int, height: Int, channels: Int): NativePlanetaryAccumulator? {
             if (!NativePlanetaryLibraries.loaded) return null
             val handle = NativePlanetaryAccumulatorBridge.create(width, height, channels)

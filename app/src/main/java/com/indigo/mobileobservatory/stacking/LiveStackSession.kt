@@ -117,6 +117,10 @@ interface LiveStackEngine : AutoCloseable {
     fun exportSource(state: LiveStackState): LiveExportSource? = exportSnapshot(state)?.let {
         LiveExportSource(it.image, it.weights, state, it.details)
     }
+    /** Additional resident memory created while preparing an export source. */
+    fun exportAdditionalMemoryBytes(): Long = 0L
+    /** Release any export-only arrays exposed through [exportSource]. */
+    fun releaseExportSource() = Unit
     /** Small current statistics only; rejection updates must not copy accumulated image arrays. */
     fun snapshotDetails(): Map<String, Any>? = null
 }
@@ -137,6 +141,7 @@ class LiveStackSession(
     private val queueCapacity: Int = 2,
     private val maxInputBytes: Long = MAX_INPUT_BYTES,
     private val onWorkerReset: () -> Unit = {},
+    private val requireAdditionalSystemMemory: (Long) -> Unit = {},
     private val previewMaxSide: Int? = null,
     private val maxInFlightFrames: Int = queueCapacity + 1
 ) : Closeable {
@@ -507,8 +512,14 @@ class LiveStackSession(
             // Both preview rendering and this worker's last add have completed before export.
             // Its decoder RGB/sensor buffers are no longer needed.
             onWorkerReset()
-            val snapshot = engine?.exportSource(exportState) ?: error("no_result")
-            return action(snapshot)
+            val exportEngine = engine ?: error("no_result")
+            try {
+                requireAdditionalSystemMemory(exportEngine.exportAdditionalMemoryBytes())
+                val snapshot = exportEngine.exportSource(exportState) ?: error("no_result")
+                return action(snapshot)
+            } finally {
+                exportEngine.releaseExportSource()
+            }
         } finally {
             synchronized(lock) { exporting = false }
             wake.trySend(Unit)

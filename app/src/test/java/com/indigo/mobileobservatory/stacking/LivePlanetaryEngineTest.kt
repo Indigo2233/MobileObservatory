@@ -262,6 +262,14 @@ class LivePlanetaryEngineTest {
         } catch (_: ArithmeticException) { }
     }
 
+    @Test fun nativeAccumulatorAllocationRefreshesSystemBudget() {
+        val requested = mutableListOf<Long>()
+        val engine = LivePlanetaryEngine(budget, global, 100.0, referenceWarmupFrames = 1,
+            requireAdditionalSystemMemory = { requested += it })
+        assertTrue(engine.add(frame(), .01) { false }.accepted)
+        assertEquals(listOf(width.toLong() * height * 10), requested)
+    }
+
     @Test fun nativeExportStripsMatchDenseSnapshotsForEveryRgbSampleAndCoverage() {
         LivePlanetaryEngine(budget, global, 100.0, referenceWarmupFrames = 1).use { engine ->
             assertTrue(engine.add(frame(channels = 3), .02) { false }.accepted)

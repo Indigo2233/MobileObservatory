@@ -1,9 +1,14 @@
 package com.indigo.mobileobservatory.stacking
 
 /** Inputs have already been calibrated in sensor space before demosaic and software binning. */
-class LiveDeepSkyEngine(memoryBudgetBytes: Long, previewMaxSide: Int? = null) : LiveStackEngine {
+class LiveDeepSkyEngine(
+    memoryBudgetBytes: Long,
+    previewMaxSide: Int? = null,
+    requireAdditionalSystemMemory: (Long) -> Unit = {}
+) : LiveStackEngine {
     private val algorithm = DeepSkyStacker(DeepSkyConfig(memoryBudgetBytes = memoryBudgetBytes),
-        livePreviewMaxSide = previewMaxSide)
+        livePreviewMaxSide = previewMaxSide,
+        requireAdditionalSystemMemory = requireAdditionalSystemMemory)
 
     override fun close() = algorithm.reset()
 
@@ -25,6 +30,10 @@ class LiveDeepSkyEngine(memoryBudgetBytes: Long, previewMaxSide: Int? = null) : 
 
     override fun exportSnapshot(state: LiveStackState): LiveStackSnapshot? =
         result(algorithm.borrowedSnapshot(), state)
+
+    override fun exportAdditionalMemoryBytes(): Long = algorithm.borrowedExportBytes()
+
+    override fun releaseExportSource() = algorithm.releaseBorrowedSnapshot()
 
     private fun result(snapshot: DeepSkySnapshot?, state: LiveStackState): LiveStackSnapshot? {
         snapshot ?: return null

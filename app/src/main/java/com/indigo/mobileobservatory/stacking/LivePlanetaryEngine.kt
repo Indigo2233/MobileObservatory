@@ -14,7 +14,8 @@ class LivePlanetaryEngine(
     private val qualityKeepPercent: Double = 50.0,
     private val qualityWindowFrames: Int = 64,
     private val referenceWarmupFrames: Int = 3,
-    private val previewMaxSide: Int? = null
+    private val previewMaxSide: Int? = null,
+    private val requireAdditionalSystemMemory: (Long) -> Unit = {}
 ) : LiveStackEngine {
     private var width = 0; private var height = 0; private var channels = 0
     private var sums = DoubleArray(0)
@@ -115,6 +116,7 @@ class LivePlanetaryEngine(
                 checkCancelled()
                 val selected = checkNotNull(bootstrapBest)
                 registration = PlanetaryRegistration.fromLuminance(selected, channels, roi, options, ::checkCancelled)
+                requireAdditionalSystemMemory(NativePlanetaryAccumulator.accumulatorBytes(width, height, channels))
                 native = NativePlanetaryAccumulator.create(width, height, channels)
                 if (native == null) {
                     sums = DoubleArray(image.pixels.size)
@@ -230,6 +232,9 @@ class LivePlanetaryEngine(
         val rows = PlanetaryExportRows(width, height, channels, ::readGrid)
         return LiveExportSource(rows, rows.weights, state, snapshotDetails())
     }
+
+    override fun exportAdditionalMemoryBytes(): Long =
+        if (accepted == 0L) 0L else StackStripeMemory.exportBytes(width, height, channels)
 
     override fun snapshotDetails(): Map<String, Any> = mapOf(
             "algorithm" to "planetary_online_rolling_quality_ncc_double_accumulation",
