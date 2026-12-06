@@ -135,6 +135,11 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
         val lastNs = lastSensorTimestampNs
         return sensorRunning && lastNs > 0 && nowElapsedMs - lastNs / 1_000_000L in 0L..500L
     }
+
+    /** The uncalibrated rear-camera direction in the magnetic frame, even after a plate solve. */
+    internal fun recentMagneticDirection(): Direction3? =
+        if (hasRecentMotionSample(SystemClock.elapsedRealtime())) rawDirection else null
+
     val plateSolved: Boolean get() = alignment.observation != null && currentPose != null
 
     internal fun observeRetryField(session: PushToVerificationSession, nowElapsedMs: Long, mirrored: Boolean) {

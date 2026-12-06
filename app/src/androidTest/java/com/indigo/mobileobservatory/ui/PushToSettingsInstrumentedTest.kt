@@ -5,8 +5,13 @@ import android.util.Range
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +19,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
@@ -22,9 +29,11 @@ import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PhoneCameraCapability
 import com.indigo.mobileobservatory.camera.PhoneLensRole
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.pointing.Direction3
 import com.indigo.mobileobservatory.pointing.ExtractedStar
 import com.indigo.mobileobservatory.pointing.StarExtractionResult
 import com.indigo.mobileobservatory.ui.screens.CaptureSettingsCard
+import com.indigo.mobileobservatory.ui.screens.PhoneCompassReadout
 import com.indigo.mobileobservatory.ui.screens.PushToAdaptiveLayout
 import com.indigo.mobileobservatory.ui.screens.phonePreviewRotation
 import com.indigo.mobileobservatory.ui.screens.renderPhoneSkyFrame
@@ -37,6 +46,48 @@ import org.junit.Test
 
 class PushToSettingsInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun compassReadingChangesKeepSettingsInPlace() {
+        val direction = mutableStateOf<Direction3?>(null)
+        var width by mutableStateOf(360.dp)
+        var fontScale by mutableFloatStateOf(1f)
+        val calibrate = compose.activity.getString(R.string.wf_push_calibrate)
+        val missing = compose.activity.getString(R.string.sse_source_compass_no_reading)
+        var clicks = 0
+        compose.setContent {
+            BoxWithConstraints {
+                val density = minOf(LocalDensity.current.density, constraints.maxWidth / width.value)
+                CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+                    MaterialTheme {
+                        Column(Modifier.requiredSize(width, 240.dp)) {
+                            PhoneCompassReadout(direction.value)
+                            TextButton(onClick = { clicks++ }) { Text(calibrate) }
+                        }
+                    }
+                }
+            }
+        }
+
+        val button = compose.onNodeWithText(calibrate)
+        val compass = compose.onNodeWithText(missing.substringBefore(" · "), substring = true)
+        for ((panelWidth, scale) in listOf(360.dp to 1f, 240.dp to 2f, 560.dp to 2f)) {
+            compose.runOnIdle { width = panelWidth; fontScale = scale; direction.value = null }
+            compass.assertTextEquals(missing).assertIsDisplayed()
+            val bounds = button.fetchSemanticsNode().boundsInRoot
+            for ((az, alt) in listOf(178.0 to -29.0, 1.0 to 2.0, 359.0 to -89.0)) {
+                val reading = compose.activity.getString(R.string.sse_source_compass, az, alt)
+                compose.runOnIdle { direction.value = Direction3.fromAltAz(alt, az) }
+                compass.assertTextEquals(reading).assertIsDisplayed()
+                assertEquals(bounds, button.fetchSemanticsNode().boundsInRoot)
+                compose.runOnIdle { direction.value = null }
+                compass.assertTextEquals(missing).assertIsDisplayed()
+                compose.onNodeWithText(reading).assertDoesNotExist()
+                assertEquals(bounds, button.fetchSemanticsNode().boundsInRoot)
+            }
+            compose.onRoot().performTouchInput { click(bounds.center) }
+        }
+        compose.runOnIdle { assertEquals(3, clicks) }
+    }
 
     @Test fun exposureDragCommitsOnceAfterContinuousChanges() {
         val changes = AtomicInteger()
