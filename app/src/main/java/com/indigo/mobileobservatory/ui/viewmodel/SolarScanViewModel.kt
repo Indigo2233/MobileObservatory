@@ -398,7 +398,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    internal fun startReciprocating(camera: CameraViewModel, count: Int) {
+    internal fun startReciprocating(camera: CameraViewModel, count: Int, deleteSerAfterReconstruction: Boolean) {
         val current = _state.value
         if (current.busy || operation?.isCompleted == false) return
         if (!checkReconstructionSettings(current.reconstructionSettings)) return
@@ -406,7 +406,10 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         val pair = _trials.value
         if (count !in SOLAR_REPEAT_SWEEP_COUNTS || pair.size != 2 || !pair[0].motion.pairsWith(pair[1].motion)) return
         val repository = repository ?: return
-        val settings = current.reconstructionSettings
+        val sourcePolicy = if (deleteSerAfterReconstruction) SolarSourcePolicy.DELETE_AFTER_COMMIT else SolarSourcePolicy.KEEP
+        val settings = current.reconstructionSettings.let {
+            if (deleteSerAfterReconstruction) it.copy(products = it.products + SolarOutputProduct.SAMPLED_FITS) else it
+        }
         val baseConfiguration = current.configuration
         launchHardware(count) { observer, probePositionUncertain ->
             val key = camera.solarCaptureKey()
@@ -483,13 +486,14 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 pixelBytes = key.format.bytesPerPixel,
                 legCount = 1,
                 continuous = false,
-                sourcePolicy = SolarSourcePolicy.KEEP,
+                sourcePolicy = sourcePolicy,
                 products = settings.products
             )
             val app = getApplication<Application>()
             val batchId = repository.newTaskId()
-            reconstructionSettingsSession.markUsed(settings)
+            reconstructionSettingsSession.markUsed(current.reconstructionSettings)
             var galleryFailures = 0
+            var deletionFailures = 0
             captures.forEachIndexed { index, (sweep, slitTracking, slitReports) ->
                 currentCoroutineContext().ensureActive()
                 val number = index + 1
@@ -503,6 +507,9 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     val legSettings = settings.copy(flipVertical = settings.flipVertical xor direction.flipVertical)
                     val output = File(staging, "products").apply { mkdirs() }
                     val leg = MediaUsageRegistry.acquire(sweep.file, waitForExclusive = false).use {
+                        check(sweep.file.length() == sweep.sourceBytes && sweep.file.lastModified() == sweep.sourceModified) {
+                            "The recorded SER changed after validation."
+                        }
                         val identity = SolarSourceIdentity.of(sweep.file)
                         val memoryTrace = ReconstructionMemoryTrace(::readSystemMemoryHeadroom)
                         val native = SolarScanNative.reconstruct(sweep.file, output, legSettings,
@@ -538,18 +545,34 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                         diskCrossingMs = sweep.timing.diskCrossingMs,
                         frameRate = sweep.timing.framesPerSecond
                     )
-                    val committed = repository.commit(staging, taskId, SolarScanTaskRecord(
+                    var committed = repository.commit(staging, taskId, SolarScanTaskRecord(
                         taskId, sweep.startedAt.toString(), Instant.now().toString(),
                         app.getString(R.string.solar_hardware_leg_result, number, count), legConfig, sweep.analysis, settings,
-                        listOf(leg), SolarSourcePolicy.KEEP, leg.reconstruction?.warnings.orEmpty(),
+                        listOf(leg), sourcePolicy, leg.reconstruction?.warnings.orEmpty(),
                         staging, batchId = batchId
-                    ))
-                    galleryFailures += exportCommittedPngs(committed.record)
+                    )).record
+                    if (deleteSerAfterReconstruction) {
+                        val job = currentCoroutineContext()
+                        committed = repository.disposeCommittedSources(
+                            committed,
+                            dispositionWarnings = { legs ->
+                                if (legs.any { it.sourceDisposition == SolarSourceDispositionState.FAILED })
+                                    listOf(app.getString(R.string.solar_scan_warning_source_disposition_failed))
+                                else emptyList()
+                            },
+                            commitDisposition = { delete -> job.ensureActive(); delete() },
+                            checkActive = { job.ensureActive() }
+                        )
+                        if (committed.legs.single().sourceDisposition != SolarSourceDispositionState.DELETED) deletionFailures++
+                    }
+                    galleryFailures += exportCommittedPngs(committed)
                 } finally {
                     staging.deleteRecursively()
                 }
             }
-            reconstructionSavedMessage(galleryFailures)
+            val message = reconstructionSavedMessage(galleryFailures)
+            if (deletionFailures == 0) message
+            else "$message\n${app.getString(R.string.solar_hardware_ser_delete_failed, deletionFailures)}"
         }
     }
 
@@ -560,7 +583,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         for (leg in record.legs) {
             val result = leg.reconstruction ?: continue
             for (product in SolarOutputProduct.entries) {
-                if (product == SolarOutputProduct.LINEAR_FITS) continue
+                if (product == SolarOutputProduct.LINEAR_FITS || product == SolarOutputProduct.SAMPLED_FITS) continue
                 val file = result.pathFor(product)?.let(::File) ?: continue
                 job.ensureActive()
                 try {

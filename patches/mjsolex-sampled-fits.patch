@@ -1,0 +1,186 @@
+diff --git a/src/fits.rs b/src/fits.rs
+index e144d30..d88b078 100644
+--- a/src/fits.rs
++++ b/src/fits.rs
+@@ -1,7 +1,8 @@
+-use std::io::Write;
++use std::io::{Read, Seek, Write};
+ 
+ use crate::{
+-    APP_NAME, BandingAxis, DiskGeometry, Framing, Header, Observation, Reconstruction, ScanReport,
++    APP_NAME, BandingAxis, ColorMode, DiskGeometry, Error, Framing, Header, Observation,
++    Reconstruction, ScanReport, SerReader, Trace,
+ };
+ 
+ const CARD: usize = 80;
+@@ -37,39 +38,16 @@ impl Reconstruction {
+         mut output: impl Write,
+         metadata: &FitsMetadata,
+     ) -> std::io::Result<()> {
+-        let mut cards = vec![
+-            "SIMPLE  =                    T".to_owned(),
+-            "BITPIX  =                   16".to_owned(),
+-            "NAXIS   =                    2".to_owned(),
+-            format!("NAXIS1  = {:>20}", self.width()),
+-            format!("NAXIS2  = {:>20}", self.height()),
+-            "BSCALE  =                    1".to_owned(),
+-            "BZERO   =                32768".to_owned(),
+-            text_card("ORIGIN", APP_NAME),
+-        ];
+-        if metadata.flat_file.is_some() {
+-            cards.push(text_card("FLATCORR", "PHYSICAL"));
+-        } else if self.has_synthetic_flat() {
+-            cards.push(text_card("FLATCORR", "SYNTHETIC"));
+-            if let Some(strength) = metadata.synthetic_flat_strength {
+-                cards.push(format!("FLATSTR = {strength:>20}"));
+-            }
+-        }
+-        metadata.cards(&mut cards);
+-        cards.push("END".to_owned());
+-        for block in cards.chunks(BLOCK / CARD) {
+-            let mut header = [b' '; BLOCK];
+-            for (slot, card) in header.as_chunks_mut::<CARD>().0.iter_mut().zip(block) {
+-                slot[..card.len()].copy_from_slice(card.as_bytes());
+-            }
+-            output.write_all(&header)?;
+-        }
+-
++        write_header(
++            &mut output,
++            self.width(),
++            self.height(),
++            self.has_synthetic_flat(),
++            metadata,
++        )?;
+         let mut bytes = [0; BLOCK];
+         for samples in self.pixels().chunks(BLOCK / 2) {
+-            for (word, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+-                *word = (sample ^ 0x8000).to_be_bytes();
+-            }
++            encode_samples(&mut bytes, samples.iter().copied());
+             bytes[samples.len() * 2..].fill(0);
+             output.write_all(&bytes)?;
+         }
+@@ -77,6 +55,122 @@ impl Reconstruction {
+     }
+ }
+ 
++impl<R: Read + Seek> SerReader<R> {
++    /// Write one nearest detector sample per slit column and frame, in capture order.
++    /// This reads one frame at a time and leaves the sampled grid uncorrected.
++    pub fn write_sampled_fits(
++        &mut self,
++        mut output: impl Write,
++        trace: Trace,
++        shift: f64,
++        wavelength: Option<f64>,
++        dispersion: Option<f64>,
++        mut progress: impl FnMut(f32) -> bool,
++    ) -> Result<(), Error> {
++        let header = self.header();
++        if header.color != ColorMode::Mono || header.trimmed {
++            return Err(Error::InvalidSer(
++                "sampled FITS requires a complete monochrome SER",
++            ));
++        }
++        if trace.width() != header.width || !shift.is_finite() {
++            return Err(Error::InvalidTrace);
++        }
++        let columns = (0..header.width)
++            .map(|x| {
++                let row = (trace.row(x) + shift).round();
++                (0.0..header.height as f64)
++                    .contains(&row)
++                    .then(|| row as usize * header.width + x)
++            })
++            .collect::<Option<Vec<_>>>()
++            .ok_or(Error::InvalidTrace)?;
++        let metadata = FitsMetadata {
++            observation: self.observation().clone(),
++            source_header: Some(header),
++            offset_pixels: Some(shift),
++            frame_step: Some(1),
++            line_center_angstrom: wavelength,
++            dispersion_angstrom: dispersion,
++            ..FitsMetadata::default()
++        };
++        write_header(
++            &mut output,
++            header.width,
++            header.frames as usize,
++            false,
++            &metadata,
++        )?;
++        let first_row = columns.iter().min().unwrap() / header.width;
++        let last_row = columns.iter().max().unwrap() / header.width;
++        let start = first_row * header.width;
++        let bit_shift = 16 - header.depth;
++        let mut bytes = vec![0; 2 * header.width];
++        for index in 0..header.frames {
++            if !progress(index as f32 / header.frames as f32) {
++                return Err(Error::Cancelled);
++            }
++            let frame = self.frame_rows(index, first_row..last_row + 1)?;
++            let samples = columns
++                .iter()
++                .map(|offset| header.sample(frame, offset - start, first_row) >> bit_shift);
++            encode_samples(&mut bytes, samples);
++            output.write_all(&bytes)?;
++        }
++        let remainder = (bytes.len() as u64 * u64::from(header.frames) % BLOCK as u64) as usize;
++        if remainder != 0 {
++            output.write_all(&[0; BLOCK][..BLOCK - remainder])?;
++        }
++        if !progress(1.) {
++            return Err(Error::Cancelled);
++        }
++        Ok(())
++    }
++}
++
++fn encode_samples(bytes: &mut [u8], samples: impl IntoIterator<Item = u16>) {
++    for (word, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
++        *word = (sample ^ 0x8000).to_be_bytes();
++    }
++}
++
++fn write_header(
++    mut output: impl Write,
++    width: usize,
++    height: usize,
++    synthetic_flat: bool,
++    metadata: &FitsMetadata,
++) -> std::io::Result<()> {
++    let mut cards = vec![
++        "SIMPLE  =                    T".to_owned(),
++        "BITPIX  =                   16".to_owned(),
++        "NAXIS   =                    2".to_owned(),
++        format!("NAXIS1  = {width:>20}"),
++        format!("NAXIS2  = {height:>20}"),
++        "BSCALE  =                    1".to_owned(),
++        "BZERO   =                32768".to_owned(),
++        text_card("ORIGIN", APP_NAME),
++    ];
++    if metadata.flat_file.is_some() {
++        cards.push(text_card("FLATCORR", "PHYSICAL"));
++    } else if synthetic_flat {
++        cards.push(text_card("FLATCORR", "SYNTHETIC"));
++        if let Some(strength) = metadata.synthetic_flat_strength {
++            cards.push(format!("FLATSTR = {strength:>20}"));
++        }
++    }
++    metadata.cards(&mut cards);
++    cards.push("END".to_owned());
++    for block in cards.chunks(BLOCK / CARD) {
++        let mut header = [b' '; BLOCK];
++        for (slot, card) in header.as_chunks_mut::<CARD>().0.iter_mut().zip(block) {
++            slot[..card.len()].copy_from_slice(card.as_bytes());
++        }
++        output.write_all(&header)?;
++    }
++    Ok(())
++}
++
+ impl FitsMetadata {
+     fn cards(&self, cards: &mut Vec<String>) {
+         let obs = &self.observation;

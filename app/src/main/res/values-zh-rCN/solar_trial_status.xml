@@ -41,4 +41,8 @@
     <string name="solar_center_limit">自动找中心已达到移动范围限制。</string>
     <string name="solar_center_no_motion">赤道仪没有按预期方向移动足够距离。请检查速率和运动限制。</string>
     <string name="solar_center_sync_unconfirmed">已发送太阳中心同步指令，但赤道仪坐标读回未通过校验。</string>
+    <string name="solar_hardware_delete_ser">保留采样 FITS，删除原始 SER</string>
+    <string name="solar_hardware_delete_ser_hint">每趟产物保存并通过校验后，永久删除对应的 SER。16 位 FITS 保留每帧每个狭缝列的一个像素，可用于后续图像校正。重新选波长仍需原始 SER。</string>
+    <string name="solar_hardware_ser_delete_failed">有 %1$d 个原始 SER 未能删除，详情见扫描历史。</string>
+    <string name="solar_product_sampled_fits">未校正采样 FITS</string>
 </resources>

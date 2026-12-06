@@ -1034,6 +1034,50 @@ class SolarScanFeatureTest {
     }
 
     @Test
+    fun sampledArchiveKeepsEveryFrameAndMustBeIntactBeforeSerDeletion() = directory { root ->
+        val recordings = File(root, "recordings")
+        val repository = SolarScanRepository(recordings, File(root, "captures"))
+        val source = File(File(recordings, "SER").apply { mkdirs() }, "archive.ser")
+        val config = configuration(durationMs = 2_000, fps = 30.0).copy(
+            roi = SolarRoi(width = 96, height = 32),
+            sourcePolicy = SolarSourcePolicy.DELETE_AFTER_COMMIT,
+            products = setOf(SolarOutputProduct.LINEAR_FITS, SolarOutputProduct.SAMPLED_FITS)
+        )
+        val capture = SolarScanSimulator.generate(source, config, SolarScanDirection.A_TO_B, width = 96, height = 32)
+        val settings = SolarReconstructionSettings(
+            frameStride = 2, rotationDegrees = 90, correctDisk = false, products = config.products
+        )
+        val id = repository.newTaskId()
+        val staging = repository.createStaging(id)
+        val summary = nativeReconstruct(source, settings, File(staging, "products"))
+        assertEquals(2, summary.frameStride)
+        val record = SolarScanTaskRecord(id, Instant.now().toString(), null, "archive", config, null, settings,
+            listOf(SolarScanLegRecord(1, SolarScanDirection.A_TO_B, SolarSourceIdentity.of(source),
+                capture.frames, 0, summary, SolarSourceDispositionState.KEPT)),
+            config.sourcePolicy, emptyList(), staging)
+        val published = repository.commit(staging, id, record).record
+        val leg = checkNotNull(repository.readTask(published.resultDirectory)).legs.single()
+        val archive = File(checkNotNull(leg.reconstruction?.pathFor(SolarOutputProduct.SAMPLED_FITS)))
+        val header = FitsHeaderParser.read(archive)
+        assertEquals("96", header["NAXIS1"])
+        assertEquals(capture.frames.toString(), header["NAXIS2"])
+        assertEquals("1", header["SCNSTEP"])
+        assertEquals("F", header["GEOMFIX"])
+        assertFalse(header.contains("ROTANGLE"))
+
+        val intact = archive.readBytes()
+        archive.writeBytes(intact.copyOf(intact.size - 1))
+        val failed = repository.disposeCommittedSources(published, checkActive = {})
+        assertEquals(SolarSourceDispositionState.FAILED, failed.legs.single().sourceDisposition)
+        assertTrue(source.isFile)
+        archive.writeBytes(intact)
+        val deleted = repository.disposeCommittedSources(failed, checkActive = {})
+        assertEquals(SolarSourceDispositionState.DELETED, deleted.legs.single().sourceDisposition)
+        assertFalse(source.exists())
+        assertTrue(archive.isFile)
+    }
+
+    @Test
     fun fitsShareLeaseProtectsBothTheFrameAndItsSequence() = directory { root ->
         val sequence = File(root, "sequence").apply { mkdir() }
         val frame = File(sequence, "first.fits").apply { writeText("first frame") }

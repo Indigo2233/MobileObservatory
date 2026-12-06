@@ -557,13 +557,21 @@ class SolarScanRepository(
             for ((product, file) in products) {
                 checkActive()
                 val valid = try {
-                    reconstruction.integrity[product]?.matches(file) ?: validateLegacyProduct(
+                    val integrity = reconstruction.integrity[product]
+                    if (product == SolarOutputProduct.SAMPLED_FITS) {
+                        integrity?.matches(file) == true &&
+                            validateFits(file, task.configuration.roi.width, leg.recordingFrames, everyFrame = true)
+                    } else integrity?.matches(file) ?: validateLegacyProduct(
                         file,
                         product,
                         reconstruction.width,
                         reconstruction.height
                     )
                 } catch (_: IOException) {
+                    false
+                } catch (_: IllegalArgumentException) {
+                    false
+                } catch (_: IllegalStateException) {
                     false
                 }
                 if (!valid) return invalidProduct(product)
@@ -683,7 +691,7 @@ class SolarScanRepository(
             false
         }
 
-    private fun validateFits(file: File, width: Int, height: Int): Boolean =
+    private fun validateFits(file: File, width: Int, height: Int, everyFrame: Boolean = false): Boolean =
         RandomAccessFile(file, "r").use { input ->
             val header = FitsHeaderParser.read(input)
             val dataStart = input.filePointer
@@ -693,7 +701,10 @@ class SolarScanRepository(
                 header["NAXIS1"]?.toIntOrNull() == width &&
                 header["NAXIS2"]?.toIntOrNull() == height &&
                 header["BITPIX"] == "16" &&
-                input.length() >= dataStart + padded
+                if (everyFrame) {
+                    header["SCNSTEP"] == "1" && header["FRMCOUNT"]?.toIntOrNull() == height &&
+                        input.length() == dataStart + padded
+                } else input.length() >= dataStart + padded
         }
 
     private fun disposeSource(

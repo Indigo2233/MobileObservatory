@@ -24,6 +24,7 @@ use mjsolex::{
 const ANALYSIS_CLASS: &str = "com/indigo/mobileobservatory/solar/NativeSolarAnalysis";
 const PREVIEW_CLASS: &str = "com/indigo/mobileobservatory/solar/NativeSolarPreview";
 const RECONSTRUCTION_CLASS: &str = "com/indigo/mobileobservatory/solar/NativeSolarReconstruction";
+const SAMPLED_FITS: i32 = 8192;
 
 struct AnalysisData {
     width: usize,
@@ -555,7 +556,7 @@ fn reconstruction(
             Ok::<_, mjsolex::Error>((Arc::new(flat), name))
         })
         .transpose()?;
-    let reconstruction_start = if physical_flat.is_some() { 0.20 } else { 0.12 };
+    let mut reconstruction_start = if physical_flat.is_some() { 0.20 } else { 0.12 };
     let options = ReconstructionOptions {
         wavelength,
         dispersion: (dispersion != 0.0).then_some(dispersion),
@@ -594,20 +595,12 @@ fn reconstruction(
         physical_flat,
     };
     let wing_shift = options.wing_shift(&spectrum, trace);
-    let reader = SerReader::open(File::open(source)?)?;
+    let mut reader = SerReader::open(File::open(source)?)?;
     let source_name = source
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("scan.ser")
         .to_owned();
-    let (mut images, correction_warnings) =
-        options.build(reader, source_name, trace, fwhm, wing_shift, |value| {
-            progress(reconstruction_start + value * (0.86 - reconstruction_start))
-        })?;
-    images.set_clahe_strength_percent(clahe_strength);
-    if !progress(0.88) {
-        return Err(mjsolex::Error::Cancelled);
-    }
     std::fs::create_dir_all(output)?;
     let stem = source
         .file_stem()
@@ -623,6 +616,29 @@ fn reconstruction(
         })
         .take(80)
         .collect::<String>();
+    let sampled = if products & SAMPLED_FITS != 0 {
+        let path = output.join(format!("{stem}-sampled.fit"));
+        let mut file = std::io::BufWriter::new(File::create(&path)?);
+        reader.write_sampled_fits(
+            &mut file,
+            trace,
+            shift,
+            (wavelength > 0.).then_some(wavelength),
+            options.dispersion,
+            |value| progress(reconstruction_start + value * (0.40 - reconstruction_start)),
+        )?;
+        std::io::Write::flush(&mut file)?;
+        file.get_ref().sync_all()?;
+        reconstruction_start = 0.40;
+        Some(path.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let (mut images, correction_warnings) =
+        options.build(reader, source_name, trace, fwhm, wing_shift, |value| {
+            progress(reconstruction_start + value * (0.86 - reconstruction_start))
+        })?;
+    images.set_clahe_strength_percent(clahe_strength);
     if !progress(0.89) {
         return Err(mjsolex::Error::Cancelled);
     }
@@ -655,7 +671,7 @@ fn reconstruction(
     let fits = (products & 4 != 0)
         .then(|| write_export(&images, output, Export::Fits, &format!("{stem}-linear.fit")))
         .transpose()?;
-    let mut additional_paths = Vec::with_capacity(EXTRA_PRODUCTS.len());
+    let mut additional_paths = Vec::with_capacity(EXTRA_PRODUCTS.len() + 1);
     for (bit, product, enhanced, suffix) in EXTRA_PRODUCTS {
         if !progress(0.98) {
             return Err(mjsolex::Error::Cancelled);
@@ -676,6 +692,7 @@ fn reconstruction(
             .transpose()?;
         additional_paths.push(path);
     }
+    additional_paths.push(sampled);
     if !progress(1.0) {
         return Err(mjsolex::Error::Cancelled);
     }
@@ -1223,6 +1240,29 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
 mod sweep_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn sampled_fits_copies_one_detector_pixel_in_frame_order() {
+        let mut bytes = vec![0; 178];
+        bytes[..14].copy_from_slice(b"LUCAM-RECORDER");
+        for (offset, value) in [(22, 1_u32), (26, 4), (30, 3), (34, 8), (38, 3)] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend(0_u8..36);
+        let mut reader = SerReader::open(Cursor::new(bytes)).unwrap();
+        let mut fits = Vec::new();
+        reader
+            .write_sampled_fits(&mut fits, Trace::constant(4, 1.6), 0., None, None, |_| true)
+            .unwrap();
+        assert_eq!(fits.len(), 5760);
+        let samples = fits[2880..2904]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|word| u16::from_be_bytes(*word) ^ 0x8000)
+            .collect::<Vec<_>>();
+        assert_eq!(samples, [8, 9, 10, 11, 20, 21, 22, 23, 32, 33, 34, 35]);
+    }
 
     fn sweep_ser(
         first: usize,

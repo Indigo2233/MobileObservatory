@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -86,6 +87,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -613,20 +615,35 @@ private fun HardwareScanTab(
         )
     }
     if (confirm && count != null) {
+        var deleteSer by rememberSaveable { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text(stringResource(R.string.solar_hardware_auto)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.solar_hardware_confirm, count))
                     if (appTimedRepeat) Text(stringResource(R.string.solar_trial_app_timing_notice))
                     if (state.slitMode == SolarSlitMode.AUTO) Text(stringResource(R.string.solar_slit_auto_hint))
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(
+                            value = deleteSer,
+                            role = Role.Checkbox,
+                            onValueChange = { deleteSer = it }
+                        ).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Checkbox(checked = deleteSer, onCheckedChange = null)
+                        Text(stringResource(R.string.solar_hardware_delete_ser))
+                    }
+                    if (deleteSer) Text(stringResource(R.string.solar_hardware_delete_ser_hint),
+                        style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
                 TextButton(enabled = canRepeat, onClick = {
                     confirm = false
-                    viewModel.startReciprocating(camera, count)
+                    viewModel.startReciprocating(camera, count, deleteSerAfterReconstruction = deleteSer)
                 }) { Text(stringResource(R.string.solar_hardware_start)) }
             },
             dismissButton = {
@@ -1145,7 +1162,7 @@ private fun ReconstructionSettingsCard(
                 viewModel.updateReconstruction { it.copy(wavelengthAngstrom = wavelength) }
             }
             Text(stringResource(R.string.solar_scan_products), style = MaterialTheme.typography.titleMedium)
-            SolarOutputProduct.entries.chunked(2).forEach { row ->
+            SolarOutputProduct.entries.filter { it != SolarOutputProduct.SAMPLED_FITS }.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { product ->
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -1582,6 +1599,7 @@ private fun solarProductLabel(product: SolarOutputProduct): Int = when (product)
     SolarOutputProduct.HYDROGEN_CLAHE_PNG -> R.string.solar_product_hydrogen_clahe
     SolarOutputProduct.CALCIUM_CLAHE_PNG -> R.string.solar_product_calcium_clahe
     SolarOutputProduct.HELIUM_CLAHE_PNG -> R.string.solar_product_helium_clahe
+    SolarOutputProduct.SAMPLED_FITS -> R.string.solar_product_sampled_fits
 }
 
 private fun solarToneLabel(tone: SolarDisplayTone): Int = when (tone) {

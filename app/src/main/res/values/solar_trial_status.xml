@@ -41,4 +41,8 @@
     <string name="solar_center_limit">The center search reached its movement limit.</string>
     <string name="solar_center_no_motion">The mount moved too little or in the wrong direction. Check its rate and movement limits.</string>
     <string name="solar_center_sync_unconfirmed">The app sent the solar sync command, but the mount did not read back the expected coordinates.</string>
+    <string name="solar_hardware_delete_ser">Keep sampled FITS and delete original SER</string>
+    <string name="solar_hardware_delete_ser_hint">After each result is saved and verified, its SER is permanently deleted. The 16-bit FITS keeps one sample per slit column in every frame for later image correction. Changing the wavelength requires the original SER.</string>
+    <string name="solar_hardware_ser_delete_failed">Could not delete %1$d original SER file(s). Check the scan history for details.</string>
+    <string name="solar_product_sampled_fits">Uncorrected sampled FITS</string>
 </resources>

@@ -39,7 +39,8 @@ enum class SolarOutputProduct(val nativeMask: Int) {
     DOPPLER_PNG(512),
     HYDROGEN_CLAHE_PNG(1024),
     CALCIUM_CLAHE_PNG(2048),
-    HELIUM_CLAHE_PNG(4096);
+    HELIUM_CLAHE_PNG(4096),
+    SAMPLED_FITS(8192);
 
     val usesClahe: Boolean get() = when (this) {
         ENHANCED_PNG, HYDROGEN_CLAHE_PNG, CALCIUM_CLAHE_PNG, HELIUM_CLAHE_PNG -> true
