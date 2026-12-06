@@ -11,4 +11,5 @@
     <string name="sse_source_lost">%1$s disconnected. Using the phone.</string>
     <string name="sse_source_dismiss">Dismiss</string>
     <string name="sse_source_compass">Phone estimate · magnetic azimuth %1$.0f° · altitude %2$.0f°</string>
+    <string name="sse_source_compass_no_reading">Phone estimate · No sensor reading</string>
 </resources>

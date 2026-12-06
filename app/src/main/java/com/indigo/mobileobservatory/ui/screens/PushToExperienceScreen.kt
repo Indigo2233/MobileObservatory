@@ -75,12 +75,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import com.indigo.mobileobservatory.R
@@ -95,6 +99,7 @@ import com.indigo.mobileobservatory.camera.PhoneCameraCapability
 import com.indigo.mobileobservatory.camera.PhoneLensRole
 import com.indigo.mobileobservatory.camera.PhoneManualExposure
 import com.indigo.mobileobservatory.catalog.CatalogObject
+import com.indigo.mobileobservatory.pointing.Direction3
 import com.indigo.mobileobservatory.pointing.GuidanceProximity
 import com.indigo.mobileobservatory.pointing.MotionPhase
 import com.indigo.mobileobservatory.pointing.PhoneCaptureAttempt
@@ -1330,11 +1335,13 @@ fun PushToScreen(
                 if (targetName.isNotBlank() && (quick != null || remountChoices.isNotEmpty())) TextButton(onClick = {
                     showSettings = false; showMissed = true
                 }) { Text(stringResource(R.string.sse_missed)) }
-                currentFix?.takeIf { it.lastAbsoluteTimestampMs == null && hasMotionSample &&
-                    clockUtcMs - it.timestampMs in 0..2_000 }?.let { sensor ->
-                    Text(stringResource(R.string.sse_source_compass, sensor.azDeg, sensor.altDeg),
-                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (source.available) {
+                    // Refresh the settings readout on the existing UI tick. Freshness is checked
+                    // at read time since a sensor event can arrive after that tick.
+                    val magnetic = remember(source, clockElapsedMs, hasMotionSample) {
+                        source.recentMagneticDirection()
+                    }
+                    PhoneCompassReadout(magnetic)
                 }
                 TextButton(onClick = { showSettings = false; onCalibration() }) {
                     Text(stringResource(R.string.wf_push_calibrate))
@@ -1419,6 +1426,32 @@ fun PushToScreen(
         })
 }
 
+
+@Composable
+internal fun PhoneCompassReadout(direction: Direction3?) {
+    val angles = direction?.toAltAz()
+    val missing = stringResource(R.string.sse_source_compass_no_reading)
+    val text = if (angles == null) {
+        missing
+    } else {
+        val (altitude, azimuth) = angles
+        stringResource(R.string.sse_source_compass, azimuth, altitude)
+    }
+    val style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+    val widestReading = stringResource(R.string.sse_source_compass, 359.0, -90.0)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        // Font fallback can give Chinese text and degree signs different heights even at the
+        // same line count. Reserve the measured pixel height at this width and font scale.
+        val bounds = Constraints(maxWidth = constraints.maxWidth)
+        val heightPx = remember(widestReading, missing, style, measurer, bounds) {
+            maxOf(measurer.measure(widestReading, style, constraints = bounds).size.height,
+                measurer.measure(missing, style, constraints = bounds).size.height)
+        }
+        Text(text, Modifier.height(with(LocalDensity.current) { heightPx.toDp() }), style = style,
+            overflow = TextOverflow.Visible, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 @Composable
 internal fun PushToAdaptiveLayout(
