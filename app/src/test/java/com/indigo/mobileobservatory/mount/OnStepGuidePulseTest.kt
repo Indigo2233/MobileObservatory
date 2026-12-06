@@ -81,9 +81,49 @@ class OnStepGuidePulseTest {
         }
     }
 
-    @Test fun classicSplitRatesAndMountFaultsFailBeforeAnyMotionCommand(): Unit = runBlocking {
-        for ((model, fault) in listOf("On-Step" to 0, "On-Step" to 1, "OnStepX" to 1)) {
-            Endpoint(model = model, solarStatus = { rate -> "NpOET1${rate}${fault}#" }).use { endpoint ->
+    @Test fun classicSplitRatesUseAppTimedMotionWithDirectionalStops(): Unit = runBlocking {
+        Endpoint(solarStatus = { rate -> "Npz/EW1${rate}0#" }).use { endpoint ->
+            val controller = Lx200MountController { 100 }
+            try {
+                controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                endpoint.commands.clear()
+                for ((direction, rate) in listOf(MountDirection.WEST to MountSlewRate.RATE_16X,
+                    MountDirection.EAST to MountSlewRate.RATE_16X,
+                    MountDirection.EAST to MountSlewRate.RATE_24X)) {
+                    assertEquals(SolarSweepControl.APP, startTestSweep(controller, rate, direction))
+                    controller.stopSolarPulse(direction)
+                }
+                controller.readCoordinates()
+                assertEquals(listOf(":R6#", ":GU#", ":Mw#", ":Qw#", ":R6#", ":GU#", ":Me#", ":Qe#",
+                    ":R7#", ":GU#", ":Me#", ":Qe#",
+                    ":GR#", ":GD#"), endpoint.commands.toList())
+            } finally { controller.disconnect() }
+        }
+    }
+
+    @Test fun appTimedSweepChecksOwnershipBeforeWritingMovement(): Unit = runBlocking {
+        Endpoint(solarStatus = { rate -> "Npz/EW1${rate}0#" }).use { endpoint ->
+            val controller = Lx200MountController { 100 }
+            try {
+                controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
+                endpoint.commands.clear()
+                controller.setMoveRate(MountSlewRate.RATE_16X)
+                val status = controller.readSolarStatus(MountSlewRate.RATE_16X, allowAppTiming = true)
+                val stopped = IllegalStateException("STOP canceled the scan")
+                val result = runCatching {
+                    controller.startSolarSweep(MountDirection.WEST, 1200, status.sweepControl) { throw stopped }
+                }
+                assertEquals(stopped.message, result.exceptionOrNull()?.message)
+                controller.readCoordinates()
+                assertEquals(listOf(":R6#", ":GU#", ":GR#", ":GD#"), endpoint.commands.toList())
+            } finally { controller.disconnect() }
+        }
+    }
+
+    @Test fun mountFaultsFailBeforeAnyMotionCommand(): Unit = runBlocking {
+        for (model in listOf("On-Step", "OnStepX")) {
+            val fault = 1
+            Endpoint(model = model, solarStatus = { rate -> "Npz/EW1${rate}${fault}#" }).use { endpoint ->
                 val controller = Lx200MountController { 100 }
                 try {
                     controller.connectTcp("127.0.0.1", endpoint.port, protocol = MountProtocolType.LX200_ONSTEP)
@@ -94,9 +134,8 @@ class OnStepGuidePulseTest {
                         }.exceptionOrNull()
                         assertTrue(failure is SolarSweepFailure)
                         failure as SolarSweepFailure
-                        assertEquals(if (fault == 0) R.string.solar_trial_separate_rates
-                            else R.string.solar_trial_mount_fault, failure.messageRes)
-                        assertEquals(fault == 0, failure.offerManual)
+                        assertEquals(R.string.solar_trial_mount_fault, failure.messageRes)
+                        assertFalse(failure.offerManual)
                     }
                     assertEquals(listOf(":R6#", ":GU#", ":R6#", ":GU#"), endpoint.commands.toList())
                 } finally { controller.disconnect() }
@@ -119,10 +158,13 @@ class OnStepGuidePulseTest {
         }
     }
 
-    private suspend fun startTestSweep(controller: Lx200MountController, rate: MountSlewRate, direction: MountDirection) {
+    private suspend fun startTestSweep(controller: Lx200MountController, rate: MountSlewRate,
+        direction: MountDirection): SolarSweepControl {
         controller.setMoveRate(rate)
-        check(controller.readSolarStatus(rate).still)
-        controller.startSolarPulse(direction, 1200)
+        val status = controller.readSolarStatus(rate, allowAppTiming = true)
+        check(status.still)
+        controller.startSolarSweep(direction, 1200, status.sweepControl) {}
+        return status.sweepControl
     }
 
     @Test fun rejectedTimedPulseDoesNotFallBackToContinuousMotionOrLeaveAReply(): Unit = runBlocking {

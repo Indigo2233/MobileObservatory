@@ -1,10 +1,14 @@
 package com.indigo.mobileobservatory.solar
 
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.mount.SolarSweepFailure
 import com.indigo.mobileobservatory.recording.SERWriter
+import java.io.File
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -59,7 +63,50 @@ class SolarSlitProfileTest {
         assertEquals(SolarSlitIssue.CLIPPED, simulatedProfile(-38, reverse = false).compare(east).issue)
     }
 
+    @Test fun reportsTheFirstMissingFrameAndLengthOfAnInDiskSignalGapThroughJni() {
+        val source = simulatedSweep(shift = 0, reverse = false, missingFrame = 52)
+        val failure = assertThrows(SolarSweepFailure::class.java) {
+            SolarScanNative.trialCoverage(source, observer)
+        }
+        assertEquals(R.string.solar_trial_signal_gap, failure.messageRes)
+        assertEquals(listOf(53, 1), failure.details.toList())
+        val coverage = SolarScanNative.trialCoverage(source, observer, briefGapFrames = 1)
+        assertEquals(1, coverage.weakFrames)
+        assertEquals(15, coverage.firstDiskFrame)
+        assertEquals(85, coverage.endDiskFrame)
+    }
+
+    @Test fun liveChordMeasuresTheSpatialCenterAndRejectsAClippedProfile() {
+        fun frame(left: Int, right: Int): SolarSlitSample {
+            val source = files.newFile("chord-$left.ser")
+            val width = 128
+            val height = 12
+            val writer = SERWriter(source)
+            writer.open(width, height, PixelFormat.MONO8)
+            try {
+                val data = ByteArray(width * height) { index ->
+                    (if (index % width in left..right) 140 else 9).toByte()
+                }
+                writer.writeFrame(FrameData(data, width, height, PixelFormat.MONO8, 0, 0))
+            } finally { writer.close() }
+            return SolarScanNative.liveChord(source)
+        }
+        assertEquals(63.5, frame(28, 99).center!!, 0.001)
+        assertEquals(SolarSlitIssue.CLIPPED, frame(0, 99).issue)
+    }
+
+    private val observer = object : SolarNativeObserver {
+        override fun isCancelled() = false
+        override fun onProgress(value: Float) = Unit
+    }
+
     private fun simulatedProfile(shift: Int, reverse: Boolean): SolarSlitProfile {
+        val source = simulatedSweep(shift, reverse)
+        val coverage = SolarScanNative.trialCoverage(source, observer)
+        return SolarScanNative.slitProfile(source, coverage, observer)
+    }
+
+    private fun simulatedSweep(shift: Int, reverse: Boolean, missingFrame: Int? = null): File {
         val width = 128
         val height = 12
         val source = files.newFile("sweep-${shift}-${reverse}.ser")
@@ -71,7 +118,7 @@ class SolarSlitProfileTest {
                 val halfChord = 34 - abs(position) / 2
                 val center = 64 + position / 4 + shift
                 val bytes = ByteArray(width * height) { i ->
-                    val lit = frame in 15..84 && abs(i % width - center) <= halfChord
+                    val lit = frame != missingFrame && frame in 15..84 && abs(i % width - center) <= halfChord
                     // Change wavelength independently of the spatial displacement.
                     val intensity = if (!lit) 9 else if (i / width == (3 + abs(shift)) % height) 45 else 140
                     intensity.toByte()
@@ -81,11 +128,6 @@ class SolarSlitProfileTest {
         } finally {
             writer.close()
         }
-        val observer = object : SolarNativeObserver {
-            override fun isCancelled() = false
-            override fun onProgress(value: Float) = Unit
-        }
-        val coverage = SolarScanNative.trialCoverage(source, observer)
-        return SolarScanNative.slitProfile(source, coverage, observer)
+        return source
     }
 }

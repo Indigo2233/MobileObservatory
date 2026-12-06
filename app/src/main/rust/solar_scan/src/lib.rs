@@ -194,17 +194,29 @@ fn illuminated_columns(spectrum: &Spectrum, width: usize, height: usize) -> (usi
     (first, last.max(first))
 }
 
+#[derive(Debug, PartialEq)]
+enum SweepCoverage {
+    Complete([i32; 7]),
+    SignalGap { first_missing: u32, resumes_at: u32 },
+}
+
 fn trial_coverage(
     path: &Path,
+    brief_gap_frames: u32,
     progress: impl FnMut(f32) -> bool,
-) -> Result<[i32; 6], mjsolex::Error> {
-    measure_sweep(SerReader::open(File::open(path)?)?, progress)
+) -> Result<SweepCoverage, mjsolex::Error> {
+    measure_sweep(
+        SerReader::open(File::open(path)?)?,
+        brief_gap_frames,
+        progress,
+    )
 }
 
 fn measure_sweep<R: std::io::Read + std::io::Seek>(
     mut reader: SerReader<R>,
+    brief_gap_frames: u32,
     mut progress: impl FnMut(f32) -> bool,
-) -> Result<[i32; 6], mjsolex::Error> {
+) -> Result<SweepCoverage, mjsolex::Error> {
     let header = reader.header();
     let count = header.frames.min(64);
     if count < 16 || header.trimmed || header.color != mjsolex::ColorMode::Mono {
@@ -244,11 +256,7 @@ fn measure_sweep<R: std::io::Read + std::io::Seek>(
         .iter()
         .rposition(on_disk)
         .ok_or(mjsolex::Error::NoLine)?;
-    if first < 2
-        || last + 2 >= windows.len()
-        || last - first < 3
-        || !windows[first..=last].iter().all(on_disk)
-    {
+    if first < 2 || last + 2 >= windows.len() || last - first < 3 {
         return Err(mjsolex::Error::InvalidSer(
             "sweep needs continuous disk coverage and blank sky at both ends",
         ));
@@ -257,6 +265,7 @@ fn measure_sweep<R: std::io::Read + std::io::Seek>(
     let mut right = 0;
     let mut first_disk = None;
     let mut end_disk = 0;
+    let mut weak_frames = 0;
     let blank = Spectrum::average_range(&mut reader, 0..windows[first - 1].1, |_| progress(0.5))?;
     let mut background_columns = vec![0.0_f64; header.width];
     for row in blank.pixels().chunks_exact(header.width) {
@@ -274,25 +283,27 @@ fn measure_sweep<R: std::io::Read + std::io::Seek>(
         for (column, background) in columns.iter_mut().zip(&background_columns) {
             *column -= background;
         }
-        let threshold = (0.12 * columns.iter().copied().fold(0.0_f64, f64::max))
-            .max(header.height as f64 * 256.0);
-        // The first and last bright windows can straddle a limb. Their interiors
-        // are resolved below by checking continuity between actual bright frames.
-        if let Some(a) = columns.iter().position(|&value| value > threshold) {
+        // Require signal on adjacent spatial columns. A transient isolated column
+        // can occur even in blank sky and cannot define a limb or dominate the peak.
+        let runs = columns.windows(3).map(|run| run[0].min(run[1]).min(run[2]));
+        let threshold =
+            (0.12 * runs.clone().fold(0.0_f64, f64::max)).max(header.height as f64 * 256.0);
+        let mut bright = runs.enumerate().filter(|&(_, value)| value > threshold);
+        if let Some((a, _)) = bright.next() {
             if first_disk.is_some() && frame != end_disk {
-                return Err(mjsolex::Error::InvalidSer(
-                    "sweep lost usable signal inside the disk",
-                ));
+                let gap = frame - end_disk;
+                if gap > brief_gap_frames || weak_frames + gap > brief_gap_frames * 3 {
+                    return Ok(SweepCoverage::SignalGap {
+                        first_missing: end_disk,
+                        resumes_at: frame,
+                    });
+                }
+                weak_frames += gap;
             }
             first_disk.get_or_insert(frame);
             end_disk = frame + 1;
             left = left.min(a);
-            right = right.max(
-                columns
-                    .iter()
-                    .rposition(|&value| value > threshold)
-                    .unwrap(),
-            );
+            right = right.max(bright.next_back().map_or(a, |(x, _)| x) + 2);
         }
     }
     if !progress(1.0) {
@@ -302,14 +313,15 @@ fn measure_sweep<R: std::io::Read + std::io::Seek>(
     if right <= left || first_disk > windows[first].1 || end_disk < windows[last].0 {
         return Err(mjsolex::Error::NoLine);
     }
-    Ok([
+    Ok(SweepCoverage::Complete([
         header.frames as i32,
         header.width as i32,
         first_disk as i32,
         end_disk as i32,
         left as i32,
         right as i32,
-    ])
+        weak_frames as i32,
+    ]))
 }
 
 fn trace_quality(
@@ -999,6 +1011,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
     mut env: JNIEnv,
     _class: JClass,
     source: JString,
+    brief_gap_frames: i32,
     observer: JObject,
 ) -> jobject {
     let path = match env.get_string(&source) {
@@ -1011,16 +1024,50 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge
     };
     let result = {
         let mut callback = observer_callback(&env, &observer, cancel, progress);
-        trial_coverage(&path, &mut callback)
+        trial_coverage(&path, brief_gap_frames.clamp(0, 32) as u32, &mut callback)
     };
-    match result {
-        Ok(values) => match env.new_int_array(values.len() as i32).and_then(|array| {
-            env.set_int_array_region(&array, 0, &values)?;
-            Ok(array)
-        }) {
-            Ok(array) => array.into_raw(),
-            Err(error) => throw_java(&mut env, error.to_string()),
-        },
+    // Seven values carry the coverage; two carry the missing span [first, end).
+    let values = match result {
+        Ok(SweepCoverage::Complete(values)) => values.to_vec(),
+        Ok(SweepCoverage::SignalGap {
+            first_missing,
+            resumes_at,
+        }) => vec![first_missing as i32, resumes_at as i32],
+        Err(error) => return throw_java(&mut env, error.to_string()),
+    };
+    match env.new_int_array(values.len() as i32).and_then(|array| {
+        env.set_int_array_region(&array, 0, &values)?;
+        Ok(array)
+    }) {
+        Ok(array) => array.into_raw(),
+        Err(error) => throw_java(&mut env, error.to_string()),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_solar_NativeSolarBridge_liveChord(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+) -> jobject {
+    let path = match env.get_string(&source) {
+        Ok(value) => PathBuf::from(String::from(value)),
+        Err(error) => return throw_java(&mut env, error.to_string()),
+    };
+    let result = File::open(path)
+        .map_err(mjsolex::Error::from)
+        .and_then(SerReader::open)
+        .and_then(slit::live_chord);
+    let values = match result {
+        Ok(Ok((left, right))) => [0., left, right],
+        Ok(Err(issue)) => [issue as i32 as f64, 0., 0.],
+        Err(error) => return throw_java(&mut env, error.to_string()),
+    };
+    match env.new_double_array(3).and_then(|array| {
+        env.set_double_array_region(&array, 0, &values)?;
+        Ok(array)
+    }) {
+        Ok(array) => array.into_raw(),
         Err(error) => throw_java(&mut env, error.to_string()),
     }
 }
@@ -1182,6 +1229,18 @@ mod sweep_tests {
         end: usize,
         clipped: bool,
         dim_frame: Option<u8>,
+        sky_spike: bool,
+    ) -> SerReader<Cursor<Vec<u8>>> {
+        sweep_ser_with_gap(first, end, clipped, dim_frame, sky_spike, 1)
+    }
+
+    fn sweep_ser_with_gap(
+        first: usize,
+        end: usize,
+        clipped: bool,
+        dim_frame: Option<u8>,
+        sky_spike: bool,
+        gap: usize,
     ) -> SerReader<Cursor<Vec<u8>>> {
         let mut bytes = vec![0; 178];
         bytes[..14].copy_from_slice(b"LUCAM-RECORDER");
@@ -1197,8 +1256,10 @@ mod sweep_tests {
             };
             for _ in 0..8 {
                 bytes.extend((0..40).map(|x| {
-                    if active && columns.contains(&x) {
-                        if frame == 300 {
+                    if sky_spike && frame == end + 4 && x == 12 {
+                        200
+                    } else if active && columns.contains(&x) {
+                        if (300..300 + gap).contains(&frame) {
                             dim_frame.unwrap_or(90)
                         } else {
                             90
@@ -1215,19 +1276,21 @@ mod sweep_tests {
     #[test]
     fn measures_slit_margins_with_camera_black_level() {
         assert_eq!(
-            measure_sweep(sweep_ser(80, 560, false, None), |_| true).unwrap(),
-            [640, 40, 80, 560, 8, 31],
+            measure_sweep(sweep_ser(80, 560, false, None, false), 0, |_| true).unwrap(),
+            SweepCoverage::Complete([640, 40, 80, 560, 8, 31, 0]),
         );
-        let clipped = measure_sweep(sweep_ser(80, 560, true, None), |_| true).unwrap();
-        assert_eq!(clipped[4], 0);
+        assert_eq!(
+            measure_sweep(sweep_ser(80, 560, true, None, false), 0, |_| true).unwrap(),
+            SweepCoverage::Complete([640, 40, 80, 560, 0, 31, 0]),
+        );
     }
 
     #[test]
     fn rejects_missing_blank_sky_and_checks_cancel() {
-        assert!(measure_sweep(sweep_ser(0, 560, false, None), |_| true).is_err());
-        assert!(measure_sweep(sweep_ser(80, 640, false, None), |_| true).is_err());
+        assert!(measure_sweep(sweep_ser(0, 560, false, None, false), 0, |_| true).is_err());
+        assert!(measure_sweep(sweep_ser(80, 640, false, None, false), 0, |_| true).is_err());
         assert!(matches!(
-            measure_sweep(sweep_ser(80, 560, false, None), |_| false),
+            measure_sweep(sweep_ser(80, 560, false, None, false), 0, |_| false),
             Err(mjsolex::Error::Cancelled)
         ));
     }
@@ -1235,7 +1298,40 @@ mod sweep_tests {
     #[test]
     fn rejects_dark_or_ambiguous_frames_inside_the_disk() {
         for intensity in [10, 11] {
-            assert!(measure_sweep(sweep_ser(80, 560, true, Some(intensity)), |_| true).is_err());
+            assert_eq!(
+                measure_sweep(sweep_ser(80, 560, true, Some(intensity), false), 0, |_| {
+                    true
+                })
+                .unwrap(),
+                SweepCoverage::SignalGap {
+                    first_missing: 300,
+                    resumes_at: 301
+                },
+            );
         }
+    }
+
+    #[test]
+    fn ignores_an_isolated_column_after_the_sweep() {
+        assert_eq!(
+            measure_sweep(sweep_ser(80, 560, false, None, true), 0, |_| true).unwrap(),
+            SweepCoverage::Complete([640, 40, 80, 560, 8, 31, 0]),
+        );
+    }
+
+    #[test]
+    fn accepts_twelve_dim_frames_only_when_the_cadence_budget_covers_them() {
+        let sweep = || sweep_ser_with_gap(80, 560, false, Some(10), false, 12);
+        assert_eq!(
+            measure_sweep(sweep(), 18, |_| true).unwrap(),
+            SweepCoverage::Complete([640, 40, 80, 560, 8, 31, 12]),
+        );
+        assert_eq!(
+            measure_sweep(sweep(), 10, |_| true).unwrap(),
+            SweepCoverage::SignalGap {
+                first_missing: 300,
+                resumes_at: 312
+            },
+        );
     }
 }

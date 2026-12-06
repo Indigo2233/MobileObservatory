@@ -5,6 +5,7 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.SOLAR_SLIT_PULSE_MS
 import com.indigo.mobileobservatory.mount.SolarMountMotion
 import com.indigo.mobileobservatory.solar.SOLAR_EAST_OR_WEST_START
+import com.indigo.mobileobservatory.solar.SOLAR_START_NORTH_LIMIT
 import com.indigo.mobileobservatory.solar.SOLAR_ENDPOINT_TOLERANCE
 import com.indigo.mobileobservatory.solar.SolarPoint
 import com.indigo.mobileobservatory.solar.SolarTrialMotion
@@ -31,11 +32,9 @@ internal class SolarSlitMotion(
     private val checkCamera: () -> Unit
 ) {
     suspend fun <T> probe(trial: SolarTrialMotion, collectShifted: suspend () -> T): SolarSlitProbe<T> {
-        val before = atEndpoint(trial.start)
+        val before = readStationaryPoint()
+        requireProbeStart(before, trial)
         val expectedReturn = trial.end.north + before.north - trial.start.north
-        if (abs(before.north - trial.start.north) > RETURN_TOLERANCE ||
-            maxOf(before.north, expectedReturn) + 18.0 > 600.0)
-            throw SolarSlitMotionFailure(R.string.solar_slit_motion_start)
         val pulseMs = SOLAR_SLIT_PULSE_MS.last
         val shifted = pulse(before, pulseMs) { onProbePositionUncertain(true) }
         val northArcsec = shifted.north - before.north
@@ -102,11 +101,6 @@ internal class SolarSlitMotion(
         return readPoint()
     }
 
-    private fun atEndpoint(point: SolarPoint, anchor: SolarPoint): Boolean =
-        abs(point.west) in SOLAR_EAST_OR_WEST_START && abs(point.north) <= 600.0 &&
-            abs(point.west - anchor.west) <= SOLAR_ENDPOINT_TOLERANCE &&
-            abs(point.north - anchor.north) <= MAX_ENDPOINT_OFFSET
-
     private suspend fun atEndpoint(anchor: SolarPoint): SolarPoint {
         val point = readStationaryPoint()
         if (!atEndpoint(point, anchor))
@@ -154,6 +148,20 @@ internal class SolarSlitMotion(
     companion object {
         private const val RETURN_TOLERANCE = 3.0 // arcsec
         private const val MAX_ENDPOINT_OFFSET = 24.0 // inside the scan's existing 30 arcsec corridor
+
+        private fun atEndpoint(point: SolarPoint, anchor: SolarPoint): Boolean =
+            abs(point.west) in SOLAR_EAST_OR_WEST_START && abs(point.north) <= SOLAR_START_NORTH_LIMIT &&
+                abs(point.west - anchor.west) <= SOLAR_ENDPOINT_TOLERANCE &&
+                abs(point.north - anchor.north) <= MAX_ENDPOINT_OFFSET
+
+        fun requireProbeStart(point: SolarPoint, trial: SolarTrialMotion) {
+            if (!atEndpoint(point, trial.start))
+                throw SolarSlitMotionFailure(R.string.solar_slit_motion_endpoint)
+            val offset = point.north - trial.start.north
+            if (abs(offset) > RETURN_TOLERANCE ||
+                maxOf(point.north, trial.end.north + offset) + 18.0 > SOLAR_START_NORTH_LIMIT)
+                throw SolarSlitMotionFailure(R.string.solar_slit_motion_start)
+        }
 
         /** Positive milliseconds mean north. Null means that a single bounded correction is unsuitable. */
         fun planCorrection(residualPx: Double, responsePx: Double, probeMs: Int): Int? {

@@ -11,6 +11,8 @@ import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.media.SolarPngGallery
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.PrecisionGotoMath
+import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepFailure
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
@@ -46,6 +48,7 @@ import com.indigo.mobileobservatory.solar.NativeSolarPreview
 import com.indigo.mobileobservatory.solar.SolarRoi
 import com.indigo.mobileobservatory.solar.SolarPoint
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
+import com.indigo.mobileobservatory.solar.findSolarCenter
 import com.indigo.mobileobservatory.solar.reverseSolar
 import com.indigo.mobileobservatory.util.FileLogger
 import java.io.File
@@ -61,14 +64,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 internal enum class SolarHistoryAction { TRASH, RESTORE, DELETE }
+
+internal const val SOLAR_MOUNT_TEST_MS = 10_000L
 
 data class SolarScanUiState(
     val files: List<VideoFileInfo> = emptyList(),
@@ -92,6 +100,8 @@ data class SolarScanUiState(
     val currentDirection: SolarScanDirection? = null,
     val completedLegs: Int = 0,
     val hardwareActive: Boolean = false,
+    val mountTesting: Boolean = false,
+    val appTimedSweep: Boolean = false,
     val trialMoving: Boolean = false,
     val manualTrialPreparing: Boolean = false,
     val manualTrialRecording: Boolean = false,
@@ -196,9 +206,9 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         launchHardware(1) { observer, _ ->
             _state.update { it.copy(currentDirection = direction.scanDirection()) }
             val key = camera.solarCaptureKey()
-            _trials.update { trials -> trials.filter { it.motion.direction != direction } }
             camera.withSolarMount { mount ->
-                val setup = SolarCaptureSetup(key, mount.revision, mount.rate, mount.pier)
+                _state.update { it.copy(appTimedSweep = mount.sweepControl == SolarSweepControl.APP) }
+                val setup = SolarCaptureSetup(key, mount.revision, mount.rate, mount.pier, mount.sweepControl)
                 if (calibratedSetup != setup) _trials.value = emptyList()
                 calibratedSetup = setup
                 val result = SolarHardwareCapture(camera, setup, mount, ::inspectSweepSpectrum).capture(
@@ -213,10 +223,116 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     publishSlit(profile.report(0, direction, profile, SolarSlitStatus.REFERENCE)
                         .copy(sourceName = result.file.name))
                 }
-                _trials.update { it + result }
+                _trials.update { previous -> previous.filter { it.motion.direction != direction } + result }
                 _state.update { it.copy(completedLegs = 1) }
             }
             getApplication<Application>().getString(R.string.solar_hardware_trial_saved)
+        }
+    }
+
+    internal fun testMountMotion(camera: CameraViewModel, direction: MountDirection) {
+        require(direction == MountDirection.EAST || direction == MountDirection.WEST)
+        if (_state.value.manualTrialPreparing || camera.mountBusy.value || camera.mountMotionState.value.isActive) return
+        launchHardware(0, mountTest = true) { _, _ ->
+            val app = getApplication<Application>()
+            val directionLabel = app.getString(if (direction == MountDirection.WEST) R.string.solar_mount_test_west
+                else R.string.solar_mount_test_east)
+            var result = ""
+            camera.withSolarMount { mount ->
+                _state.update { it.copy(appTimedSweep = mount.sweepControl == SolarSweepControl.APP) }
+                mount.prepare()
+                val start = mount.read()
+                val duration = runTimedSolarSweep(
+                    mount, direction, SOLAR_MOUNT_TEST_MS, finishTrial = null, elapsedRealtime = SystemClock::elapsedRealtime,
+                    message = { app.getString(it) }, beforeStart = {},
+                    onMoving = { _state.update { it.copy(message = directionLabel) } }, monitorMotion = {}
+                )
+                _state.update { it.copy(phase = SolarScanPhase.SETTLING, message = null) }
+                check(awaitSolarMountStop(mount)) { app.getString(R.string.solar_trial_stop_unconfirmed) }
+                val distance = PrecisionGotoMath.angularSeparationDeg(start, mount.read()) * 3_600.0
+                FileLogger.i("SolarScan", "Mount test: direction=$direction rate=R${mount.rate.mountRate.index} " +
+                    "control=${mount.sweepControl} durationMs=$duration travelArcsec=$distance")
+                result = app.getString(R.string.solar_mount_test_result, directionLabel, mount.rate.mountRate.index,
+                    duration / 1_000.0, distance)
+            }
+            result
+        }
+    }
+
+    internal fun centerSun(camera: CameraViewModel) {
+        if (_state.value.manualTrialPreparing || camera.mountBusy.value || camera.mountMotionState.value.isActive) return
+        launchHardware(0) { _, _ ->
+            val app = getApplication<Application>()
+            val key = camera.solarCaptureKey()
+            val source = File.createTempFile("solar-center-", ".ser", app.cacheDir)
+            try {
+                camera.withSolarMount { mount ->
+                    mount.prepare()
+                    _state.update { it.copy(appTimedSweep = mount.sweepControl == SolarSweepControl.APP,
+                        phase = SolarScanPhase.MOVING_TO_START,
+                        message = app.getString(R.string.solar_center_find_limbs)) }
+                    val origin = SolarPoint.from(mount.read(), Instant.now())
+                    suspend fun offset(): SolarPoint = SolarPoint.from(mount.read(), Instant.now()).let {
+                        SolarPoint(it.west - origin.west, it.north - origin.north)
+                    }.also {
+                        if (abs(it.west) > 2_650 || abs(it.north) > 750)
+                            throw SolarSweepFailure(R.string.solar_center_limit)
+                    }
+                    val speed = mutableMapOf<MountDirection, Double>()
+                    val positioning = mount.copy(start = mount.startPositioning)
+                    val located = withTimeoutOrNull(240_000) {
+                        findSolarCenter(::offset, move = { direction, distance ->
+                            val ra = direction == MountDirection.WEST || direction == MountDirection.EAST
+                            val sign = if (direction == MountDirection.WEST || direction == MountDirection.NORTH) 1 else -1
+                            fun axis(point: SolarPoint) = if (ra) point.west else point.north
+                            val start = axis(offset())
+                            var remaining = distance
+                            for (attempt in 0..9) {
+                                if (abs(remaining) <= 12.0) break
+                                check(camera.solarCaptureKey() == key)
+                                val actualDirection = if (remaining > 0) direction else when (direction) {
+                                    MountDirection.EAST -> MountDirection.WEST
+                                    MountDirection.WEST -> MountDirection.EAST
+                                    MountDirection.NORTH -> MountDirection.SOUTH
+                                    MountDirection.SOUTH -> MountDirection.NORTH
+                                }
+                                val before = axis(offset())
+                                val estimate = speed[actualDirection]
+                                val ms = (abs(remaining) / (estimate ?: 0.35)).roundToInt()
+                                    .coerceIn(30, if (estimate == null) 240 else 1_600)
+                                val elapsed = runTimedSolarSweep(positioning, actualDirection, ms.toLong(), null,
+                                    SystemClock::elapsedRealtime, { app.getString(it) }, {}, {},
+                                    monitorMotion = {
+                                        while (true) {
+                                            offset()
+                                            delay(100)
+                                        }
+                                    })
+                                check(awaitSolarMountStop(mount)) { app.getString(R.string.solar_trial_stop_unconfirmed) }
+                                val after = axis(offset())
+                                val moved = (after - before) * sign * if (remaining > 0) 1 else -1
+                                if (moved < -8.0 || (attempt >= 2 && moved < 1.0))
+                                    throw SolarSweepFailure(R.string.solar_center_no_motion)
+                                if (moved >= 3.0) speed[actualDirection] = moved / elapsed.coerceAtLeast(1)
+                                remaining = distance - (after - start) * sign
+                            }
+                            if (abs(remaining) > 20.0) throw SolarSweepFailure(R.string.solar_center_no_motion)
+                        }, sample = { camera.readSolarChord(key, source) }, onDeclination = {
+                            _state.update { it.copy(message = app.getString(R.string.solar_center_find_dec)) }
+                        })
+                        true
+                    }
+                    if (located != true) throw SolarSweepFailure(R.string.solar_center_limit)
+                    currentCoroutineContext().ensureActive()
+                    check(camera.solarCaptureKey() == key)
+                    calibratedSetup = null
+                    _trials.value = emptyList()
+                    mount.syncSun()
+                }
+            } finally {
+                source.delete()
+            }
+            app.getString(R.string.solar_center_synced)
         }
     }
 
@@ -296,13 +412,24 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             val key = camera.solarCaptureKey()
             val captures = mutableListOf<RecordedSolarLeg>()
             camera.withSolarMount { mount ->
-                check(setup == SolarCaptureSetup(key, mount.revision, mount.rate, mount.pier)) {
+                check(setup == SolarCaptureSetup(key, mount.revision, mount.rate, mount.pier, mount.sweepControl)) {
                     "The capture or mount configuration changed. Repeat both trials."
                 }
+                check(mount.sweepControl != SolarSweepControl.APP || current.slitMode != SolarSlitMode.AUTO) {
+                    getApplication<Application>().getString(R.string.solar_trial_app_timing_slit_mode)
+                }
+                check(current.slitMode == SolarSlitMode.AUTO || pair[0].motion.canReturnTo(pair[1].motion) &&
+                    pair[1].motion.canReturnTo(pair[0].motion)) {
+                    getApplication<Application>().getString(R.string.solar_trial_pair_time)
+                }
+                _state.update { it.copy(appTimedSweep = mount.sweepControl == SolarSweepControl.APP) }
                 val position = SolarPoint.from(mount.read(), Instant.now())
-                var next = checkNotNull(pair.find { it.motion.matchesStart(position) }) {
+                val startingTrial = checkNotNull(pair.find { it.motion.matchesStart(position) }) {
                     "Manually return to either calibrated starting position."
-                }.motion.direction
+                }
+                if (current.slitMode == SolarSlitMode.AUTO)
+                    SolarSlitMotion.requireProbeStart(position, startingTrial.motion)
+                var next = startingTrial.motion.direction
                 val capture = SolarHardwareCapture(camera, setup, mount, ::inspectSweepSpectrum)
                 val reserve = pair.maxOf { it.file.length() }
                 check(reserve > 0 && pair.all { it.file.isFile }) {
@@ -314,10 +441,12 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 suspend fun record(direction: MountDirection): SolarCapturedSweep {
                     val motion = pair.first { it.motion.direction == direction }.motion
+                    val returnStart = pair.first { it.motion.direction != direction }.motion.start
                     _state.update { it.copy(phase = SolarScanPhase.RECORDING, currentDirection = direction.scanDirection()) }
                     return capture.capture(direction, motion, null, onMoving = {},
                         onSettling = { _state.update { it.copy(phase = SolarScanPhase.SETTLING) } },
-                        onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } })
+                        onChecking = { _state.update { it.copy(phase = SolarScanPhase.ANALYZING) } },
+                        targetWest = if (current.slitMode == SolarSlitMode.AUTO) motion.end.west else returnStart.west)
                 }
                 val pendingReports = mutableListOf<SolarSlitReport>()
                 val slit = if (current.slitMode == SolarSlitMode.OFF) null else SolarSlitSession(
@@ -391,11 +520,11 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     val motion = sweep.motion
                     val coverage = sweep.coverage
                     File(staging, "coverage.txt").writeText(
-                        "${sweep.file.name} ${motion.direction} ${motion.motionMs} ms " +
+                        "${sweep.file.name} ${motion.direction} ${motion.motionMs} ms control=${setup.sweepControl} " +
                             "start=${motion.start} end=${motion.end} " +
                             "diskFrames=[${coverage.firstDiskFrame},${coverage.endDiskFrame}) " +
                             "diskCrossingMs=${sweep.timing.diskCrossingMs} fps=${sweep.timing.framesPerSecond} " +
-                            "left=${coverage.leftMargin} px right=${coverage.rightMargin} px",
+                            "left=${coverage.leftMargin} px right=${coverage.rightMargin} px weakFrames=${coverage.weakFrames}",
                         Charsets.UTF_8
                     )
                     currentCoroutineContext().ensureActive()
@@ -460,12 +589,15 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun launchHardware(count: Int, manualTrial: Boolean = false, run: suspend (SolarNativeObserver, AtomicBoolean) -> String) {
-        if (_state.value.busy || operation?.isCompleted == false || repository == null) return
-        _state.update { it.copy(busy = true, hardwareActive = true, message = null, progress = 0f,
+    private fun launchHardware(count: Int, manualTrial: Boolean = false, mountTest: Boolean = false,
+        run: suspend (SolarNativeObserver, AtomicBoolean) -> String) {
+        if (_state.value.busy || operation?.isCompleted == false || (!mountTest && repository == null)) return
+        _state.update { it.copy(busy = true, hardwareActive = true, mountTesting = mountTest, message = null, progress = 0f,
             phase = SolarScanPhase.PREFLIGHT, currentLeg = 1, totalLegs = count, completedLegs = 0,
-            currentDirection = null, slitTracking = null, slitHistory = emptyList(),
-            lastManualTrialFile = null, manualTrialPreparing = false, manualTrialRecording = false) }
+            currentDirection = null, slitTracking = it.slitTracking.takeIf { mountTest },
+            slitHistory = if (mountTest) it.slitHistory else emptyList(),
+            lastManualTrialFile = it.lastManualTrialFile.takeIf { mountTest },
+            manualTrialPreparing = false, manualTrialRecording = false) }
         operation = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val job = checkNotNull(coroutineContext[Job])
             val app = getApplication<Application>()
@@ -474,20 +606,26 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             fun failureMessage(message: String) = if (probePositionUncertain.get())
                 "$message\n${app.getString(R.string.solar_slit_check_position_hint)}" else message
             try {
-                startupMaintenance.join()
+                if (!mountTest) startupMaintenance.join()
                 val message = run(operationObserver(job) { }, probePositionUncertain)
                 _state.update { it.copy(phase = SolarScanPhase.COMPLETED, message = message, progress = 1f) }
             } catch (_: CancellationException) {
                 _state.update { it.copy(phase = SolarScanPhase.CANCELLED,
-                    message = failureMessage(app.getString(R.string.solar_hardware_cancelled))) }
+                    message = failureMessage(app.getString(if (mountTest) R.string.solar_mount_test_cancelled
+                        else R.string.solar_hardware_cancelled))) }
             } catch (error: Exception) {
-                FileLogger.e("SolarScan", if (manualTrial) "Manual trial failed" else "Timed scan failed", error)
+                FileLogger.e("SolarScan", when {
+                    mountTest -> "Mount test failed"
+                    manualTrial -> "Manual trial failed"
+                    else -> "Timed scan failed"
+                }, error)
                 val reason = when (error) {
                     is SolarSweepFailure -> app.getString(error.messageRes, *error.details)
                     is SolarSlitMotionFailure -> app.getString(error.reason)
                     else -> error.message.orEmpty()
                 }
                 val message = when {
+                    mountTest -> app.getString(R.string.solar_mount_test_failed, reason)
                     (error as? SolarSweepFailure)?.offerManual == true -> reason
                     manualTrial -> app.getString(R.string.solar_trial_manual_failed, reason)
                     else -> app.getString(R.string.solar_hardware_failed, reason)
@@ -496,10 +634,11 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     message = failureMessage(message)) }
             } finally {
                 try {
-                    runCatching { refreshInternal() }
+                    if (!mountTest) runCatching { refreshInternal() }
                 } finally {
                     trialFinish = null
-                    _state.update { it.copy(busy = false, hardwareActive = false, trialMoving = false,
+                    _state.update { it.copy(busy = false, hardwareActive = false, mountTesting = false,
+                        appTimedSweep = false, trialMoving = false,
                         manualTrialRecording = false) }
                 }
             }

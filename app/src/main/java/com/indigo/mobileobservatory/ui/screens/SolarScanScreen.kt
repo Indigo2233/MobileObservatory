@@ -103,6 +103,7 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountTrackingRate
+import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
@@ -364,11 +365,18 @@ private fun HardwareScanTab(
         else -> null
     }
     val failed = !demonstration && state.phase == SolarScanPhase.FAILED && !state.hardwareActive
-    val paired = trials.size == 2 && trials[0].motion.pairsWith(trials[1].motion)
+    val pairOffset = if (trials.size == 2) trials[0].motion.pairOffset(trials[1].motion) else null
+    val paired = pairOffset != null && trials[0].motion.pairsWith(trials[1].motion)
     var countText by rememberSaveable { mutableStateOf("2") }
     val count = countText.toIntOrNull()?.takeIf { it in SOLAR_REPEAT_SWEEP_COUNTS }
-    val canRepeat = timedBlocker == null && paired && count != null && state.reconstructionSettings.hasRequiredDispersion
+    val appTimedRepeat = paired && trials.first().sweepControl == SolarSweepControl.APP
+    val slitModeBlocksRepeat = appTimedRepeat && state.slitMode == SolarSlitMode.AUTO
+    val returnExceedsTime = paired && state.slitMode != SolarSlitMode.AUTO &&
+        (!trials[0].motion.canReturnTo(trials[1].motion) || !trials[1].motion.canReturnTo(trials[0].motion))
+    val canRepeat = timedBlocker == null && paired && count != null && !slitModeBlocksRepeat && !returnExceedsTime &&
+        state.reconstructionSettings.hasRequiredDispersion
     var confirm by rememberSaveable { mutableStateOf(false) }
+    var confirmCenter by rememberSaveable { mutableStateOf(false) }
     val setupScroll = rememberScrollState()
     val activeScroll = rememberScrollState()
     val landscapeSetupScroll = rememberScrollState()
@@ -416,7 +424,14 @@ private fun HardwareScanTab(
         if (demonstration && demoPhase == SolarDemoPhase.TIMED) {
             Button(onClick = { onDemoPhase(SolarDemoPhase.READY) }) { Text(stringResource(R.string.solar_hardware_finish)) }
         } else if (state.hardwareActive && !manualRecording && !demonstration) {
-            TaskStatusCard(state, hardware = true)
+            if (state.mountTesting) {
+                Text(state.message ?: stringResource(if (state.phase == SolarScanPhase.PREFLIGHT)
+                    R.string.solar_mount_test else solarPhaseLabel(state.phase)))
+            } else {
+                TaskStatusCard(state, hardware = true)
+                state.message?.takeIf { state.phase == SolarScanPhase.MOVING_TO_START }?.let { Text(it) }
+            }
+            if (state.appTimedSweep) Text(stringResource(R.string.solar_trial_app_timing_notice))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = viewModel::cancel) { Text(stringResource(R.string.solar_scan_stop)) }
                 if (state.trialMoving) {
@@ -469,6 +484,12 @@ private fun HardwareScanTab(
                     },
                     timedSetup = {
                         mountSetup()
+                        if (!demonstration) {
+                            TextButton(onClick = { confirmCenter = true },
+                                enabled = timedBlocker == null && mountCapabilities.sync) {
+                                Text(stringResource(R.string.solar_center_action))
+                            }
+                        }
                     }
                 )
                 state.lastManualTrialFile?.takeUnless { demonstration }?.let { file ->
@@ -477,6 +498,21 @@ private fun HardwareScanTab(
                     }
                 }
                 if (timedExpanded && !demonstration) {
+                    Text(stringResource(R.string.solar_mount_test), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.solar_mount_test_hint), style = MaterialTheme.typography.bodySmall)
+                    if (recording || finalizing) {
+                        Text(stringResource(R.string.solar_trial_recording_busy), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val testEnabled = mountSetupBlocker == null && !state.busy && !mountBusy && !motion.isActive &&
+                            !recording && !finalizing
+                        TextButton(enabled = testEnabled, onClick = { viewModel.testMountMotion(camera, MountDirection.WEST) }) {
+                            Text(stringResource(R.string.solar_mount_test_west))
+                        }
+                        TextButton(enabled = testEnabled, onClick = { viewModel.testMountMotion(camera, MountDirection.EAST) }) {
+                            Text(stringResource(R.string.solar_mount_test_east))
+                        }
+                    }
                     trials.forEach { trial ->
                         Text(stringResource(
                             R.string.solar_hardware_trial_summary,
@@ -487,7 +523,12 @@ private fun HardwareScanTab(
                             trial.coverage.rightMargin
                         ))
                     }
-                    if (!paired) Text(stringResource(R.string.solar_hardware_pair_required))
+                    if (!paired) Text(if (pairOffset == null) stringResource(R.string.solar_hardware_pair_required)
+                        else stringResource(R.string.solar_trial_pair_offset, pairOffset.west / 60.0, pairOffset.north / 60.0))
+                    if (paired && timedBlocker != null) Text(stringResource(timedBlocker), color = MaterialTheme.colorScheme.error)
+                    val weakFrames = trials.sumOf { it.coverage.weakFrames }
+                    if (weakFrames > 0) Text(stringResource(R.string.solar_trial_short_signal_note, weakFrames),
+                        style = MaterialTheme.typography.bodySmall)
                     if (paired) {
                         OutlinedTextField(
                             value = countText,
@@ -520,6 +561,12 @@ private fun HardwareScanTab(
                     if (!state.reconstructionSettings.hasRequiredDispersion) {
                         Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
                     }
+                    if (slitModeBlocksRepeat) {
+                        Text(stringResource(R.string.solar_trial_app_timing_slit_mode), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (returnExceedsTime) {
+                        Text(stringResource(R.string.solar_trial_pair_time), color = MaterialTheme.colorScheme.error)
+                    }
                     Button(onClick = { confirm = true }, enabled = canRepeat) {
                         Text(stringResource(R.string.solar_hardware_auto))
                     }
@@ -551,6 +598,20 @@ private fun HardwareScanTab(
             }
         }
     }
+    if (confirmCenter) {
+        AlertDialog(
+            onDismissRequest = { confirmCenter = false },
+            title = { Text(stringResource(R.string.solar_center_action)) },
+            text = { Text(stringResource(R.string.solar_center_confirm)) },
+            confirmButton = {
+                TextButton(enabled = timedBlocker == null && mountCapabilities.sync, onClick = {
+                    confirmCenter = false
+                    viewModel.centerSun(camera)
+                }) { Text(stringResource(R.string.solar_center_action)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmCenter = false }) { Text(stringResource(android.R.string.cancel)) } }
+        )
+    }
     if (confirm && count != null) {
         AlertDialog(
             onDismissRequest = { confirm = false },
@@ -558,6 +619,7 @@ private fun HardwareScanTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.solar_hardware_confirm, count))
+                    if (appTimedRepeat) Text(stringResource(R.string.solar_trial_app_timing_notice))
                     if (state.slitMode == SolarSlitMode.AUTO) Text(stringResource(R.string.solar_slit_auto_hint))
                 }
             },
@@ -623,6 +685,7 @@ private fun SolarTrialMountSetup(
             Text(stringResource(R.string.solar_hardware_set_tracking))
         }
     }
+    Text(stringResource(R.string.solar_trial_manual_rate), style = MaterialTheme.typography.bodySmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (option in SolarSweepRate.entries) {
             FilterChip(selected = rate == option.mountRate, enabled = enabled,

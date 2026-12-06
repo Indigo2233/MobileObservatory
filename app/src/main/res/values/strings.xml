@@ -1166,7 +1166,7 @@
     <string name="solar_trial_timed_options">Timed trials and sweep calibration</string>
     <string name="solar_trial_options_expanded">Expanded</string>
     <string name="solar_trial_options_collapsed">Collapsed</string>
-    <string name="solar_trial_timed_hint">You can start a timed trial without a manual recording. Position the slit just outside the starting limb, then choose a direction. When the spectrum goes dark beyond the far limb, tap End trial.</string>
+    <string name="solar_trial_timed_hint">Position the slit just outside the starting limb, then choose a direction. Tap End trial when the spectrum goes dark beyond the far limb. Stay at the mount. For some OnStep mounts the app times the scan. Stop the mount directly if the app closes or the connection drops.</string>
     <string name="solar_trial_capture_busy">Stop guiding and wait for other capture tasks to finish.</string>
     <string name="solar_trial_manual_failed">Manual trial did not complete. %1$s</string>
     <string name="solar_trial_handset_only">Recording SER. Use the hand controller to sweep across the disk. When the spectrum goes dark beyond the limb, stop moving and tap End recording.</string>

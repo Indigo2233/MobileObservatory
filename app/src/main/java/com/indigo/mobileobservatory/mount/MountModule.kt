@@ -962,11 +962,20 @@ class MountModule(
                     "Mount connection or sweep settings changed."
                 }
             }
+            checkMount()
+            controller.setMoveRate(selectedRate)
+            val configured = awaitSolarRateChange { controller.readSolarStatus(selectedRate, allowAppTiming = true) }
+            check(configured.still) { "Wait for the mount to stop moving." }
+            check(configured.pier == initial.pier) { "The mount changed its pier side. Repeat both trials." }
             var expectedRate = selectedRate
             val isStill: suspend () -> Boolean = {
                 checkMount()
-                val current = controller.readSolarStatus(expectedRate)
+                val scanningRate = expectedRate == selectedRate
+                val current = controller.readSolarStatus(expectedRate, allowAppTiming = scanningRate)
                 check(current.pier == initial.pier) { "The mount changed its pier side. Repeat both trials." }
+                check(!scanningRate || current.sweepControl == configured.sweepControl) {
+                    "The mount's sweep control changed. Repeat both trials."
+                }
                 current.still
             }
             withContext(Dispatchers.IO) {
@@ -974,20 +983,20 @@ class MountModule(
                     revision = revision,
                     rate = rate,
                     pier = initial.pier,
+                    sweepControl = configured.sweepControl,
                     prepare = {
                         checkMount()
                         verifyTracking()
-                        controller.setMoveRate(selectedRate)
-                        check(awaitSolarRateChange { isStill() }) { "Wait for the mount to stop moving." }
+                        check(isStill()) { "Wait for the mount to stop moving." }
                     },
                     read = {
                         checkMount()
                         controller.readSolarCoordinates().also { _mountCoordinates.value = it }
                     },
                     start = { direction, durationMs ->
-                        checkMount()
                         check(expectedRate == selectedRate)
-                        controller.startSolarPulse(direction, durationMs)
+                        check(isStill()) { "Wait for the mount to stop moving." }
+                        controller.startSolarSweep(direction, durationMs, configured.sweepControl, checkMount)
                     },
                     withCenteringRate = { center ->
                         // R4 is a preset on both classic OnStep and OnStepX. Firmware can
@@ -1022,7 +1031,25 @@ class MountModule(
                     stop = controller::stopSolarPulse,
                     abort = controller::abortMotion,
                     isStill = isStill,
-                    verifyTracking = verifyTracking
+                    verifyTracking = verifyTracking,
+                    startPositioning = { direction, durationMs ->
+                        check(expectedRate == selectedRate && isStill())
+                        controller.startSolarPositioning(direction, durationMs, configured.sweepControl, checkMount)
+                    },
+                    syncSun = {
+                        checkMount()
+                        verifyTracking()
+                        check(isStill() && controller.supportsSync)
+                        checkMount()
+                        val sun = com.indigo.mobileobservatory.sequence.SequenceEphemeris.sunEquatorial(java.time.Instant.now())
+                        val target = MountCoordinates(sun.raDeg / 15.0, sun.decDeg)
+                        controller.syncTo(target)
+                        val synced = controller.readSolarCoordinates()
+                        check(PrecisionGotoMath.angularSeparationDeg(target, synced) * 3_600.0 <= 20.0) {
+                            application.getString(R.string.solar_center_sync_unconfirmed)
+                        }
+                        _mountCoordinates.value = synced
+                    }
                 ))
             }
         }

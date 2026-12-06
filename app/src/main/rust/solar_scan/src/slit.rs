@@ -48,6 +48,19 @@ fn edges(columns: &[f64], height: usize) -> Edges {
     Ok((crossing(first - 1, first), crossing(last, last + 1)))
 }
 
+pub(super) fn live_chord<R: Read + Seek>(mut reader: SerReader<R>) -> Result<Edges, Error> {
+    let header = reader.header();
+    let mut columns = vec![0.; header.width];
+    reader.mono_column_sums(0, &mut columns)?;
+    let mut levels = columns.clone();
+    let lower_tail = levels.len() / 20;
+    let (_, background, _) = levels.select_nth_unstable_by(lower_tail, f64::total_cmp);
+    for column in &mut columns {
+        *column -= *background;
+    }
+    Ok(edges(&columns, header.height))
+}
+
 fn consensus(samples: [Edges; 3]) -> Edges {
     let [(a, b), (c, d), (e, f)] = [samples[0]?, samples[1]?, samples[2]?];
     let mut centers = [(a + b) * 0.5, (c + d) * 0.5, (e + f) * 0.5];

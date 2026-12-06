@@ -1166,7 +1166,7 @@
     <string name="solar_trial_timed_options">定时试扫与往复标定</string>
     <string name="solar_trial_options_expanded">已展开</string>
     <string name="solar_trial_options_collapsed">已收起</string>
-    <string name="solar_trial_timed_hint">定时试扫可以直接开始，无需手动录制。先将狭缝移到起扫一侧的日缘外，再点定时西扫或定时东扫。光谱出盘变暗后，点「结束试扫」。</string>
+    <string name="solar_trial_timed_hint">将狭缝移到起扫一侧的日缘外，再选方向。光谱出盘变暗后，点「结束试扫」。请全程值守。部分 OnStep 由应用计时，连接中断或应用退出时请立即在赤道仪端停止运动。</string>
     <string name="solar_trial_capture_busy">请停止导星，并等待其他拍摄任务结束。</string>
     <string name="solar_trial_manual_failed">手动试扫未完成。%1$s</string>
     <string name="solar_trial_handset_only">正在录制 SER。用手控器扫过日面。光谱出盘变暗后，停止移动，再点「结束录制」。</string>

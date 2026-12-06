@@ -1,8 +1,10 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.SolarMountMotion
+import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.pointing.MountModelRevision
 import com.indigo.mobileobservatory.solar.SolarPoint
@@ -31,6 +33,7 @@ class SolarSlitMotionTest {
         val stops = mutableListOf<MountDirection>()
         val motion = SolarSlitMotion(SolarMountMotion(
             revision = MountModelRevision(1, 0, 0, "equatorial"), rate = SolarSweepRate.FIND, pier = 'E',
+            sweepControl = SolarSweepControl.FIRMWARE,
             prepare = { checkLease() }, read = {
                 val ep = SolarPoint(west, north).endpoint(Instant.now())
                 MountCoordinates(ep.raHours, ep.decDegrees)
@@ -213,5 +216,21 @@ class SolarSlitMotionTest {
             fail("Wrong limb accepted")
         } catch (_: SolarSlitMotionFailure) { }
         assertTrue(mount.pulses.isEmpty())
+    }
+
+    @Test fun probePreflightRejectsPositionsThatOnlyMeetTheGeneralSweepTolerance() = runTest {
+        for ((position, reason) in listOf(
+            trial.start.copy(west = trial.start.west + 180.0) to R.string.solar_slit_motion_endpoint,
+            trial.start.copy(north = 40.0) to R.string.solar_slit_motion_endpoint,
+            trial.start.copy(north = 8.0) to R.string.solar_slit_motion_start
+        )) {
+            assertTrue(trial.matchesStart(position))
+            assertEquals(reason, (runCatching { SolarSlitMotion.requireProbeStart(position, trial) }
+                .exceptionOrNull() as SolarSlitMotionFailure).reason)
+            val mount = Mount().apply { west = position.west; north = position.north }
+            assertEquals(reason, (runCatching { mount.motion.probe(trial) { fail("Probe started from an invalid position") } }
+                .exceptionOrNull() as SolarSlitMotionFailure).reason)
+            assertTrue(mount.pulses.isEmpty())
+        }
     }
 }

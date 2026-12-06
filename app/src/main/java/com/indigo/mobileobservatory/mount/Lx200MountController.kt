@@ -13,11 +13,13 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.SystemClock
 import com.indigo.mobileobservatory.pointing.PointingMountCapabilities
+import com.indigo.mobileobservatory.solar.SOLAR_MAX_TRIAL_MS
 import android.util.Log
 import com.indigo.mobileobservatory.util.FileLogger
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -253,10 +255,10 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         OnStepMotionStatus.decode(readOnStepStatusReply())
     }
 
-    internal suspend fun readSolarStatus(rate: MountSlewRate? = null): SolarMountStatus = withContext(Dispatchers.IO) {
+    internal suspend fun readSolarStatus(rate: MountSlewRate? = null, allowAppTiming: Boolean = false): SolarMountStatus = withContext(Dispatchers.IO) {
         val status = readOnStepStatusReply()
         try {
-            solarMountStatus(status, rate, isOnStepX).also {
+            solarMountStatus(status, rate, isOnStepX, allowAppTiming).also {
                 if (rate == null) FileLogger.i(TAG, "Solar mount=$mountModel GU=$status")
             }
         } catch (failure: SolarSweepFailure) {
@@ -269,13 +271,32 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         MountProtocolCodec.parseLx200Coordinates(sendCommand(":GRH#", 400), sendCommand(":GDH#", 400))
     }
 
-    internal suspend fun startSolarPulse(direction: MountDirection, durationMs: Int): Long = withContext(Dispatchers.IO) {
-        pointingAccess.requireWritable()
-        require(durationMs in 1..15_000)
-        check(supportsSolarSweep)
+    internal suspend fun startSolarSweep(direction: MountDirection, durationMs: Int,
+        control: SolarSweepControl, checkOwner: () -> Unit): Long = withContext(Dispatchers.IO) {
         require(direction == MountDirection.EAST || direction == MountDirection.WEST)
-        val context = coroutineContext
-        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+        require(durationMs.toLong() in 1..SOLAR_MAX_TRIAL_MS)
+        startSolarMotion(direction, durationMs, control, checkOwner)
+    }
+
+    internal suspend fun startSolarPositioning(direction: MountDirection, durationMs: Int,
+        control: SolarSweepControl, checkOwner: () -> Unit): Long = withContext(Dispatchers.IO) {
+        require(durationMs in 1..2_000)
+        startSolarMotion(direction, durationMs, control, checkOwner)
+    }
+
+    private suspend fun startSolarMotion(direction: MountDirection, durationMs: Int,
+        control: SolarSweepControl, checkOwner: () -> Unit): Long {
+        pointingAccess.requireWritable()
+        check(supportsSolarSweep)
+        val context = currentCoroutineContext()
+        val firmwareTimed = control == SolarSweepControl.FIRMWARE
+        check(firmwareTimed || !isOnStepX)
+        val command = if (firmwareTimed) direction.timedPulse(durationMs) else direction.command
+        FileLogger.i(TAG, "Solar sweep ${direction.name} control=$control durationMs=$durationMs command=$command")
+        return sendSolarMotion(command, firmwareTimed) {
+            context.ensureActive()
+            checkOwner()
+        }
     }
 
     internal suspend fun startSolarSlitPulse(direction: MountDirection, durationMs: Int,
@@ -285,7 +306,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         require(direction == MountDirection.NORTH || direction == MountDirection.SOUTH)
         require(durationMs in SOLAR_SLIT_PULSE_MS)
         val context = coroutineContext
-        sendSolarPulse(direction.timedPulse(durationMs)) {
+        sendSolarMotion(direction.timedPulse(durationMs), expectsAcknowledgement = true) {
             context.ensureActive()
             checkOwner() // Recheck inside the wire lock shared with global STOP.
         }
@@ -293,14 +314,17 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     }
 
     @Synchronized
-    private fun sendSolarPulse(command: String, checkActive: () -> Unit): Long {
-        val sentAt = synchronized(solarWireLock) {
+    private fun sendSolarMotion(command: String, expectsAcknowledgement: Boolean, checkActive: () -> Unit): Long {
+        val startedAt = synchronized(solarWireLock) {
             checkActive()
+            val started = elapsedRealtime()
             writeBytes(command.toByteArray(Charsets.US_ASCII))
-            elapsedRealtime()
+            if (expectsAcknowledgement) elapsedRealtime() else started
         }
-        check(readSingleAcknowledgement(750) == '1'.code) { "OnStep rejected the timed sweep." }
-        return sentAt
+        if (expectsAcknowledgement) {
+            check(readSingleAcknowledgement(750) == '1'.code) { "OnStep rejected the timed pulse." }
+        }
+        return startedAt
     }
 
     internal suspend fun stopSolarPulse(direction: MountDirection): Long = withContext(Dispatchers.IO) {
@@ -1015,7 +1039,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         virtualSession?.let { it.startGuidePulse(direction, durationMs); return@withContext }
         check(supportsSolarSweep) { "Timed guide pulse unavailable." }
         val context = coroutineContext
-        sendSolarPulse(direction.timedPulse(durationMs)) { context.ensureActive() }
+        sendSolarMotion(direction.timedPulse(durationMs), expectsAcknowledgement = true) { context.ensureActive() }
         Unit
     }
 

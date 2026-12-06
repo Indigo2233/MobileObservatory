@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.solar
 
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.SERWriter
 import com.indigo.mobileobservatory.camera.FrameData
@@ -8,8 +9,10 @@ import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.SolarSweepFailure
 import com.indigo.mobileobservatory.ui.viewmodel.isCurrentSolarPreview
 import com.indigo.mobileobservatory.ui.viewmodel.SolarReconstructionSettingsSession
+import com.indigo.mobileobservatory.ui.viewmodel.requireSolarTrialStart
 import com.indigo.mobileobservatory.ui.screens.isSolarSourceBusy
 import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.ByteArrayOutputStream
@@ -172,6 +175,68 @@ class SolarScanFeatureTest {
     }
 
     @Test
+    fun fastTrialToleratesStartupAndUsbDeliveryJitterButRejectsAnInScanGap() {
+        val cadence = SolarFrameCadence()
+        var timestamp = 0L
+        cadence.observe(timestamp)
+        timestamp += 32_000_000L
+        cadence.observe(timestamp)
+        repeat(750) {
+            timestamp += 1_350_000L
+            cadence.observe(timestamp)
+        }
+        cadence.finishBaseline()
+        cadence.checkContinuous()
+
+        // Measured callback delays from the two failed field trials.
+        for (delay in listOf(9_028_000L, 11_788_308L)) {
+            timestamp += delay
+            cadence.observe(timestamp)
+            timestamp += 300_000L
+            cadence.observe(timestamp)
+            cadence.checkContinuous()
+        }
+
+        timestamp += 18_000_000L
+        cadence.observe(timestamp)
+        val failure = assertThrows(SolarSweepFailure::class.java) { cadence.checkContinuous() }
+        assertEquals(R.string.solar_trial_frame_gap, failure.messageRes)
+        assertEquals(listOf(18.0, 16.0), failure.details.toList())
+    }
+
+    @Test
+    fun scienceWindowChecksGapsWhileIgnoringOffDiskStartupGaps() {
+        val cadence = SolarFrameCadence()
+        cadence.observe(0)
+        repeat(19) { cadence.observe(40_000_000L + it * 1_350_000L) }
+        cadence.finishBaseline()
+        cadence.checkContinuous()
+        val coverage = SolarTrialCoverage(20, 40, 3, 18, 8, 31)
+        assertEquals(18L, cadence.timing(coverage).diskCrossingMs)
+
+        val failure = assertThrows(SolarSweepFailure::class.java) { cadence.timing(coverage.copy(firstDiskFrame = 0)) }
+        assertEquals(R.string.solar_trial_frame_gap, failure.messageRes)
+        assertEquals(listOf(40.0, 16.0), failure.details.toList())
+    }
+
+    @Test
+    fun trialCadenceStillRejectsDuplicateTimestampsAndSlowFrameRates() {
+        val duplicate = SolarFrameCadence()
+        repeat(20) { duplicate.observe(it * 1_350_000L) }
+        duplicate.observe(19 * 1_350_000L)
+        duplicate.finishBaseline()
+        assertEquals(R.string.solar_trial_frame_order, assertThrows(SolarSweepFailure::class.java) {
+            duplicate.checkContinuous()
+        }.messageRes)
+
+        val slow = SolarFrameCadence()
+        repeat(20) { slow.observe(it * 150_000_000L) }
+        assertEquals(R.string.solar_trial_frame_rate, assertThrows(SolarSweepFailure::class.java) {
+            slow.finishBaseline()
+        }.messageRes)
+    }
+
+    @Test
     fun trialPairKeepsDirectionalTimesAndAdjustsForStartOffset() {
         val east = SolarPoint(-1_100.0, 0.0)
         val west = SolarPoint(1_100.0, 0.0)
@@ -181,8 +246,48 @@ class SolarScanFeatureTest {
         assertTrue(westward.pairsWith(eastward))
         assertEquals(8_960L, westward.adjustedMotionMs(east.copy(west = -1_140.0)))
         assertEquals(8_000L, eastward.adjustedMotionMs(west))
-        assertFalse(westward.matchesStart(east.copy(north = 31.0)))
-        assertFalse(westward.withinSweep(west.copy(west = 1_146.0)))
+        assertFalse(westward.matchesStart(east.copy(north = 61.0)))
+        assertFalse(westward.withinSweep(west.copy(west = 1_191.0)))
+    }
+
+    @Test
+    fun widerTrialPairUsesTheNextDirectionStartAsTheTarget() {
+        val west = SolarTrialMotion(MountDirection.WEST, SolarPoint(-1_100.0, 0.0), SolarPoint(1_250.0, 0.0), 9_400)
+        val east = SolarTrialMotion(MountDirection.EAST, SolarPoint(1_150.0, 35.0), SolarPoint(-1_240.0, 35.0), 9_560)
+        assertTrue(west.pairsWith(east))
+        assertEquals(SolarPoint(140.0, 35.0), west.pairOffset(east))
+        assertEquals(9_000L, west.adjustedMotionMs(west.start, east.start.west))
+        assertTrue(west.meetsEnd(SolarPoint(1_155.0, 2.0), west.start, east.start.west))
+        assertFalse(west.pairsWith(east.copy(end = SolarPoint(-1_360.0, 35.0))))
+    }
+
+    @Test
+    fun trialStartReportsTheExpectedLimbAndTheReadBackOffset() {
+        val east = SolarPoint(-1_000.0, 600.0)
+        val west = SolarPoint(1_900.0, -600.0)
+        requireSolarTrialStart(east, MountDirection.WEST)
+        requireSolarTrialStart(west, MountDirection.EAST)
+
+        val wrongLimb = assertThrows(SolarSweepFailure::class.java) { requireSolarTrialStart(east, MountDirection.EAST) }
+        assertEquals(R.string.solar_trial_start_west, wrongLimb.messageRes)
+        assertEquals(listOf(-1_000.0 / 60, 15.0, 40.0), wrongLimb.details.toList())
+
+        val tooClose = assertThrows(SolarSweepFailure::class.java) {
+            requireSolarTrialStart(east.copy(west = -899.0), MountDirection.WEST)
+        }
+        assertEquals(R.string.solar_trial_start_east, tooClose.messageRes)
+        assertEquals(899.0 / 60, tooClose.details.first())
+        val tooFar = assertThrows(SolarSweepFailure::class.java) {
+            requireSolarTrialStart(west.copy(west = 2_401.0), MountDirection.EAST)
+        }
+        assertEquals(R.string.solar_trial_start_west, tooFar.messageRes)
+        assertEquals(2_401.0 / 60, tooFar.details.first())
+
+        val declination = assertThrows(SolarSweepFailure::class.java) {
+            requireSolarTrialStart(west.copy(north = -601.0), MountDirection.EAST)
+        }
+        assertEquals(R.string.solar_trial_start_declination, declination.messageRes)
+        assertEquals(listOf(-601.0 / 60, 10.0), declination.details.toList())
     }
 
     @Test

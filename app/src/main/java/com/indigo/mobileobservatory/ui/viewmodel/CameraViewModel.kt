@@ -786,6 +786,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val recordBufferPool = ReusableByteArrayPool(RECORD_QUEUE_CAPACITY)
     private val recordDroppedFrames = AtomicLong(0)
     private val recordingLifecycleLock = Any()
+    private var solarCaptureOwned = false // Protected by recordingLifecycleLock.
     @Volatile private var recordingWriteSession: RecordingWriteSession<QueuedSample>? = null
     @Volatile private var solarRecordingCadence: SolarFrameCadence? = null
     @Volatile private var recordingSaveToGallery = false
@@ -4656,6 +4657,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun startRecording() = startRecording(solarCadence = null)
 
     private fun startRecording(solarCadence: SolarFrameCadence?): Unit = synchronized(recordingLifecycleLock) {
+        if (solarCadence == null && solarCaptureOwned) {
+            _statusMessage.value = app.getString(R.string.solar_trial_task_busy)
+            return@synchronized
+        }
         val fmt = if (solarCadence == null) _recordFormat.value else RecordFormat.SER
         val source = cameraManager.activeCamera
         if (solarCadence != null && (source is SimulatedCamera ||
@@ -4913,20 +4918,48 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal val canSolarSweep: Boolean get() = mountModule.canSolarSweep
 
+    internal suspend fun readSolarChord(key: StackSessionKey, source: File): Pair<com.indigo.mobileobservatory.solar.SolarSlitSample, Int> {
+        check(solarCaptureKey() == key)
+        val snapshot = checkNotNull(awaitFrameSnapshotWithTraits(2_000, "solar_center")) {
+            app.getString(R.string.capture_snapshot_pending)
+        }
+        val frame = snapshot.frame
+        check(solarCaptureKey() == key && frame.width == key.width && frame.height == key.height && frame.pixelFormat.isMono &&
+            snapshot.traits?.alignment == com.indigo.mobileobservatory.stacking.SampleAlignment.RIGHT)
+        val sample = com.indigo.mobileobservatory.solar.SolarScanNative.spectralRoiInput(frame)
+        SERWriter(source).also { writer ->
+            try {
+                writer.open(sample.width, sample.height, sample.pixelFormat)
+                writer.writeFrame(sample)
+            } finally { writer.close() }
+        }
+        return com.indigo.mobileobservatory.solar.SolarScanNative.liveChord(source) to sample.width
+    }
+
     internal suspend fun <T> withSolarCapture(operation: suspend () -> T): T {
-        synchronized(guideOperationLock) {
-            val main = cameraManager.activeCamera
-            check(!guideOwnsCamera() && !guideUsesPhysicalCamera(main) && primaryCaptureOwner.get() == null &&
-                pendingPrimaryWrites.none { isGuideCamera(main, it) } && auxiliaryCaptureOwned.compareAndSet(false, true)) {
-                app.getString(R.string.solar_trial_capture_busy)
+        synchronized(recordingLifecycleLock) {
+            check(!_isRecording.value && !_recordingFinalizing.value && recordingWriteSession == null &&
+                currentRecordingFile == null && !hasOpenRecorder()) {
+                app.getString(R.string.solar_trial_recording_busy)
             }
-            auxiliaryOrSolarCamera = main
-            _auxiliaryCaptureBusy.value = true
+            synchronized(guideOperationLock) {
+                val main = cameraManager.activeCamera
+                check(!guideOwnsCamera() && !guideUsesPhysicalCamera(main) && primaryCaptureOwner.get() == null &&
+                    pendingPrimaryWrites.none { isGuideCamera(main, it) } && auxiliaryCaptureOwned.compareAndSet(false, true)) {
+                    app.getString(R.string.solar_trial_capture_busy)
+                }
+                auxiliaryOrSolarCamera = main
+                solarCaptureOwned = true
+                _auxiliaryCaptureBusy.value = true
+            }
         }
         try {
             return operation()
         } finally {
-            releaseAuxiliaryCapture()
+            synchronized(recordingLifecycleLock) {
+                solarCaptureOwned = false
+                releaseAuxiliaryCapture()
+            }
         }
     }
 
@@ -6364,7 +6397,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun fulfillFrameSnapshot(cameraFrame: FrameData, processed: FrameData, traits: PixelTraits?, runEpoch: Long) {
         frameSnapshots.fulfill(accept = { previewEpoch.isCurrent(runEpoch) && !_previewPaused.value }) { owner ->
-            val frame = if (owner == "photo_jpg" || owner == "solar_roi") cameraFrame else processed
+            val frame = if (owner == "photo_jpg" || owner == "solar_roi" || owner == "solar_center") cameraFrame else processed
             CameraCfaLayout.ownedSnapshot(frame, traits)
         }
     }

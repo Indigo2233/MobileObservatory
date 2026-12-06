@@ -1,7 +1,9 @@
 package com.indigo.mobileobservatory.solar
 
 import java.io.File
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.FrameData
+import com.indigo.mobileobservatory.mount.SolarSweepFailure
 
 interface SolarNativeObserver {
     fun isCancelled(): Boolean
@@ -97,11 +99,16 @@ internal object SolarScanNative {
         }
     }
 
-    fun trialCoverage(source: File, observer: SolarNativeObserver): SolarTrialCoverage {
+    fun trialCoverage(source: File, observer: SolarNativeObserver, briefGapFrames: Int = 0): SolarTrialCoverage {
         check(loaded) { "Solar Rust library is unavailable." }
-        val values = checkNotNull(NativeSolarBridge.trialCoverage(source.absolutePath, observer))
-        check(values.size == 6)
-        return SolarTrialCoverage(values[0], values[1], values[2], values[3], values[4], values[5])
+        val values = checkNotNull(NativeSolarBridge.trialCoverage(source.absolutePath, briefGapFrames, observer))
+        if (values.size == 2) {
+            val (firstMissing, resumesAt) = values
+            check(firstMissing >= 0 && resumesAt > firstMissing)
+            throw SolarSweepFailure(R.string.solar_trial_signal_gap, false, firstMissing + 1, resumesAt - firstMissing)
+        }
+        check(values.size == 7)
+        return SolarTrialCoverage(values[0], values[1], values[2], values[3], values[4], values[5], values[6])
     }
 
     fun slitProfile(source: File, coverage: SolarTrialCoverage, observer: SolarNativeObserver): SolarSlitProfile {
@@ -124,6 +131,20 @@ internal object SolarScanNative {
             else SolarSlitSample(null, null, issue)
         }
         return SolarSlitProfile(phases, coverage.width)
+    }
+
+    fun liveChord(source: File): SolarSlitSample {
+        check(loaded) { "Solar Rust library is unavailable." }
+        val values = checkNotNull(NativeSolarBridge.liveChord(source.absolutePath))
+        check(values.size == 3)
+        return when (values[0].toInt()) {
+            0 -> SolarSlitSample(values[1], values[2], null)
+            1 -> SolarSlitSample(null, null, SolarSlitIssue.CLIPPED)
+            2 -> SolarSlitSample(null, null, SolarSlitIssue.LOW_SIGNAL)
+            3 -> SolarSlitSample(null, null, SolarSlitIssue.UNSTABLE)
+            4 -> SolarSlitSample(null, null, SolarSlitIssue.TOO_FEW)
+            else -> error("Unknown solar chord status.")
+        }
     }
 
     fun reconstruct(
@@ -180,7 +201,8 @@ internal object SolarScanNative {
 private object NativeSolarBridge {
     external fun preview(sourcePath: String, observer: SolarNativeObserver): NativeSolarPreview?
     external fun analyze(sourcePath: String, column: Int, row: Int, observer: SolarNativeObserver): NativeSolarAnalysis?
-    external fun trialCoverage(sourcePath: String, observer: SolarNativeObserver): IntArray?
+    external fun trialCoverage(sourcePath: String, briefGapFrames: Int, observer: SolarNativeObserver): IntArray?
+    external fun liveChord(sourcePath: String): DoubleArray?
     external fun slitProfile(sourcePath: String, first: Int, end: Int, observer: SolarNativeObserver): DoubleArray?
     external fun reconstruct(
         sourcePath: String,

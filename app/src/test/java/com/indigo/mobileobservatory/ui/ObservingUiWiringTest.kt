@@ -849,6 +849,48 @@ class ObservingUiWiringTest {
         assertTrue(hardware.indexOf("startupMaintenance.join()") in 0 until hardware.indexOf("run(operationObserver("))
     }
 
+    @Test
+    fun solarScanChecksItsStartBeforeRecordingAndAgainBeforeMovement() {
+        val capture = read("src/main/java/com/indigo/mobileobservatory/ui/viewmodel/SolarHardwareCapture.kt")
+            .substringAfter("suspend fun capture(").substringBefore("private suspend fun sweep(")
+        val startCheck = "readStart(direction, calibration)"
+        val firstCheck = capture.indexOf(startCheck)
+        val recording = capture.indexOf("camera.startSolarSer(")
+        val secondCheck = capture.indexOf(startCheck, firstCheck + startCheck.length)
+        assertTrue(firstCheck in 0 until recording)
+        assertTrue(secondCheck in (recording + 1) until capture.indexOf("val during = sweep("))
+    }
+
+    @Test
+    fun solarMountTestCanRunWithoutCameraAndUsesTheOwnedTimedMotion() {
+        val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
+        val controls = screen.substringAfter("val testEnabled =").substringBefore("trials.forEach")
+        assertTrue(controls.contains("mountSetupBlocker == null && !state.busy && !mountBusy && !motion.isActive"))
+        assertTrue(controls.contains("!recording && !finalizing"))
+        assertTrue(controls.contains("viewModel.testMountMotion(camera, MountDirection.WEST)"))
+        assertTrue(controls.contains("viewModel.testMountMotion(camera, MountDirection.EAST)"))
+        val viewModel = read("src/main/java/com/indigo/mobileobservatory/ui/viewmodel/SolarScanViewModel.kt")
+        val testMotion = viewModel.substringAfter("internal fun testMountMotion(").substringBefore("internal fun finishTrial(")
+        assertTrue(testMotion.contains("camera.withSolarMount"))
+        assertTrue(testMotion.contains("mount, direction, SOLAR_MOUNT_TEST_MS, finishTrial = null"))
+        assertTrue(testMotion.contains("awaitSolarMountStop(mount)"))
+        assertFalse(testMotion.contains("SolarHardwareCapture"))
+    }
+
+    @Test
+    fun solarCaptureAndRegularRecordingShareTheRecordingAdmissionLock() {
+        val camera = read("src/main/java/com/indigo/mobileobservatory/ui/viewmodel/CameraViewModel.kt")
+        val lease = camera.substringAfter("internal suspend fun <T> withSolarCapture(")
+            .substringBefore("internal suspend fun withSolarMount(")
+        val claim = lease.substringBefore("return operation()")
+        assertTrue(claim.indexOf("synchronized(recordingLifecycleLock)") in 0 until claim.indexOf("solarCaptureOwned = true"))
+        assertTrue(claim.contains("!_isRecording.value && !_recordingFinalizing.value && recordingWriteSession == null"))
+        assertTrue(lease.substringAfter("finally").contains("solarCaptureOwned = false"))
+        val start = camera.substringAfter("private fun startRecording(").substringBefore("val fmt =")
+        assertTrue(start.contains("synchronized(recordingLifecycleLock)"))
+        assertTrue(start.contains("solarCadence == null && solarCaptureOwned"))
+    }
+
     private fun read(relative: String): String {
         val candidates = listOf(File(relative), File("app/$relative"))
         val file = candidates.firstOrNull { it.isFile }

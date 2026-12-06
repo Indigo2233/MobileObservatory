@@ -4,7 +4,9 @@ import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.pointing.MountModelRevision
 import kotlinx.coroutines.delay
 
-internal data class SolarMountStatus(val pier: Char, val still: Boolean)
+internal enum class SolarSweepControl { FIRMWARE, APP }
+
+internal data class SolarMountStatus(val pier: Char, val still: Boolean, val sweepControl: SolarSweepControl)
 
 internal class SolarSweepFailure(
     val messageRes: Int,
@@ -13,7 +15,8 @@ internal class SolarSweepFailure(
 ) : IllegalStateException("Solar sweep check $messageRes ${details.joinToString()}")
 
 /** :GU ends in two rate indices and a general-error byte encoded as '0' + error. */
-internal fun solarMountStatus(reply: String, expected: MountSlewRate?, onStepX: Boolean): SolarMountStatus {
+internal fun solarMountStatus(reply: String, expected: MountSlewRate?, onStepX: Boolean,
+    allowAppTiming: Boolean = false): SolarMountStatus {
     val flags = reply.dropLast(3)
     val tail = reply.takeLast(3)
     if (flags.isEmpty() || tail[0] !in '0'..'9' || tail[1] !in '0'..'9' || tail[2] !in '0'..'~')
@@ -24,17 +27,23 @@ internal fun solarMountStatus(reply: String, expected: MountSlewRate?, onStepX: 
         throw SolarSweepFailure(R.string.solar_trial_mount_setup)
     val pier = if ('K' in flags) 'K' else flags.singleOrNull { it in "TW" }
         ?: throw SolarSweepFailure(R.string.solar_trial_pier_unknown)
+    var control = SolarSweepControl.FIRMWARE
     if (expected != null) {
         val manual = tail[1] - '0'
         val pulse = tail[0] - '0'
         if (manual != expected.index)
             throw SolarSweepFailure(R.string.solar_trial_rate_not_applied, false, expected.index, manual)
-        // Classic reports the effective timed-pulse rate. X reports its stored guide preset even
-        // when built with shared rates; its actual RA travel is checked from the live coordinates.
-        if (pulse != expected.index && !(onStepX && pulse <= 2))
-            throw SolarSweepFailure(R.string.solar_trial_separate_rates, true, manual, pulse)
+        if (pulse != manual) {
+            // Classic reports the effective pulse rate. X can report its stored guide preset
+            // with shared rates, so its existing firmware pulse path verifies actual travel.
+            if (!onStepX && allowAppTiming && pulse <= 2 && SolarSweepRate.entries.any { it.mountRate == expected }) {
+                control = SolarSweepControl.APP
+            } else if (!(onStepX && pulse <= 2)) {
+                throw SolarSweepFailure(R.string.solar_trial_separate_rates, true, manual, pulse)
+            }
+        }
     }
-    return SolarMountStatus(pier, 'N' in flags && flags.none { it in "Gghw" })
+    return SolarMountStatus(pier, 'N' in flags && flags.none { it in "Gghw" }, control)
 }
 
 /** Some controllers acknowledge :Rn with no reply and update the status on their next tick. */
@@ -65,6 +74,7 @@ internal data class SolarMountMotion(
     val revision: MountModelRevision,
     val rate: SolarSweepRate,
     val pier: Char,
+    val sweepControl: SolarSweepControl,
     val prepare: suspend () -> Unit,
     val read: suspend () -> MountCoordinates,
     val start: suspend (MountDirection, Int) -> Long,
@@ -73,5 +83,7 @@ internal data class SolarMountMotion(
     val stop: suspend (MountDirection) -> Long,
     val abort: suspend () -> Unit,
     val isStill: suspend () -> Boolean,
-    val verifyTracking: suspend () -> Unit
+    val verifyTracking: suspend () -> Unit,
+    val startPositioning: suspend (MountDirection, Int) -> Long = start,
+    val syncSun: suspend () -> Unit = { error("Solar SYNC is unavailable.") }
 )
