@@ -39,6 +39,27 @@ class IrisServiceTest {
 
     private val testPersona = IrisLocalPersona("Speak in the voice of a friendly test astronomer.", listOf("fixture-private"))
 
+    @Test fun missingProfileGivesNoCharacterInstructionsInEitherProtocol() = runTest {
+        for (protocol in IrisProtocol.entries) {
+            IrisService.converse(config.copy(protocol = protocol), question, "", emptyList(),
+                { _, _ -> error("Unexpected tool") }) { _, body ->
+                val responses = protocol == IrisProtocol.RESPONSES
+                val prompt = if (responses) body.getString("instructions")
+                    else body.getJSONArray("messages").getJSONObject(0).getString("content")
+                assertTrue("No character profile is loaded" in prompt)
+                assertFalse("Character notes:" in prompt)
+                assertNoEmbeddedIdentity(prompt)
+                if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+            }
+        }
+    }
+
+    private fun assertNoEmbeddedIdentity(instructions: String) {
+        for (token in listOf("iris", "铱", "lris", "mascot", "社娘", "astronomy club", "correct the spelling", "NGC 7023")) {
+            assertFalse("Unexpected fixed character cue in system instructions", instructions.contains(token, ignoreCase = true))
+        }
+    }
+
     @Test fun conversationUsesPersonaAndUnmodifiedQuestionInBothProtocols() = runTest {
         for (protocol in IrisProtocol.entries) {
             for (text in listOf("你是谁？", "Lris是谁？", "Iris你好", "鸢尾花星云怎么拍？")) {
@@ -50,6 +71,7 @@ class IrisServiceTest {
                     val messages = body.getJSONArray(if (responses) "input" else "messages")
                     val system = if (responses) body.getString("instructions") else messages.getJSONObject(0).getString("content")
                     assertTrue(system.contains(testPersona.soul))
+                    assertNoEmbeddedIdentity(system.replace(testPersona.soul, ""))
                     assertFalse(system.contains("No character profile is loaded"))
                     assertTrue(system.contains("page=sky"))
                     assertFalse(body.toString().contains("fixture-private"))
