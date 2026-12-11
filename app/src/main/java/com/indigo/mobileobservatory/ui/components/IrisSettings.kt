@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 
 internal fun irisErrorLabel(error: Exception): Int = when (error) {
     is IrisPrivateOutputException -> R.string.iris_private_reply
+    is IrisPersonaUnavailableException -> R.string.iris_persona_unavailable
     is IrisApiException -> when (error.status) {
         401, 403 -> R.string.iris_auth_failed
         404 -> R.string.iris_model_failed

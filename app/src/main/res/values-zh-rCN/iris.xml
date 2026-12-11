@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="iris_basic_mode">基础问答（未载入人设）</string>
+    <string name="iris_persona_unavailable">铱的角色档案读取失败。请重试，若仍然失败，请检查应用更新。</string>
     <string name="iris_private_reply">回复中包含私有人设内容。可以换个说法再问一次。</string>
     <string name="iris_greet">和铱打个招呼</string>
     <string name="iris_replay_thinking">重播思考动画</string>

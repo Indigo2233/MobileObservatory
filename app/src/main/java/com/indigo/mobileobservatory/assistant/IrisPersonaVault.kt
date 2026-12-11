@@ -12,7 +12,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,6 +32,7 @@ internal data class IrisLocalPersona(
 }
 
 internal class IrisPrivateOutputException : IOException("Private character content in model output")
+internal class IrisPersonaUnavailableException : IOException("Character profile could not be loaded")
 
 /**
  * Local persona format. The APK carries one AES-GCM pack. After the first
@@ -172,7 +175,16 @@ internal class IrisPersonaVault(context: Context) {
             .use(::readLimited)
         val payload = IrisPersonaCrypto.open(pack, bootstrap, IrisPersonaCrypto.PACK_MAGIC)
         val persona = IrisPersonaCrypto.decode(payload)
-        writeCache(payload, aad)
+        // A device cache is optional. The authenticated pack can still serve this conversation.
+        try {
+            writeCache(payload, aad)
+        } catch (_: GeneralSecurityException) {
+            // A locked or unavailable Keystore can be retried on the next read.
+        } catch (_: ProviderException) {
+            // Some Android Keystore backends report temporary errors through their provider.
+        } catch (_: IOException) {
+            // Continue with the in-memory profile when private storage is unavailable.
+        }
         return persona
     }
 

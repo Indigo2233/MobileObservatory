@@ -63,14 +63,19 @@ internal object IrisPersonaService {
     internal fun localeFor(locale: Locale = Locale.getDefault()): String =
         if (locale.language.equals("zh", ignoreCase = true)) "zh-CN" else "en"
 
-    internal suspend fun loadLocal(context: Context): IrisLocalPersona? {
-        if (!BuildConfig.IRIS_PERSONA_LOCAL_ENABLED) return null
-        return try {
+    internal suspend fun loadLocal(context: Context): IrisLocalPersona? =
+        loadLocal(BuildConfig.IRIS_PERSONA_LOCAL_ENABLED) {
             withContext(Dispatchers.IO) { IrisPersonaVault.get(context).load() }
+        }
+
+    internal suspend fun loadLocal(enabled: Boolean, read: suspend () -> IrisLocalPersona?): IrisLocalPersona? {
+        if (!enabled) return null
+        return try {
+            read() ?: throw IOException("Missing persona")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null // The built-in identity still works when the optional pack is unavailable.
+            throw IrisPersonaUnavailableException()
         }
     }
 

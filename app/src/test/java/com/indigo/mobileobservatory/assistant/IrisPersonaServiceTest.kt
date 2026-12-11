@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.assistant
 
 import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -121,6 +122,17 @@ class IrisPersonaServiceTest {
         assertEquals("en", IrisPersonaService.localeFor(Locale.US))
     }
 
+    @Test fun onlyAnIntentionallyUnconfiguredBuildCanContinueWithoutNotes() = runTest {
+        assertNull(IrisPersonaService.loadLocal(false) { error("Disabled profile was accessed") })
+        val notes = IrisLocalPersona("test character", emptyList())
+        assertEquals(notes, IrisPersonaService.loadLocal(true) { notes })
+        assertTrue(runCatching { IrisPersonaService.loadLocal(true) { null } }.exceptionOrNull() is IrisPersonaUnavailableException)
+        assertTrue(runCatching { IrisPersonaService.loadLocal(true) { throw java.io.IOException("read failed") } }
+            .exceptionOrNull() is IrisPersonaUnavailableException)
+        val cancelled = CancellationException("closed")
+        assertEquals(cancelled, runCatching { IrisPersonaService.loadLocal(true) { throw cancelled } }.exceptionOrNull())
+    }
+
     @Test fun buildsWithoutLocalPersonaKeepPublicIdentityOnly() = runTest {
         val config = IrisConfig(key = "sk-private-test", model = "test-chat-model")
         IrisService.converse(
@@ -132,6 +144,9 @@ class IrisPersonaServiceTest {
         ) { _, body ->
             val instructions = body.getString("instructions")
             assertTrue(instructions.contains("iris (铱)"))
+            assertTrue(instructions.contains("南大天协"))
+            assertTrue(instructions.contains("No character profile is loaded"))
+            assertFalse(instructions.contains("Character notes:"))
             assertFalse(instructions.contains("IRIS_PERSONA_PRIVATE_TEST"))
             assertFalse(instructions.contains("confidential material"))
             JSONObject().put("status", "completed").put(

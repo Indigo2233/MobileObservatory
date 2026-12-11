@@ -50,6 +50,7 @@ class IrisServiceTest {
                     val messages = body.getJSONArray(if (responses) "input" else "messages")
                     val system = if (responses) body.getString("instructions") else messages.getJSONObject(0).getString("content")
                     assertTrue(system.contains(testPersona.soul))
+                    assertFalse(system.contains("No character profile is loaded"))
                     assertTrue(system.contains("page=sky"))
                     assertFalse(body.toString().contains("fixture-private"))
                     assertEquals(text, messages.getJSONObject(messages.length() - 1).getString("content"))

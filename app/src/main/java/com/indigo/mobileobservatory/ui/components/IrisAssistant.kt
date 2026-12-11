@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.assistant.*
 import com.indigo.mobileobservatory.sequence.toJson
@@ -398,7 +399,11 @@ internal fun IrisAssistantOverlay(
                                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                 Icon(Icons.Default.ExpandMore, stringResource(R.string.iris_topics), Modifier.size(20.dp))
                             }
-                            if (screen.isNotBlank()) Text(screen, style = MaterialTheme.typography.labelSmall,
+                            val subtitle = listOfNotNull(
+                                if (BuildConfig.IRIS_PERSONA_LOCAL_ENABLED) null else stringResource(R.string.iris_basic_mode),
+                                screen.takeIf(String::isNotBlank)
+                            ).joinToString(" · ")
+                            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
