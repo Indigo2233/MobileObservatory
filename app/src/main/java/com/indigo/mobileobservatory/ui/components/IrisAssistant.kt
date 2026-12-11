@@ -24,9 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -48,6 +51,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 
 @Composable
 fun IrisLauncher(redNightMode: Boolean, onClick: () -> Unit) {
@@ -361,7 +365,13 @@ internal fun IrisAssistantOverlay(
             },
             onDelete = { id -> topics?.delete(id)?.let(::switchTopic) }, onDismiss = { showTopics = false })
     }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+    val window = LocalView.current.rootView
+    var spaceBelowWorkspace by remember(window) { mutableIntStateOf(0) }
+    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { host ->
+        // IME insets start at the window bottom, but this host ends above the phone's bottom bar.
+        val hostBottom = host.positionInWindow().y.roundToInt() + host.size.height
+        spaceBelowWorkspace = (window.height - hostBottom).coerceAtLeast(0)
+    }.consumeWindowInsets(WindowInsets(bottom = spaceBelowWorkspace)).imePadding()) {
         val wide = maxWidth > maxHeight && maxWidth >= 480.dp
         val compact = turns.isEmpty() && !pending
         val portraitHeight = if (compact) (maxHeight * 0.62f).coerceAtMost(320.dp) else maxHeight.coerceAtMost(560.dp)
