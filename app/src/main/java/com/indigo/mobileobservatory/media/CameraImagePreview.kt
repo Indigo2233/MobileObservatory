@@ -2,7 +2,9 @@ package com.indigo.mobileobservatory.media
 
 import android.graphics.Bitmap
 import com.indigo.mobileobservatory.camera.CameraPreviewSettings
+import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.FrameProcessor
+import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.PreviewWindow
 import com.indigo.mobileobservatory.util.Lp700PreviewMapping
 import java.io.File
@@ -15,6 +17,13 @@ data class PreparedCameraPreview(val source: File, val fingerprint: String, val 
 
 /** Saved camera images use the live renderer and its existing display recipe. */
 object CameraImagePreview {
+    /**
+     * JPEG/PNG imports and edited display FITS arrive as already-rendered RGB24. The camera's
+     * white-balance gains belong to raw sensor data; applying them again would tint the image.
+     */
+    private fun settingsFor(frame: FrameData, settings: CameraPreviewSettings): CameraPreviewSettings =
+        if (frame.pixelFormat == PixelFormat.RGB24) settings.copy(redGain = 1f, greenGain = 1f, blueGain = 1f) else settings
+
     private fun read(file: File, maximumSide: Int = 1600, region: MediaImageRegion? = null,
                      check: () -> Unit): MediaImageFitsCodec.CameraImage {
         if (file.extension.lowercase() in listOf("fit", "fits")) {
@@ -37,7 +46,7 @@ object CameraImagePreview {
         val decoded = read(file, maxOf(1600, maximumSide)) { MediaImageEditing.checkCancelled(cancelled) }
         val frame = decoded.snapshot.frame
         MediaImageMemory.check(frame.width.toLong() * frame.height * 8, frame.width.toLong() * frame.height * 4)
-        val processor = FrameProcessor(bitmapBufferCount = 1, downsample = false).apply { applyPreviewSettings(settings) }
+        val processor = FrameProcessor(bitmapBufferCount = 1, downsample = false).apply { applyPreviewSettings(settingsFor(frame, settings)) }
         var image = processor.frameToBitmap(frame, decoded.snapshot.traits)
         try {
             require(image.width == frame.width && image.height == frame.height) { "memory_budget" }
@@ -62,7 +71,7 @@ object CameraImagePreview {
         val frame = decoded.snapshot.frame
         MediaImageMemory.check(frame.width.toLong() * frame.height * 8, frame.width.toLong() * frame.height * 4)
         var image = FrameProcessor(bitmapBufferCount = 1, downsample = false).apply {
-            applyPreviewSettings(prepared.settings); fixedWindow = prepared.window; fixedLpRecipe = prepared.lpRecipe
+            applyPreviewSettings(settingsFor(frame, prepared.settings)); fixedWindow = prepared.window; fixedLpRecipe = prepared.lpRecipe
         }.frameToBitmap(decoded.snapshot.frame, decoded.snapshot.traits)
         try {
             require(image.width == frame.width && image.height == frame.height) { "memory_budget" }
