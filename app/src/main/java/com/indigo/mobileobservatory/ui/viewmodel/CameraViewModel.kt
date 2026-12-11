@@ -874,7 +874,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val sequenceRuntime: SequenceRuntime by lazy {
         val files = getApplication<Application>()
         SequenceRuntime(
-            templatesDir = File(files.filesDir, "sequences"),
+            templatesDir = com.indigo.mobileobservatory.sequence.SavedSequences.directory(files.filesDir),
             sessionsDir = File(files.getExternalFilesDir("captures"), "Sequences"),
             scope = viewModelScope,
             hardware = virtualSequenceHardware ?: CameraSequenceHardware(this),

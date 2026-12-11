@@ -1,0 +1,8 @@
+<resources>
+    <string name="iris_rename_topic">重命名话题</string>
+    <string name="iris_rename_named">重命名“%1$s”</string>
+    <string name="iris_topic_name">话题名称</string>
+    <plurals name="iris_topic_name_limit">
+        <item quantity="other">最多可输入 %1$d 个字。</item>
+    </plurals>
+</resources>

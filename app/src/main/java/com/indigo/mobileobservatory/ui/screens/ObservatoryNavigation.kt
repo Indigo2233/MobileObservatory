@@ -4,10 +4,12 @@ package com.indigo.mobileobservatory.ui.screens
 enum class ObservatoryWorkspace { STAR_MAP, CAPTURE, MEDIA, EQUIPMENT, TOOLS }
 
 private const val RESUME_SKY_GUIDE_FROM_CAPTURE = "resume-sky-guide-from-capture"
+private const val CATALOG_GUIDE = "catalog-guide:"
 
 enum class ObservatoryDestination {
     SETTINGS, PREPARATION, POINTING_SETUP, AUXILIARY_CALIBRATION, TARGETS, PUSH_TO, PUSH_TO_AUXILIARY, PHONE_DEBUG,
-    PLATE_SOLVE, SOLVED_FRAMING, POLAR_ALIGNMENT, GUIDE, STACK, PLAYER, SEQUENCE, SOLAR_SCAN
+    PLATE_SOLVE, SOLVED_FRAMING, POLAR_ALIGNMENT, GUIDE, STACK, PLAYER, SEQUENCE, SOLAR_SCAN,
+    WORKSPACE_ROOT
 }
 
 data class ObservatoryPage(val id: Int, val destination: ObservatoryDestination,
@@ -20,7 +22,9 @@ data class ObservatoryNavigation(
     val nextId: Int = 1,
     val suspendedPages: Map<ObservatoryWorkspace, List<ObservatoryPage>> = emptyMap()
 ) {
-    val current: ObservatoryDestination? get() = pages.lastOrNull()?.destination
+    val current: ObservatoryDestination? get() = pages.lastOrNull()?.destination?.takeUnless {
+        it == ObservatoryDestination.WORKSPACE_ROOT
+    }
     val canGoBack: Boolean get() = pages.isNotEmpty() || workspace != ObservatoryWorkspace.CAPTURE
 
     val workspaceStacks get() = suspendedPages + (workspace to pages)
@@ -29,15 +33,28 @@ data class ObservatoryNavigation(
     fun select(workspace: ObservatoryWorkspace): ObservatoryNavigation = if (workspace == this.workspace) this else
         copy(workspace = workspace, pages = suspendedPages[workspace].orEmpty(),
             suspendedPages = (suspendedPages + (this.workspace to pages)) - workspace)
+
+    /** Show the requested root without removing a task already open in that workspace. */
+    fun visitRoot(destination: ObservatoryWorkspace): ObservatoryNavigation {
+        if (destination == workspace && current == null) return this
+        val selected = select(destination)
+        return selected.copy(pages = selected.pages +
+            ObservatoryPage(nextId, ObservatoryDestination.WORKSPACE_ROOT, category = workspace.name),
+            nextId = nextId + 1)
+    }
+
     fun open(destination: ObservatoryDestination, argument: String? = null, category: String? = null): ObservatoryNavigation {
-        if (destination == ObservatoryDestination.PUSH_TO && workspace == ObservatoryWorkspace.CAPTURE && pages.isEmpty()) {
+        if (destination == ObservatoryDestination.PUSH_TO && workspace == ObservatoryWorkspace.CAPTURE && current == null) {
             val sky = select(ObservatoryWorkspace.STAR_MAP)
-            val existing = sky.pages.lastOrNull { it.destination == ObservatoryDestination.PUSH_TO ||
-                it.destination == ObservatoryDestination.PUSH_TO_AUXILIARY }
+            val existing = sky.pages.asReversed().takeWhile { it.destination != ObservatoryDestination.WORKSPACE_ROOT }
+                .firstOrNull { it.destination == ObservatoryDestination.PUSH_TO ||
+                    it.destination == ObservatoryDestination.PUSH_TO_AUXILIARY }
             // Resume the same target and any in-progress alignment above it.
             return if (existing == null) sky.open(destination, category = workspace.name)
             else sky.copy(pages = sky.pages.map {
-                if (it.id == existing.id && it.category == null) it.copy(category = RESUME_SKY_GUIDE_FROM_CAPTURE) else it
+                if (it.id != existing.id || it.category == workspace.name ||
+                    it.category?.startsWith(RESUME_SKY_GUIDE_FROM_CAPTURE) == true) it
+                else it.copy(category = RESUME_SKY_GUIDE_FROM_CAPTURE + it.category?.let { origin -> ":$origin" }.orEmpty())
             })
         }
         // Each stack mode has one coordinator/task. Reopening it must not create an
@@ -63,6 +80,13 @@ data class ObservatoryNavigation(
         else copy(pages = pages + ObservatoryPage(nextId, destination, argument, category), nextId = nextId + 1)
     }
 
+    /** An explicitly picked object gets its own guide, even if a different guide is suspended. */
+    fun guideCatalogTarget(id: String): ObservatoryNavigation {
+        val sky = select(ObservatoryWorkspace.STAR_MAP)
+        val page = ObservatoryPage(nextId, ObservatoryDestination.PUSH_TO, CATALOG_GUIDE + id, workspace.name)
+        return sky.copy(pages = sky.pages + page, nextId = nextId + 1)
+    }
+
     fun viewSolvedFraming(): ObservatoryNavigation {
         val sky = select(ObservatoryWorkspace.STAR_MAP)
         val existing = sky.pages.indexOfLast { it.destination == ObservatoryDestination.SOLVED_FRAMING }
@@ -76,8 +100,15 @@ data class ObservatoryNavigation(
     }
 
     fun back(): ObservatoryNavigation = when {
-        pages.lastOrNull()?.category == RESUME_SKY_GUIDE_FROM_CAPTURE ->
-            copy(pages = pages.dropLast(1) + pages.last().copy(category = null)).select(ObservatoryWorkspace.CAPTURE)
+        pages.lastOrNull()?.category?.startsWith(RESUME_SKY_GUIDE_FROM_CAPTURE) == true -> {
+            val origin = pages.last().category?.substringAfter(':', "")?.ifEmpty { null }
+            copy(pages = pages.dropLast(1) + pages.last().copy(category = origin)).select(ObservatoryWorkspace.CAPTURE)
+        }
+        pages.lastOrNull()?.destination == ObservatoryDestination.WORKSPACE_ROOT ||
+            (current == ObservatoryDestination.PUSH_TO && pages.last().argument?.startsWith(CATALOG_GUIDE) == true) ->
+            copy(pages = pages.dropLast(1)).select(ObservatoryWorkspace.entries.firstOrNull {
+                it.name == pages.last().category
+            } ?: workspace)
         (current == ObservatoryDestination.PUSH_TO || current == ObservatoryDestination.PUSH_TO_AUXILIARY) &&
             pages.last().category == ObservatoryWorkspace.CAPTURE.name ->
             copy(pages = pages.dropLast(1)).select(ObservatoryWorkspace.CAPTURE)
@@ -120,6 +151,8 @@ data class ObservatoryNavigation(
             }
             require(restored.allPages.size <= 256 && restored.allPages.all { it.id > 0 } &&
                 restored.allPages.map { it.id }.toSet().size == restored.allPages.size &&
+                restored.allPages.filter { it.destination == ObservatoryDestination.WORKSPACE_ROOT }
+                    .all { marker -> ObservatoryWorkspace.entries.any { it.name == marker.category } } &&
                 restored.nextId > (restored.allPages.maxOfOrNull { it.id } ?: 0))
             restored
         }.getOrDefault(ObservatoryNavigation())

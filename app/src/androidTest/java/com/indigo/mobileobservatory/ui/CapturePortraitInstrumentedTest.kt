@@ -494,6 +494,37 @@ class CapturePortraitInstrumentedTest {
         compose.onNodeWithText(app.getString(R.string.sim_camera_start)).assertIsDisplayed()
     }
 
+    @Test fun irisUsesOnlyTheExistingStatusBarWithoutResizingTheCameraPreview() {
+        val assistant = com.indigo.mobileobservatory.assistant.IrisConfigStore.get(app)
+        org.junit.Assume.assumeTrue(!assistant.enabled.value && assistant.load() == null)
+        startDemo()
+        try {
+            for ((orientation, configuration) in listOf(
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT to Configuration.ORIENTATION_PORTRAIT,
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE to Configuration.ORIENTATION_LANDSCAPE
+            )) {
+                rotate(orientation, configuration)
+                val preview = compose.onNodeWithTag("capture-preview")
+                val original = preview.getUnclippedBoundsInRoot()
+                compose.onNodeWithTag("iris-launcher").assertDoesNotExist()
+                assistant.enable(com.indigo.mobileobservatory.assistant.IrisConfig(model = "test-chat", key = "test-only"), rememberKey = false)
+                compose.waitUntil(5_000) { compose.onAllNodesWithTag("iris-launcher").fetchSemanticsNodes().size == 1 }
+                compose.onNodeWithTag("iris-launcher").assertIsDisplayed()
+                assertEquals(original, preview.getUnclippedBoundsInRoot())
+                compose.onNodeWithTag("iris-launcher").performClick()
+                compose.onNodeWithTag("iris-panel").assertIsDisplayed()
+                assertEquals(original, preview.getUnclippedBoundsInRoot())
+                evidence("iris-panel-$configuration")
+                compose.onNodeWithContentDescription(app.getString(R.string.iris_close)).performClick()
+                assistant.disable()
+                compose.waitUntil(5_000) { compose.onAllNodesWithTag("iris-launcher").fetchSemanticsNodes().isEmpty() }
+                compose.onNodeWithTag("iris-launcher").assertDoesNotExist()
+                assertEquals(original, preview.getUnclippedBoundsInRoot())
+            }
+        } finally {
+            assistant.disable()
+        }
+    }
     private fun startDemo() {
         compose.onNodeWithText(app.getString(R.string.sim_camera_start)).performClick()
         compose.waitUntil(10_000) { vm.previewBitmap.value != null && (vm.cameraManager.activeCamera as? SimulatedCamera)?.framesEmitted?.let { it >= 4 } == true }

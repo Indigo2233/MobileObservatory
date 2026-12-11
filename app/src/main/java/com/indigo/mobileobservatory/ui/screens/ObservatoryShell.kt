@@ -14,8 +14,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -25,6 +29,11 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.assistant.IrisAction
+import com.indigo.mobileobservatory.assistant.IrisConfigStore
+import com.indigo.mobileobservatory.assistant.IrisDraft
+import com.indigo.mobileobservatory.assistant.IrisStateScope
+import com.indigo.mobileobservatory.assistant.IrisTools
 import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
@@ -32,12 +41,18 @@ import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
+import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.UpdateViewModel
 import java.io.File
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val NavigationSaver = listSaver<ObservatoryNavigation, String>(
     save = { it.save() }, restore = { ObservatoryNavigation.restore(it) })
@@ -113,6 +128,19 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val lifecycleOwner = LocalLifecycleOwner.current
     val solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel = viewModel()
     val context = LocalContext.current
+    val irisStore = remember(context) { IrisConfigStore.get(context) }
+    val irisEnabled by irisStore.enabled.collectAsState()
+    var irisExpanded by remember { mutableStateOf(false) }
+    val irisPage = if (irisEnabled) remember { IrisPageContext() } else null
+    val workspace = navigation.workspace
+    val pageId = navigation.pages.lastOrNull()?.id
+    var openingDetail by remember(irisPage, navigation.workspace, pageId) { mutableStateOf("") }
+    var openedAt by remember(irisPage) { mutableLongStateOf(0L) }
+    val workArea = if (irisEnabled) remember { mutableStateOf(Rect.Zero) } else null
+    val windowView = LocalView.current
+    LaunchedEffect(irisEnabled, navigation.workspace, pageId, quickDevice, immersion.pictureFullScreen) {
+        irisExpanded = false
+    }
     val focus = LocalFocusManager.current
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -205,7 +233,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         mediaNavigationRequest?.let { request ->
             playerFile = request.filePath
             playerCategory = MediaCategory.RECENT
-            if (request.filePath == null && navigation.pages.isEmpty()) select(ObservatoryWorkspace.MEDIA)
+            if (request.filePath == null && navigation.current == null) select(ObservatoryWorkspace.MEDIA)
             else open(ObservatoryDestination.PLAYER)
             onMediaNavigationConsumed(request.id)
         }
@@ -249,7 +277,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     StatusMessageToast(viewModel)
 
     CompositionLocalProvider(LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion,
-        LocalPushCaptureCovered provides (quickDevice != null || (updateState.promptVisible && updateState.manifest != null))) {
+        LocalPushCaptureCovered provides (quickDevice != null || (irisEnabled && irisExpanded) ||
+            (updateState.promptVisible && updateState.manifest != null))) {
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("observatory-shell")) {
         // Classify the capture workspace and the shell from the same measured window on rotation.
         val portrait = maxWidth < maxHeight
@@ -274,6 +303,14 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                 if (!immersion.pictureFullScreen) {
                     ObservatoryDeviceBar(viewModel, redNightMode, onRedNightModeChange,
                         onSettings = { open(ObservatoryDestination.SETTINGS) },
+                        onAssistant = irisPage?.let { page -> {
+                            if (!irisExpanded) {
+                                // Showing chat can pause push-to and clear its most recent optical evidence.
+                                openingDetail = page.snapshot()
+                                openedAt = android.os.SystemClock.elapsedRealtime()
+                            }
+                            irisExpanded = !irisExpanded
+                        } },
                         onDevice = { key -> if (key == "guide") open(ObservatoryDestination.GUIDE) else quickDevice = key })
                 }
                 ObservatorySequenceSummary(viewModel, navigation.current, open)
@@ -281,13 +318,17 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                 if (navigation.workspace != ObservatoryWorkspace.CAPTURE || navigation.current != null) {
                     VirtualObservationBar(viewModel)
                 }
-                Box(Modifier.weight(1f).fillMaxWidth().testTag("observatory-workspace-content")) {
+                val measureWorkArea = if (workArea == null) Modifier else
+                    Modifier.onGloballyPositioned { workArea.value = it.boundsInWindow() }
+                Box(Modifier.weight(1f).fillMaxWidth().then(measureWorkArea).testTag("observatory-workspace-content")) {
                     val workspaceStacks = navigation.workspaceStacks
                     ObservatoryWorkspace.entries.filter { it in workspaceStacks }.forEach { owner ->
                     key(owner) {
                     val stack = workspaceStacks.getValue(owner)
-                    val retainedPages = listOf<ObservatoryPage?>(null) +
-                        stack.filterNot { it.destination == ObservatoryDestination.SOLVED_FRAMING }
+                    val retainedPages = listOf<ObservatoryPage?>(null) + stack.filterNot {
+                        it.destination == ObservatoryDestination.SOLVED_FRAMING ||
+                            it.destination == ObservatoryDestination.WORKSPACE_ROOT
+                    }
                     retainedPages.forEach { page ->
                         val screenKey = page?.let { "page-${it.id}" } ?: "workspace-${owner.name}"
                         key(screenKey) {
@@ -296,9 +337,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                 suspendedPages = navigation.workspaceStacks - owner)
                             val showFraming = owner == ObservatoryWorkspace.STAR_MAP && page == null &&
                                 stack.lastOrNull()?.destination == ObservatoryDestination.SOLVED_FRAMING
-                            val visible = owner == navigation.workspace &&
-                                (page == navigation.pages.lastOrNull() || showFraming)
-                            ObservatoryPageHost(visible) {
+                            val visible = owner == navigation.workspace && (showFraming ||
+                                if (page == null) navigation.current == null else page == navigation.pages.lastOrNull())
+                            ObservatoryPageHost(visible, irisPage) {
                                 savedScreens.SaveableStateProvider(screenKey) {
                                     ObservatoryContent(viewModel, solarScanViewModel, pageNavigation, portrait, target,
                                         if (page?.destination == ObservatoryDestination.STACK) page.argument?.let(StackMode::valueOf) ?: stackMode else stackMode,
@@ -336,6 +377,79 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                     }
                     }
                     }
+                    if (irisEnabled && !immersion.pictureFullScreen && quickDevice == null) {
+                        val tools = remember(context, viewModel, irisPage) {
+                            IrisTools(context.applicationContext, readState = { scope ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    val state = irisObservatoryContext(navigation, viewModel, solarScanViewModel, scope)
+                                    if (scope == IrisStateScope.PAGE) {
+                                        val detail = irisPage?.snapshot().orEmpty()
+                                        if (detail.isEmpty()) state else "$state\nPage while chat is open: $detail"
+                                    } else state
+                                }
+                            }) {
+                                com.indigo.mobileobservatory.pointing.PhoneSiteProvider.savedSite(context)?.site
+                                    ?: viewModel.mountSite.value?.let {
+                                        com.indigo.mobileobservatory.astro.ObserverSite(it.latitudeDeg, it.longitudeDeg)
+                                    }
+                            }
+                        }
+                        val openDraft = if (SequenceFeature.ENABLED) irisSequenceOpener(viewModel.sequenceRuntime,
+                            stillEnabled = { irisStore.enabled.value },
+                            onOpen = { performOpen(ObservatoryDestination.SEQUENCE, null, null) }) else null
+                        IrisAssistantOverlay(tools = tools,
+                            screen = entries.first { it.key == navigation.workspace.name }.label,
+                            stateContext = {
+                                buildString {
+                                    append(irisObservatoryContext(navigation, viewModel, solarScanViewModel))
+                                    if (workspace == ObservatoryWorkspace.STAR_MAP && navigation.current == null) {
+                                        target?.let { append(" selectedSkyTarget=").append(org.json.JSONObject.quote(it.name.singleLineTarget())) }
+                                    }
+                                    if (openingDetail.isNotEmpty()) {
+                                        val age = (android.os.SystemClock.elapsedRealtime() - openedAt) / 1000
+                                        append("\nVisible page before chat opened (${age}s ago): ").append(openingDetail)
+                                    }
+                                }
+                            },
+                            captureScreen = if (navigation.current == ObservatoryDestination.SETTINGS) null else ({
+                                fun samePage() = irisStore.enabled.value && irisExpanded && quickDevice == null &&
+                                    !immersion.pictureFullScreen && navigation.workspace == workspace &&
+                                    navigation.current != ObservatoryDestination.SETTINGS && pageId == navigation.pages.lastOrNull()?.id
+                                val area = workArea?.value
+                                if (area == null || !samePage()) null
+                                else captureIrisWorkspace(windowView, area)?.takeIf { samePage() }
+                            }),
+                            redNightMode = redNightMode, expanded = irisExpanded,
+                            onOpenDraft = openDraft?.let { showDraft -> { draft ->
+                                irisExpanded = false
+                                settingsExits.request("iris-open-draft") { if (irisStore.enabled.value) showDraft(draft) }
+                            } },
+                            onDismiss = { irisExpanded = false }, onAction = { action ->
+                                irisExpanded = false
+                                settingsExits.request("iris-action") {
+                                    if (irisStore.enabled.value) {
+                                        when (action) {
+                                            is IrisAction.OpenFeature -> performOpen(action.destination, action.argument, null)
+                                            is IrisAction.OpenWorkspace -> {
+                                                focus.clearFocus()
+                                                navigation = navigation.visitRoot(action.workspace)
+                                                viewModel.stacking.leave()
+                                            }
+                                            is IrisAction.PushTarget -> {
+                                                val obj = action.target
+                                                val selected = StarMapTarget(obj.pointingTitle, obj.raHours, obj.decDeg, "J2000",
+                                                    solarBody = obj.solarBody)
+                                                chooseTarget(selected)
+                                                val previous = navigation.allPages
+                                                navigation = navigation.guideCatalogTarget(obj.id)
+                                                previous.filter { old -> navigation.allPages.none { it.id == old.id } }
+                                                    .forEach { savedScreens.removeState("page-${it.id}") }
+                                            }
+                                        }
+                                    }
+                                }
+                            })
+                    }
                 }
                 if (!immersion.active && !immersion.pictureFullScreen && !rail) {
                     ObservatoryBottomBar(entries, navigation.workspace.name, selectKey)
@@ -344,7 +458,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         }
     }
     // Keep emergency motion control above every full-screen task and device sheet.
-    if (!(showRoot && navigation.workspace == ObservatoryWorkspace.STAR_MAP && BuildConfig.STELLARIUM_ENABLED) || quickDevice != null) {
+    if (!(showRoot && navigation.workspace == ObservatoryWorkspace.STAR_MAP && BuildConfig.STELLARIUM_ENABLED) ||
+        quickDevice != null || (irisEnabled && irisExpanded)) {
         MountMotionStopPopup(motion, viewModel::stopMountMotion)
     }
     quickDevice?.let { key ->
@@ -352,6 +467,46 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
             onOpenCamera = { quickDevice = null; select(ObservatoryWorkspace.CAPTURE) })
     }
     }
+}
+
+/** The assistant only loads a saved plan into the native editor. Start remains a native action. */
+@Composable
+private fun irisSequenceOpener(runtime: SequenceRuntime, stillEnabled: () -> Boolean, onOpen: () -> Unit): (IrisDraft) -> Unit {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var replacement by remember { mutableStateOf<IrisDraft?>(null) }
+    fun open(draft: IrisDraft, replace: Boolean) {
+        scope.launch {
+            // A cold start may have a recoverable run even when the runtime currently reports Idle.
+            try {
+                runtime.restoreInterruptedSession()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, R.string.iris_sequence_recovery_error, android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (!stillEnabled()) return@launch
+            when (runtime.openSavedDraft(draft.simpleDraft(), replace)) {
+                SequenceDraftOpen.Opened -> onOpen()
+                SequenceDraftOpen.NeedsConfirmation -> replacement = draft
+                SequenceDraftOpen.Busy -> {
+                    android.widget.Toast.makeText(context, R.string.iris_sequence_editor_busy, android.widget.Toast.LENGTH_LONG).show()
+                    onOpen()
+                }
+            }
+        }
+    }
+    replacement?.let { draft ->
+        AlertDialog(onDismissRequest = { replacement = null },
+            title = { Text(stringResource(R.string.iris_sequence_replace_title)) },
+            text = { Text(stringResource(R.string.iris_sequence_replace_detail, draft.targetId)) },
+            confirmButton = { TextButton(onClick = { replacement = null; open(draft, replace = true) }) {
+                Text(stringResource(R.string.iris_sequence_replace_confirm))
+            } },
+            dismissButton = { TextButton(onClick = { replacement = null }) { Text(stringResource(R.string.cancel)) } })
+    }
+    return { draft -> open(draft, replace = false) }
 }
 
 @Composable
@@ -607,7 +762,7 @@ private fun ObservatoryContent(
                 onTabSelected = onSolarTabSelected
             )
         }
-        ObservatoryDestination.SOLVED_FRAMING -> Unit // The star-map root displays this task in its existing renderer.
+        ObservatoryDestination.SOLVED_FRAMING, ObservatoryDestination.WORKSPACE_ROOT -> Unit // Reuse the composed root.
         null -> when (navigation.workspace) {
             ObservatoryWorkspace.CAPTURE -> CaptureWorkspaceScreen(vm, portrait,
                 onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },

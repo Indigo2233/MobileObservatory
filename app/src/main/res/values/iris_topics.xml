@@ -1,0 +1,9 @@
+<resources>
+    <string name="iris_rename_topic">Rename topic</string>
+    <string name="iris_rename_named">Rename %1$s</string>
+    <string name="iris_topic_name">Topic name</string>
+    <plurals name="iris_topic_name_limit">
+        <item quantity="one">Use at most %1$d character.</item>
+        <item quantity="other">Use at most %1$d characters.</item>
+    </plurals>
+</resources>

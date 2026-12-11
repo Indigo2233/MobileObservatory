@@ -266,6 +266,11 @@ fun PlateSolveScreen(
 
     val canSolve = selectedFile != null && loadedHints?.first == selectedFile && userFocal != null &&
         d50Status.installed && !progress.active && !solving && !loadingFile && computedFovDeg != null
+    IrisPageHelp {
+        "ASTAP inputSelected=${selectedFile != null} databaseInstalled=${d50Status.installed}" +
+            " downloading=${progress.active} scaleKnown=${computedFovDeg != null} solveEnabled=$canSolve" +
+            " solving=$solving lastSuccess=${result?.success ?: "unknown"} errorShown=${error != null}"
+    }
     LaunchedEffect(autoSolve, canSolve) {
         if (autoSolve && canSolve && !autoSolveAttempted) {
             autoSolveAttempted = true

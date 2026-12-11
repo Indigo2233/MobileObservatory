@@ -1,0 +1,46 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "iris.moc3",
+    "Textures": [
+      "iris.png"
+    ],
+    "Motions": {
+      "Idle": [
+        {
+          "File": "motions/idle.motion3.json",
+          "FadeInTime": 0,
+          "FadeOutTime": 0
+        }
+      ],
+      "Greet": [
+        {
+          "File": "motions/greet.motion3.json",
+          "FadeInTime": 0,
+          "FadeOutTime": 0
+        }
+      ],
+      "Think": [
+        {
+          "File": "motions/think.motion3.json",
+          "FadeInTime": 0,
+          "FadeOutTime": 0
+        }
+      ],
+      "Reply": [
+        {
+          "File": "motions/reply.motion3.json",
+          "FadeInTime": 0,
+          "FadeOutTime": 0
+        }
+      ],
+      "Error": [
+        {
+          "File": "motions/error.motion3.json",
+          "FadeInTime": 0,
+          "FadeOutTime": 0
+        }
+      ]
+    }
+  }
+}

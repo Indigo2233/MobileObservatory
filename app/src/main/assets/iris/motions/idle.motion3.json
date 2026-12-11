@@ -1,0 +1,1 @@
+{"Version":3,"Meta":{"Duration":0.08,"Fps":12.5,"Loop":false,"AreBeziersRestricted":true,"CurveCount":1,"TotalSegmentCount":1,"TotalPointCount":2,"UserDataCount":0,"TotalUserDataSize":0},"Curves":[{"Target":"Parameter","Id":"ParamIrisFrame","FadeInTime":0,"FadeOutTime":0,"Segments":[0,6,2,0.08,6]}]}

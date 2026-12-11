@@ -26,6 +26,13 @@ internal class SequenceRunInterrupted(message: String) : IllegalStateException(m
 
 enum class SequenceEditorMode { Simple, Advanced }
 
+internal enum class SequenceDraftOpen { Opened, NeedsConfirmation, Busy }
+
+/** Serialize library-name allocation and writes from both the editor and assistant. */
+internal object SavedSequences {
+    fun directory(filesDir: File) = File(filesDir, "sequences")
+}
+
 data class SequenceSkyTarget(
     val name: String,
     val raHours: Double,
@@ -142,6 +149,9 @@ class SequenceRuntime(
         ))
     )
     private val initialDraft = _draft.value
+    private var lastOpenedDraft: SimpleSequenceDraft? = null
+    private val _showSavedDraft = MutableStateFlow(false)
+    internal val showSavedDraft = _showSavedDraft.asStateFlow()
     val draft: StateFlow<SimpleSequenceDraft> = _draft.asStateFlow()
     private val _document = MutableStateFlow<NinaNode?>(null)
     val document: StateFlow<NinaNode?> = _document.asStateFlow()
@@ -234,6 +244,22 @@ class SequenceRuntime(
         _draft.value = draft
     }
 
+    /** Called on the editor's UI thread, after checking for an interrupted session. */
+    internal fun openSavedDraft(draft: SimpleSequenceDraft, replace: Boolean = false): SequenceDraftOpen {
+        if (running() || _locked.value || _state.value.phase == SequencePhase.Interrupted) return SequenceDraftOpen.Busy
+        val current = _draft.value
+        if (!replace && current != initialDraft && current != lastOpenedDraft && current != draft) {
+            return SequenceDraftOpen.NeedsConfirmation
+        }
+        lastOpenedDraft = draft
+        _draft.value = draft
+        _mode.value = SequenceEditorMode.Simple
+        _showSavedDraft.value = true
+        return SequenceDraftOpen.Opened
+    }
+
+    internal fun savedDraftShown() { _showSavedDraft.value = false }
+
     fun templateNames(): List<String> {
         templatesDir.mkdirs()
         return templatesDir.listFiles { file -> file.isFile && file.extension == "json" }
@@ -249,7 +275,7 @@ class SequenceRuntime(
     fun save(name: String) {
         templatesDir.mkdirs()
         val root = currentDocument()
-        File(templatesDir, "${sequenceFileStem(name)}.json").writeSequenceJson(root.toJson())
+        synchronized(SavedSequences) { File(templatesDir, "${sequenceFileStem(name)}.json").writeSequenceJson(root.toJson()) }
         _generation.value = _generation.value + 1
     }
 
@@ -281,7 +307,7 @@ class SequenceRuntime(
                 ?: root.textField("Name")
                 ?: "sequence"
         )
-        File(templatesDir, "$stem.json").writeSequenceJson(root.toJson())
+        synchronized(SavedSequences) { File(templatesDir, "$stem.json").writeSequenceJson(root.toJson()) }
         _document.value = root
         _mode.value = SequenceEditorMode.Advanced
         history.clear()

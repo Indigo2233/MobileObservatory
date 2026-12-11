@@ -33,7 +33,7 @@ internal fun rememberPageForeground(): Boolean {
 }
 
 @Composable
-internal fun ObservatoryPageHost(visible: Boolean, content: @Composable () -> Unit) {
+internal fun ObservatoryPageHost(visible: Boolean, irisPage: IrisPageContext? = null, content: @Composable () -> Unit) {
     val parent = LocalLifecycleOwner.current
     val host = LocalObservatoryHostLifecycleOwner.current ?: parent
     val owner = remember {
@@ -53,7 +53,7 @@ internal fun ObservatoryPageHost(visible: Boolean, content: @Composable () -> Un
     }
     DisposableEffect(owner) { onDispose { owner.registry.currentState = Lifecycle.State.DESTROYED } }
     CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalObservatoryPageVisible provides visible,
-        LocalObservatoryHostLifecycleOwner provides host) {
+        LocalObservatoryHostLifecycleOwner provides host, LocalIrisPageContext provides if (visible) irisPage else null) {
         Box(if (visible) Modifier.fillMaxSize() else Modifier.size(0.dp).clipToBounds().clearAndSetSemantics {}) { content() }
     }
 }

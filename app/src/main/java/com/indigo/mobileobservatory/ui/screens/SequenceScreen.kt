@@ -153,6 +153,14 @@ fun SequenceScreen(
     var startIssues by remember { mutableStateOf<List<SequenceIssue>?>(null) }
     var page by rememberSaveable { mutableStateOf("edit") }
     var templateName by rememberSaveable { mutableStateOf("") }
+    val showSavedDraft by runtime.showSavedDraft.collectAsStateWithPageLifecycle()
+    LaunchedEffect(showSavedDraft) {
+        if (showSavedDraft) {
+            page = "edit"
+            templateName = ""
+            runtime.savedDraftShown()
+        }
+    }
     var fileMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportJson by remember { mutableStateOf<String?>(null) }
     val running = state.phase == SequencePhase.Running || state.phase == SequencePhase.Paused

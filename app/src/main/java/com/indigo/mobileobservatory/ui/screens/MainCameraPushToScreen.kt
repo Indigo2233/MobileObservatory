@@ -109,6 +109,7 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
     }
     BackHandler(enabled = visibility.visible, onBack = ::back)
     if (picking) {
+        IrisPageHelp { "SSE main camera / choose target" }
         PushToTargetPicker({ picking = false }) { choice -> picking = false; onTargetChanged(choice) }
         return
     }
@@ -140,6 +141,27 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
             val from = CoordinateTransform.j2000ToTopocentric(EquatorialCoordinates(axis.raDeg, axis.decDeg), snapshot.at, site, null)
             val to = CoordinateTransform.j2000ToTopocentric(result.goal, snapshot.at, site, null)
             from to to
+        }
+    }
+    IrisPageHelp {
+        buildString {
+            append("SSE main camera")
+            if (targetName.isNotBlank()) append("; target=").append(targetName.singleLineTarget())
+            append("; ").append(when {
+                opticsDialog -> "optical train setup"
+                siteDialog -> "observer site"
+                settings -> "push settings"
+                job != null -> context.getString(R.string.sse_main_solving)
+                blocker != null -> blocker
+                error != null -> context.getString(R.string.sse_main_failed)
+                snapshot == null -> context.getString(R.string.sse_main_first)
+                else -> context.getString(R.string.sse_main_retake)
+            })
+            if (snapshot != null) {
+                append("; measurementFresh=").append(fresh)
+                result?.let { append("; targetInLastExposure=").append(it.inExposure) }
+            }
+            if (site == null) append("; site unset")
         }
     }
     fun measure() {

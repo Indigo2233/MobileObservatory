@@ -125,6 +125,7 @@ private fun SequenceSettingsEditor(vm: CameraViewModel, exit: com.indigo.mobileo
 
 @Composable
 private fun GeneralSettingsPage(updateViewModel: UpdateViewModel) = SettingsPage {
+    com.indigo.mobileobservatory.ui.components.IrisSettings()
     Text(stringResource(R.string.save_location), style = MaterialTheme.typography.titleSmall)
     Text(
         stringResource(R.string.save_location_desc, BuildConfig.APPLICATION_ID),

@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Base64
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -146,6 +147,28 @@ require(!phoneSequenceTest || (sequenceEnabled && !emulatorTest)) {
 
 val observatoryBuildId =
     providers.gradleProperty("observatoryBuildId").orNull?.takeIf { it.isNotBlank() } ?: "development"
+val irisPersonaUrl =
+    providers.gradleProperty("irisPersonaUrl").orNull?.trim().orEmpty()
+require(irisPersonaUrl.isEmpty() || irisPersonaUrl.startsWith("https://")) {
+    "irisPersonaUrl must be empty or use HTTPS."
+}
+val irisPersonaBootstrapKey =
+    providers.environmentVariable("IRIS_PERSONA_BOOTSTRAP_KEY").orNull?.trim().orEmpty()
+val irisPersonaPack = file("src/main/assets/iris/persona.pack")
+if (irisPersonaBootstrapKey.isNotEmpty()) {
+    val keyLength = runCatching {
+        Base64.getDecoder().decode(irisPersonaBootstrapKey).size
+    }.getOrElse {
+        throw GradleException("IRIS_PERSONA_BOOTSTRAP_KEY is not valid Base64.")
+    }
+    require(keyLength == 32) {
+        "IRIS_PERSONA_BOOTSTRAP_KEY must decode to 32 bytes."
+    }
+    require(irisPersonaPack.isFile && irisPersonaPack.length() > 0L) {
+        "Encrypted Iris persona pack is missing: $irisPersonaPack"
+    }
+}
+val irisPersonaLocalEnabled = irisPersonaBootstrapKey.isNotEmpty() && irisPersonaPack.isFile
 
 val rustStackAccumulatorDirectory = file("src/main/rust/stack_accumulator")
 val rustPlanetaryStackDirectory = file("src/main/rust/planetary_stack")
@@ -577,6 +600,13 @@ android {
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
         buildConfigField("boolean", "EMULATOR_TEST", emulatorTest.toString())
+        buildConfigField("String", "IRIS_PERSONA_URL", buildConfigString(irisPersonaUrl))
+        buildConfigField("boolean", "IRIS_PERSONA_LOCAL_ENABLED", irisPersonaLocalEnabled.toString())
+        buildConfigField(
+            "String",
+            "IRIS_PERSONA_BOOTSTRAP_KEY",
+            buildConfigString(irisPersonaBootstrapKey)
+        )
         buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(updateManifestUrl))
         buildConfigField(
             "String",

@@ -539,6 +539,11 @@ fun PolarAlignmentScreen(
         it.value.phase == PolarSamplePhase.CANCELLED && it.value.failedPhase == PolarSamplePhase.SOLVING &&
         it.value.file != null }?.index
     val controlsScroll = rememberScrollState()
+    IrisPageHelp {
+        val complete = samples.take(3).count { it.phase == PolarSamplePhase.COMPLETE }
+        "polar alignment samples=$complete/3 lastPhase=${latestSample?.phase?.name ?: "none"}" +
+            " busy=$taskBusy mountBusy=$mountBusy retrySolveAvailable=${retryIndex != null && !taskBusy && !mountBusy}"
+    }
     LaunchedEffect(retryIndex, taskBusy, mountBusy) {
         if (retryIndex != null && !taskBusy && !mountBusy) controlsScroll.scrollTo(0)
     }

@@ -12,6 +12,7 @@
 
 | 文档 | 状态 | 还缺什么 |
 |---|---|---|
+| [铱 · 随身观测助手](IRIS_FIELD_ASSISTANT.md) | 第一版范围与验收 | 个人 API、现场设备与角色交互验证 |
 | [`WF_PHASE_0_1_ACCEPTANCE.md`](WF_PHASE_0_1_ACCEPTANCE.md) | `[~]` 首批代码与分层证据 | 真实新手、物理设备和系统手势验收 |
 | [`WF_REMAINING_IMPLEMENTATION.md`](WF_REMAINING_IMPLEMENTATION.md) | `[~]` 后续整合与验证总账，含相机/制冷闪退 | 最新代码回归、独立实拍与两名新手验收；本轮状态以此为准 |
 | [`INTERACTION_GUIDELINES.md`](INTERACTION_GUIDELINES.md) | `[~]` P0 规范/基线/原型已有，首批代码已接入 | 真人找入口与现场路径预算验证；复杂编辑器继续迁移 |

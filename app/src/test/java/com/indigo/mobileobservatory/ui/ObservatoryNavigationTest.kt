@@ -7,6 +7,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ObservatoryNavigationTest {
+    @Test fun assistantRootVisitsShowTheExistingRootAndKeepBothWorkspaceTasks() {
+        val capture = ObservatoryNavigation().open(PLATE_SOLVE, "/photo.fits")
+        val media = capture.select(MEDIA).open(PLAYER, "/movie.ser")
+        val visit = media.visitRoot(CAPTURE)
+        assertEquals(CAPTURE, visit.workspace)
+        assertNull(visit.current)
+        assertTrue(visit.canGoBack)
+        assertEquals(visit, visit.visitRoot(CAPTURE))
+        assertTrue(visit.allPages.containsAll(capture.pages + media.pages))
+        val returned = ObservatoryNavigation.restore(visit.open(TARGETS).save()).back().back()
+        assertEquals(MEDIA, returned.workspace)
+        assertEquals(media.pages, returned.pages)
+        assertEquals(capture.pages, returned.select(CAPTURE).pages)
+    }
+
+    @Test fun openingTheCurrentWorkspaceRootFromADetailReturnsToThatDetail() {
+        val detail = ObservatoryNavigation().open(PLAYER, "/saved.ser")
+        val root = detail.visitRoot(CAPTURE)
+        assertNull(root.current)
+        assertEquals(detail.pages, root.back().pages)
+        assertEquals(ObservatoryNavigation(), ObservatoryNavigation().visitRoot(CAPTURE))
+    }
+
+    @Test fun recommendedTargetsPreservePreviousGuidesAndReturnToTheCallingPage() {
+        val sky = ObservatoryNavigation().select(STAR_MAP).open(PUSH_TO).open(POINTING_SETUP)
+        val origin = sky.select(MEDIA).open(PLAYER, "/saved.ser")
+        val first = origin.guideCatalogTarget("M 45")
+        val second = first.guideCatalogTarget("M 31")
+        assertEquals(STAR_MAP, second.workspace)
+        assertEquals(PUSH_TO, second.current)
+        // The old guide may be checking a reference star or its target may have changed in place.
+        assertNotEquals(first.pages.last().id, first.guideCatalogTarget("M 45").pages.last().id)
+        assertEquals(first.pages, second.pages.dropLast(1))
+        assertEquals("catalog-guide:M 31", second.pages.last().argument)
+        val resumed = ObservatoryNavigation.restore(second.save()).back()
+        assertEquals(first.pages, resumed.pages)
+        val returned = resumed.back()
+        assertEquals(MEDIA, returned.workspace)
+        assertEquals(origin.pages, returned.pages)
+        assertEquals(sky.pages, returned.select(STAR_MAP).pages)
+    }
+
+    @Test fun captureCanResumeAGuideOpenedFromMediaAndLaterRestoreItsOriginalBackPath() {
+        val media = ObservatoryNavigation().select(MEDIA).open(PLAYER, "/saved.ser")
+        val guide = media.guideCatalogTarget("M 45")
+        val capture = guide.select(CAPTURE).open(PUSH_TO)
+        assertEquals(guide.pages.last().id, capture.pages.last().id)
+        val returned = ObservatoryNavigation.restore(capture.save()).back()
+        assertEquals(CAPTURE, returned.workspace)
+        val originalGuide = returned.select(STAR_MAP)
+        assertEquals(guide.pages, originalGuide.pages)
+        assertEquals(media.pages, originalGuide.back().pages)
+    }
+
     @Test fun disconnectedCameraOpensTheExistingSkyGuideAndReturnsToCapture() {
         val original = ObservatoryNavigation().select(STAR_MAP).open(TARGETS).open(PUSH_TO)
         val alignment = original.open(POINTING_SETUP)

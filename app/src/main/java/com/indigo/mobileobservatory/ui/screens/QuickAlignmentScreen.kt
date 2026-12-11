@@ -147,6 +147,19 @@ internal fun QuickAlignmentSteps(
         detail = withContext(Dispatchers.Default) { renderPhoneSkyFrame(frame.capture.frame, null, 0) }
     }
     val scene = frozen ?: live
+    val canAdvance = scene != null && failure == 0 && (!picking || point != null && frozen != null)
+    val context = LocalContext.current
+    IrisPageHelp(priority = 1) {
+        val next = when {
+            failure != 0 -> context.getString(failure) + " / " + context.getString(R.string.retry)
+            scene == null -> "waiting for phone preview"
+            !picking -> context.getString(R.string.sse_quick_center_hint)
+            canAdvance -> context.getString(R.string.sse_quick_confirm)
+            else -> context.getString(R.string.sse_quick_pick_hint)
+        }
+        "SSE quick alignment step=${if (picking) 2 else 1}/2; frozen=${frozen != null}; " +
+            "pointSelected=${point != null}; advanceEnabled=$canAdvance; next=$next"
+    }
     val rotation = phonePreviewRotation(scene?.capture?.metadata?.sensorOrientation ?: 0)
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,7 +218,7 @@ internal fun QuickAlignmentSteps(
                             else failure = if (capture.hasIdentifiableLens) R.string.sse_quick_geometry_error else R.string.sse_quick_choose_physical
                         }
                     }
-                }, enabled = scene != null && failure == 0 && (!picking || point != null && frozen != null),
+                }, enabled = canAdvance,
                     modifier = Modifier.fillMaxWidth().testTag("quick-next")) {
                     Text(stringResource(if (picking) R.string.sse_quick_confirm else R.string.sse_quick_centered))
                 }

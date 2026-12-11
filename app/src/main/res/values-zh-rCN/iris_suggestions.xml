@@ -1,0 +1,9 @@
+<resources>
+    <string name="iris_suggest_focus">对焦辅助在哪里？</string>
+    <string name="iris_suggest_push">怎么推镜找到目标？</string>
+    <string name="iris_suggest_solve">在哪里解析一张星空照片？</string>
+    <string name="iris_suggest_choose_target">今晚怎么挑选观测目标？</string>
+    <string name="iris_suggest_sequence">怎么安排一组拍摄曝光？</string>
+    <string name="iris_suggest_observe_named">怎么观测 %1$s？</string>
+    <string name="iris_suggest_draft_named">给 %1$s 写一份 20 张、每张 30 秒的草稿</string>
+</resources>

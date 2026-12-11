@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ViewSize
 import androidx.compose.ui.test.*
@@ -15,6 +16,8 @@ import com.indigo.mobileobservatory.pointing.QuickPushAlignment
 import com.indigo.mobileobservatory.ui.screens.QuickAlignmentImage
 import com.indigo.mobileobservatory.ui.screens.QuickAlignmentSteps
 import com.indigo.mobileobservatory.ui.screens.QuickAlignmentViewport
+import com.indigo.mobileobservatory.ui.screens.IrisPageContext
+import com.indigo.mobileobservatory.ui.screens.LocalIrisPageContext
 import com.indigo.mobileobservatory.ui.screens.phonePreviewRotation
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
@@ -44,16 +47,25 @@ class QuickAlignmentInstrumentedTest {
             try { emit(image); awaitCancellation() } finally { active.decrementAndGet() }
         }
         val aligned = AtomicReference<QuickPushAlignment>()
+        val iris = IrisPageContext()
         var cancelled = false
         compose.setContent {
-            MaterialTheme { QuickAlignmentSteps(frames, false, { cancelled = true }, {}, aligned::set) }
+            CompositionLocalProvider(LocalIrisPageContext provides iris) {
+                MaterialTheme { QuickAlignmentSteps(frames, false, { cancelled = true }, {}, aligned::set) }
+            }
         }
+        compose.runOnIdle { assertTrue(iris.snapshot(), iris.snapshot().contains("step=1/2")) }
         compose.onNodeWithTag("quick-next").assertIsEnabled().performClick()
         compose.onNodeWithTag("quick-next").assertIsNotEnabled()
+        compose.runOnIdle {
+            val state = iris.snapshot()
+            assertTrue(state, state.contains("step=2/2") && state.contains("advanceEnabled=false"))
+        }
         val canvas = compose.onNodeWithTag("quick-actual-image")
         canvas.performTouchInput { click(center) }
         compose.waitUntil { active.get() == 0 }
         compose.onNodeWithTag("quick-next").assertIsEnabled()
+        compose.runOnIdle { assertTrue(iris.snapshot(), iris.snapshot().contains("pointSelected=true; advanceEnabled=true")) }
         compose.onNodeWithTag("quick-freeze").performClick()
         compose.waitUntil { active.get() == 1 }
         compose.onNodeWithTag("quick-next").assertIsNotEnabled()

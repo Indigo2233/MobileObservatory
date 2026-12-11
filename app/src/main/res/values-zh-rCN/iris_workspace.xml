@@ -1,0 +1,5 @@
+<resources>
+    <string name="iris_share_workspace_prompt">把当前工作区截图发给 %1$s，帮你看这个问题？</string>
+    <string name="iris_share_workspace_once">发送这一次</string>
+    <string name="iris_share_workspace_skip">继续用文字</string>
+</resources>

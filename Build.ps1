@@ -9,6 +9,7 @@ param(
     [switch]$PerformanceTest,
     [switch]$SkipLint,
     [string]$BuildId,
+    [string]$IrisPersonaUrl,
     [string]$InstallerDirectory = "bin\Installer"
 )
 
@@ -42,6 +43,16 @@ $apkMetadata = Join-Path $root "app\build\outputs\apk\$buildType\output-metadata
 $installerPath = if ([IO.Path]::IsPathRooted($InstallerDirectory)) { $InstallerDirectory } else { Join-Path $root $InstallerDirectory }
 $apkStem = if ($EmulatorTest) { "IndigoObservatory_emulator_test" } elseif ($PhoneSequenceTest) { "IndigoObservatory_sequence_phone" } elseif ($PerformanceTest) { "IndigoObservatory_performance" } else { "IndigoObservatory_android" }
 $apkOut = Join-Path $installerPath "$apkStem.apk"
+$previousIrisPersonaBootstrapKey = $env:IRIS_PERSONA_BOOTSTRAP_KEY
+$irisPersonaKeyFile = Join-Path $root "secrets\iris-persona\bootstrap.key.b64"
+$irisPersonaPackFile = Join-Path $root "app\src\main\assets\iris\persona.pack"
+$irisPersonaLocalEnabled = Test-Path -LiteralPath $irisPersonaKeyFile
+if ($irisPersonaLocalEnabled) {
+    if (-not (Test-Path -LiteralPath $irisPersonaPackFile)) {
+        throw "The encrypted Iris persona key exists while persona.pack is missing."
+    }
+    $env:IRIS_PERSONA_BOOTSTRAP_KEY = (Get-Content -LiteralPath $irisPersonaKeyFile -Raw).Trim()
+}
 
 function Test-ValidApkArchive {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -133,6 +144,12 @@ try {
     $gradleArgs += "-PemulatorTest=$($EmulatorTest.IsPresent.ToString().ToLowerInvariant())"
     if ($PhoneSequenceTest) { $gradleArgs += "-PphoneSequenceTest=true" }
     if ($PerformanceTest) { $gradleArgs += "-PperformanceTest=true" }
+    if (-not [string]::IsNullOrWhiteSpace($IrisPersonaUrl)) {
+        if (-not $IrisPersonaUrl.StartsWith("https://", [StringComparison]::OrdinalIgnoreCase)) {
+            throw "IrisPersonaUrl must use HTTPS."
+        }
+        $gradleArgs += "-PirisPersonaUrl=$IrisPersonaUrl"
+    }
     $gradleArgs += "-PobservatoryBuildId=$buildIdentity"
 
     & .\gradlew.bat @gradleArgs
@@ -256,6 +273,8 @@ try {
         "stellariumIncluded=$($NonCommercial.IsPresent)"
         "sequenceEnabled=$sequenceEnabled"
         "emulatorTest=$($EmulatorTest.IsPresent)"
+        "irisPersonaEnabled=$(-not [string]::IsNullOrWhiteSpace($IrisPersonaUrl))"
+        "irisPersonaLocalEnabled=$irisPersonaLocalEnabled"
         "applicationId=$($metadata.applicationId)"
         "abis=$(if ($EmulatorTest) { 'x86,x86_64' } else { 'arm64-v8a' })"
         "builtAtUtc=$([DateTime]::UtcNow.ToString('o'))"
@@ -267,5 +286,10 @@ try {
     Write-Host "Build info: $buildInfoOut" -ForegroundColor Green
 }
 finally {
+    if ($null -eq $previousIrisPersonaBootstrapKey) {
+        Remove-Item Env:IRIS_PERSONA_BOOTSTRAP_KEY -ErrorAction SilentlyContinue
+    } else {
+        $env:IRIS_PERSONA_BOOTSTRAP_KEY = $previousIrisPersonaBootstrapKey
+    }
     Pop-Location
 }

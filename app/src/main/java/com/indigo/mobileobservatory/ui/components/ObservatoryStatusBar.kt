@@ -86,6 +86,7 @@ fun ObservatoryStatusBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     onDeviceClick: ((DeviceStatus) -> Unit)? = null,
+    assistantButton: (@Composable () -> Unit)? = null,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier) {
         Column {
@@ -112,6 +113,7 @@ fun ObservatoryStatusBar(
                     }
                 }
                 Spacer(Modifier.width(4.dp))
+                assistantButton?.invoke()
                 val nightDescription = stringResource(R.string.cockpit_red_night)
                 Icon(
                     imageVector = if (redNightMode) Icons.Default.Nightlight

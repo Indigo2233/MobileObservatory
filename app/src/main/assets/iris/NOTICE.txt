@@ -1,0 +1,20 @@
+Iris (铱), the Nanjing University club mascot. Original character and animation
+used in Indigo Observatory with permission from the creator.
+
+The runtime model preserves 27 cels from the supplied animation. Four
+additional poses animate a nod and a head tilt. Eight poses animate a
+clockwise pixel loading ring above the forehead; three additional poses
+reuse the original eyelid frames for a blink every third turn. Open iris.model3.json
+in a compatible model viewer. Greet plays the complete original animation.
+
+The Android build evaluates the model with Purism Core 1.1.0, copyright
+2026 Sakura Motion Project, under the accompanying PurismCore-LICENSE.txt.
+https://github.com/SakuraMotion/PurismCore/releases/tag/v1.1.0
+
+MOC3 export uses Mochi2D revision 4378a87535b0b55101615e05892957b311cc2c5a
+under the accompanying Mochi2D-LICENSE.txt. The model writer can be run with
+Node 24 or newer via scripts/Write-IrisModel.mjs in the project repository.
+https://github.com/waifucave/Mochi2D
+
+These software licenses cover their respective implementations. The character
+artwork and original animation retain their creator's rights.

@@ -16,7 +16,8 @@ import com.indigo.mobileobservatory.R
 
 @Composable
 internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Boolean,
-    onRedNightModeChange: (Boolean) -> Unit, onSettings: () -> Unit, onDevice: (String) -> Unit) {
+    onRedNightModeChange: (Boolean) -> Unit, onSettings: () -> Unit, onDevice: (String) -> Unit,
+    onAssistant: (() -> Unit)? = null) {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val isRecording by viewModel.isRecording.collectAsStateWithPageLifecycle()
     val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
@@ -145,5 +146,6 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
 
     ObservatoryStatusBar(devices = statusDevices, redNightMode = redNightMode, modifier = Modifier.testTag("observatory-device-strip"),
         onToggleRedNight = onRedNightModeChange, onOpenSettings = onSettings,
-        onDeviceClick = { onDevice(it.key) })
+        onDeviceClick = { onDevice(it.key) },
+        assistantButton = onAssistant?.let { click -> { IrisLauncher(redNightMode, click) } })
 }

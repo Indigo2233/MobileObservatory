@@ -288,6 +288,28 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
         fresh -> R.string.wf_push_estimated
         else -> R.string.wfa_push_fresh_required
     }
+    IrisPageHelp {
+        buildString {
+            append("SSE auxiliary camera")
+            if (targetName.isNotBlank()) append("; target=").append(targetName.singleLineTarget())
+            append("; ").append(when {
+                showSite -> "observer site"
+                showMissed -> "eyepiece recovery"
+                editEyepiece -> "eyepiece setup"
+                chooseTarget -> "choose target"
+                options -> "push settings"
+                connection !is ConnectionState.Connected -> "guide camera disconnected"
+                else -> context.getString(stateText)
+            })
+            if (!capturePanelOpen()) {
+                append("; sampleEnabled=").append(canSample)
+                if (site == null) append("; site unset")
+                if (settingBusy) append("; camera settings pending")
+                if (exposureUs !in 500_000f..5_000_000f) append("; required exposure 0.5–5 s")
+                if (verificationState.rejectionReason.isNotBlank()) append("; reason=").append(verificationState.rejectionReason)
+            }
+        }
+    }
     if (showSite) ObserverSiteDialog(site) { showSite = false }
     fun openRecovery() {
         recoveryAtEntry = eyepieceFixState(lastRecoveryFixMs, nowElapsed, fresh, visibleProof)

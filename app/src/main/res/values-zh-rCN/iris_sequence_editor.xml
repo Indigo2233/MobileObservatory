@@ -1,0 +1,7 @@
+<resources>
+    <string name="iris_sequence_editor_busy">新序列已保存。请先结束或恢复当前任务，或解除编辑锁，再打开它。</string>
+    <string name="iris_sequence_recovery_error">未能检查上次中断的任务。请打开序列页查看，新序列已保存。</string>
+    <string name="iris_sequence_replace_title">替换正在编辑的草稿？</string>
+    <string name="iris_sequence_replace_detail">%1$s 已保存在序列库。打开它会替换简单编辑器里尚未保存的修改。</string>
+    <string name="iris_sequence_replace_confirm">替换并打开</string>
+</resources>

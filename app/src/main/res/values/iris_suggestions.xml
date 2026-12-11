@@ -1,0 +1,9 @@
+<resources>
+    <string name="iris_suggest_focus">Where can I find focus assist?</string>
+    <string name="iris_suggest_push">How do I point my telescope at a target?</string>
+    <string name="iris_suggest_solve">Where can I plate solve an image?</string>
+    <string name="iris_suggest_choose_target">How do I choose a target for tonight?</string>
+    <string name="iris_suggest_sequence">How do I plan a sequence of exposures?</string>
+    <string name="iris_suggest_observe_named">How should I observe %1$s?</string>
+    <string name="iris_suggest_draft_named">Draft 20 exposures of %1$s at 30 s each</string>
+</resources>

@@ -272,6 +272,7 @@ fun PushToScreen(
     var singleTrial by remember { mutableStateOf(false) }
     var showDiagnosticDetails by remember { mutableStateOf(false) }
     var diagnosticSolution by remember { mutableStateOf<WideFieldSolveResult?>(null) }
+    val lastSolveForIris = if (LocalIrisPageContext.current != null) remember { mutableStateOf<String?>(null) } else null
     var verificationFailure by remember { mutableStateOf("") }
     var capturedFrame by remember { mutableStateOf<FrameData?>(null) }
     var extraction by remember { mutableStateOf<StarExtractionResult?>(null) }
@@ -395,6 +396,7 @@ fun PushToScreen(
         verificationFailure = ""
         showDiagnostic = false
         diagnosticSolution = null
+        lastSolveForIris?.value = null
         capturedFrame = null
         extraction = null
         calibrationMismatch = false
@@ -727,6 +729,7 @@ fun PushToScreen(
         extraction = null
         diagnosticStatus = ""
         diagnosticSolution = null
+        lastSolveForIris?.value = null
         showDiagnosticDetails = false
         showDiagnostic = diagnostic
         singleTrial = diagnostic && forceSingleFrame
@@ -831,6 +834,9 @@ fun PushToScreen(
                 (ticket == null || ticket.taskGeneration == verification.state.taskGeneration)
             val captureMoved = captureEpoch != source.motionGate.motionEpoch
             val currentTask = sameTask && !captureMoved
+            if (diagnostic || sameTask) lastSolveForIris?.value = result.skySolution?.let {
+                it.failure?.name ?: if (it.success) "solved" else "failed"
+            }
             var accepted = false
             if (quickCapture != null && ticket != null && currentTask && quickCapture == quickAlignment) {
                 val time = SystemClock.elapsedRealtime()
@@ -1132,6 +1138,43 @@ fun PushToScreen(
     // A first-use still has left Camera2 before it reaches the view. Its optional plate solve can
     // be cancelled immediately to start alignment; no other capture opens alongside the camera.
     val trialPhotoReady = showDiagnostic && singleTrial && capturedFrame != null
+    IrisPageHelp {
+        val panel = when {
+            showMissed -> "eyepiece recovery"
+            showTargetSheet -> "choose target"
+            showSettings -> "push settings"
+            showSiteDialog -> "observer site"
+            fieldDialog || opticsDialog -> "optics"
+            showDiagnostic -> "test sky"
+            else -> "guide"
+        }
+        buildString {
+            append("SSE phone / ").append(panel)
+            if (targetName.isNotBlank()) append("; target=").append(targetName.singleLineTarget())
+            append("; alignment=").append(if (calibrationNeeded) "needed" else if (quick != null) "single point" else "precision")
+            if (!cameraGranted) append("; camera permission missing")
+            if (site == null) append("; site unset")
+            if (!capturePanelOpen()) {
+                if (solving) append("; acquiring")
+                if (!showDiagnostic) append("; verification=").append(verificationState.phase.name)
+                if (showDiagnostic && !solving) append("; trialPhoto=").append(capturedFrame != null)
+                extraction?.let { append("; stars=").append(it.stars.size) }
+                lastSolveForIris?.value?.let { append("; lastSolve=").append(it) }
+                if (!showDiagnostic && verificationState.consecutiveFailures > 0) {
+                    append("; retriesFailed=").append(verificationState.consecutiveFailures)
+                    append("; reason=").append(verificationState.rejectionReason)
+                }
+                append("; ").append(when {
+                    showDiagnostic && capturedFrame != null && calibrationNeeded && (!solving || trialPhotoReady) -> context.getString(R.string.sse_align)
+                    showDiagnostic && !solving && capturedFrame == null -> context.getString(R.string.sse_test_again)
+                    showDiagnostic && !solving -> context.getString(R.string.sse_test_telescope)
+                    solving -> context.getString(R.string.wf_push_verifying)
+                    needsSingleFrameVerification && usagePrompt == status -> "single-frame verification needed"
+                    else -> usagePrompt
+                })
+            }
+        }
+    }
     val pendingCanRun = !panelOpen && (!solving || (pendingCameraAction == PushCameraAction.ALIGN && trialPhotoReady))
     LaunchedEffect(pendingCameraAction, cameraGranted, cameraListReady, selectedCamera, pageVisible, pendingCanRun) {
         val action = pendingCameraAction ?: return@LaunchedEffect

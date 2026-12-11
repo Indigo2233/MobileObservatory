@@ -1,0 +1,7 @@
+<resources>
+    <string name="iris_sequence_editor_busy">Your sequence is saved. Finish or recover the current run, or unlock the editor to open it.</string>
+    <string name="iris_sequence_recovery_error">Couldn’t check the previous run. Open Sequence to review it. Your new plan is saved.</string>
+    <string name="iris_sequence_replace_title">Replace the open draft?</string>
+    <string name="iris_sequence_replace_detail">%1$s is saved in your sequence library. Opening it replaces unsaved changes in the simple editor.</string>
+    <string name="iris_sequence_replace_confirm">Replace and open</string>
+</resources>

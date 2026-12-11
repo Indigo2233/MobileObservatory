@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.18)
 project(camera_jni)
 
+# Loaded on demand when the optional assistant's full portrait is displayed.
+add_library(iris_model SHARED iris/iris_jni.c)
+target_link_libraries(iris_model m)
+target_compile_options(iris_model PRIVATE -Os -fvisibility=hidden)
+target_link_options(iris_model PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Build the compute shader with the host tool shipped in the pinned Android NDK.
 if(CMAKE_HOST_WIN32)
     set(GLSLC_HOST "windows-x86_64/glslc.exe")
