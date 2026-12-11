@@ -10,6 +10,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -163,8 +167,28 @@ class GuideEntryInstrumentedTest {
                 assertTrue("$text must fit inside the toolbar", bounds.left >= toolbarBounds.left &&
                     bounds.top >= toolbarBounds.top && bounds.right <= toolbarBounds.right &&
                     bounds.bottom <= toolbarBounds.bottom)
+                assertButtonInkVisible(label, layout, "$text at font scale $scale")
             }
         }
+    }
+
+    // A pill-shaped parent can cut through the end glyphs even when Text reports no overflow.
+    private fun assertButtonInkVisible(label: SemanticsNodeInteraction, layout: TextLayoutResult, name: String) {
+        val actual = label.captureToImage().toPixelMap()
+        val unclipped = ImageBitmap(layout.size.width, layout.size.height)
+        compose.runOnIdle { layout.multiParagraph.paint(Canvas(unclipped), color = Color.White) }
+        val reference = unclipped.toPixelMap()
+        assertEquals(name, reference.width, actual.width)
+        assertEquals(name, reference.height, actual.height)
+        val background = actual[0, 0]
+        var ink = 0
+        for (y in 0 until reference.height) for (x in 0 until reference.width) {
+            // Ignore antialiasing along the glyph outlines and compare only solid strokes.
+            if (reference[x, y].alpha < .9f) continue
+            ink++
+            assertTrue("$name clipped at ($x, $y)", actual[x, y] != background)
+        }
+        assertTrue("$name must contain visible strokes", ink > 0)
     }
 
     @Test fun guideStatusFloatsInsideThePreview() {

@@ -285,6 +285,8 @@ private fun GuideAction(label: Int, icon: androidx.compose.ui.graphics.vector.Im
     modifier: Modifier, stacked: Boolean, action: () -> Unit) {
     TextButton(
         onClick = action, enabled = enabled, modifier = modifier.widthIn(min = 48.dp),
+        // A pill clips the lower corners of the label under the icon.
+        shape = RoundedCornerShape(6.dp),
         contentPadding = if (stacked) PaddingValues(horizontal = 2.dp, vertical = 4.dp) else ButtonDefaults.TextButtonContentPadding,
     ) {
         if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally) {
