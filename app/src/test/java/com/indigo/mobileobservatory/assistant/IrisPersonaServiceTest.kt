@@ -77,6 +77,9 @@ class IrisPersonaServiceTest {
             "堆叠入口在哪里", listOf(IrisAction.OpenWorkspace(ObservatoryWorkspace.CAPTURE, "打开")), false
         ))
         assertEquals("identity", IrisPersonaService.sceneFor("你是谁？", emptyList(), false))
+        assertEquals("identity", IrisPersonaService.sceneFor("Lris是谁？", emptyList(), false))
+        assertEquals("greeting", IrisPersonaService.sceneFor("Iris你好", emptyList(), false))
+        assertEquals("general", IrisPersonaService.sceneFor("Iris Nebula 怎么拍？", emptyList(), false))
         assertEquals("interests", IrisPersonaService.sceneFor("你的兴趣爱好是什么？", emptyList(), false))
         assertEquals("greeting", IrisPersonaService.sceneFor("你好", emptyList(), false))
         assertEquals("greeting", IrisPersonaService.sceneFor("HELLO", emptyList(), false))
@@ -98,50 +101,6 @@ class IrisPersonaServiceTest {
         )) {
             assertNull(IrisPersonaService.cleanPrefix(value))
         }
-        assertNull(IrisPersonaService.cleanPrefix(
-            "This mentions SYNTHETIC_PRIVATE_SENTINEL",
-            listOf("synthetic_private_sentinel")
-        ))
-    }
-
-    @Test fun localPrefixUsesOnlyAFixedSceneAndPrivatePersona() = runTest {
-        val config = IrisConfig(key = "sk-private-test", model = "test-chat-model")
-        val soul = "SYNTHETIC PERSONA\n".repeat(20)
-        var request = JSONObject()
-        val prefix = IrisPersonaService.localPrefix(
-            config,
-            soul,
-            "draft",
-            "zh-CN"
-        ) { _, body ->
-            request = body
-            JSONObject()
-                .put("status", "completed")
-                .put(
-                    "output",
-                    org.json.JSONArray().put(
-                        JSONObject()
-                            .put("type", "message")
-                            .put("role", "assistant")
-                            .put(
-                                "content",
-                                org.json.JSONArray().put(
-                                    JSONObject()
-                                        .put("type", "output_text")
-                                        .put("text", "先把计划检查一遍。")
-                                )
-                            )
-                    )
-                )
-        }
-        assertEquals("先把计划检查一遍。", prefix)
-        assertEquals("test-chat-model", request.getString("model"))
-        assertTrue(request.getString("instructions").contains(soul))
-        assertEquals(
-            "Generate the opening line for scene=draft.",
-            request.getJSONArray("input").getJSONObject(0).getString("content")
-        )
-        assertFalse(request.toString().contains("sk-private-test"))
     }
 
     @Test fun endpointRequiresHttpsAndNoCredentialsQueryOrFragment() {
@@ -162,7 +121,7 @@ class IrisPersonaServiceTest {
         assertEquals("en", IrisPersonaService.localeFor(Locale.US))
     }
 
-    @Test fun taskPromptContainsNoConfidentialPersonaPayload() = runTest {
+    @Test fun buildsWithoutLocalPersonaKeepPublicIdentityOnly() = runTest {
         val config = IrisConfig(key = "sk-private-test", model = "test-chat-model")
         IrisService.converse(
             config,
@@ -172,7 +131,7 @@ class IrisPersonaServiceTest {
             { _, _ -> error("Unexpected tool") }
         ) { _, body ->
             val instructions = body.getString("instructions")
-            assertFalse(instructions.contains("<confidential_persona>"))
+            assertTrue(instructions.contains("iris (铱)"))
             assertFalse(instructions.contains("IRIS_PERSONA_PRIVATE_TEST"))
             assertFalse(instructions.contains("confidential material"))
             JSONObject().put("status", "completed").put(

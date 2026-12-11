@@ -298,7 +298,9 @@ internal fun IrisAssistantOverlay(
             }
             try {
                 val share: (suspend () -> String?)? = if (captureScreen != null) ::shareCurrentWorkspace else null
-                val answer = IrisService.reply(settings, history, pageState, localTools, share) { name, args ->
+                val character = IrisPersonaService.loadLocal(context)
+                ensureActive()
+                val answer = IrisService.reply(settings, history, pageState, localTools, character, share) { name, args ->
                     ensureActive()
                     if (!store.enabled.value || generation != current) throw CancellationException()
                     val result = tools.call(name, args, topicId = topic.id, previousDraft = previousDraft) { committed ->
@@ -314,14 +316,12 @@ internal fun IrisAssistantOverlay(
                     result.output
                 }
                 if (generation == current && store.enabled.value && topics?.activeId == topic.id) {
-                    val persona = IrisPersonaService.decorateConfigured(
-                        context,
-                        settings,
+                    val opening = IrisPersonaService.remoteOpening(
                         IrisPersonaService.sceneFor(question, cards, savedDraft != null)
                     )
                     ensureActive()
                     if (generation == current && store.enabled.value && topics?.activeId == topic.id) {
-                        saveReply(if (persona == null) answer else persona + "\n\n" + answer)
+                        saveReply(if (opening == null) answer else opening + "\n\n" + answer)
                         playback.play(IrisMotion.REPLY)
                     }
                 }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="iris_private_reply">回复中包含私有人设内容。可以换个说法再问一次。</string>
     <string name="iris_greet">和铱打个招呼</string>
     <string name="iris_replay_thinking">重播思考动画</string>
     <string name="iris_pause_motion">暂停形象动画</string>

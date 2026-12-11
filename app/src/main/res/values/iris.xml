@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="iris_private_reply">This reply included private character material. Try rephrasing your question.</string>
     <string name="iris_feature">AI assistant · Iris</string>
     <string name="iris_greet">Say hello to Iris</string>
     <string name="iris_replay_thinking">Replay the thinking animation</string>

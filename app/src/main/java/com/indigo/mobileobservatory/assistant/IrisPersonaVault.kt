@@ -24,7 +24,12 @@ import org.json.JSONObject
 internal data class IrisLocalPersona(
     val soul: String,
     val redactions: List<String>
-)
+) {
+    fun containsPrivateText(text: String): Boolean =
+        text.contains(soul, ignoreCase = true) || redactions.any { text.contains(it, ignoreCase = true) }
+}
+
+internal class IrisPrivateOutputException : IOException("Private character content in model output")
 
 /**
  * Local persona format. The APK carries one AES-GCM pack. After the first
