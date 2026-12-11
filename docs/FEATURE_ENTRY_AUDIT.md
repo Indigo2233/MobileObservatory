@@ -1,6 +1,6 @@
 # 发布版功能入口复核
 
-2026-10-14，因用户反馈「离线数据库下载、解析和昨天的功能像是消失」复核。基线是 GitHub 最新已发布的 [v1.0.7](https://github.com/Indigo2233/MobileObservatory/releases/tag/v1.0.7)（`907f8d3`，2026-10-10 发布）；另对照 `origin/main / v1.0.8` 标签 `7485d04`。存在 v1.0.8 标签不等于已经发布了 v1.0.8 Release。
+2026-10-14，因用户反馈「离线数据库下载、解析和昨天的功能像是消失」复核。基线是 GitHub 最新已发布的 [v1.0.7](https://github.com/Indigo2233/IndigoObservatory/releases/tag/v1.0.7)（`907f8d3`，2026-10-10 发布）；另对照 `origin/main / v1.0.8` 标签 `7485d04`。存在 v1.0.8 标签不等于已经发布了 v1.0.8 Release。
 
 ## 结论与修正
 

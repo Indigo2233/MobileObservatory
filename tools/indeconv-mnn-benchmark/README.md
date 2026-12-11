@@ -23,9 +23,9 @@ The release benchmark disables `MNN_GPU_TIME_PROFILE`; per-operator GPU timing a
 The benchmark uses these fixed external locations:
 
 ```text
-D:\Unity\MobileObservatory-BenchmarkCache\fixtures
-D:\Unity\MobileObservatory-BenchmarkCache\runtime
-D:\Unity\MobileObservatory-BenchmarkCache\results
+D:\Unity\IndigoObservatory-BenchmarkCache\fixtures
+D:\Unity\IndigoObservatory-BenchmarkCache\runtime
+D:\Unity\IndigoObservatory-BenchmarkCache\results
 ```
 
 Prepare or rebuild the environment:
@@ -85,7 +85,7 @@ The foreground APK CPU result is substantially faster than the ADB-shell CPU res
 Full APK-process results are stored outside the repository at:
 
 ```text
-D:\Unity\MobileObservatory-BenchmarkCache\results\20261014-113945-10AE6L10NS000LC-apk\comparison.json
+D:\Unity\IndigoObservatory-BenchmarkCache\results\20261014-113945-10AE6L10NS000LC-apk\comparison.json
 ```
 
 Do not enable `MNN_PIPELINE_DEBUG` in the Android benchmark build. It caused a repeatable exit 139 during session resize on this model.

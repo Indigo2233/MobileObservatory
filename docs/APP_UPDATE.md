@@ -10,8 +10,8 @@ sideloaded applications.
 The application reads a version manifest from an ordered list of locations
 configured at build time:
 
-1. `https://github.com/Indigo2233/MobileObservatory/releases/latest/download/update.json`
-2. `https://indigo2233.github.io/MobileObservatory/update.json`
+1. `https://github.com/Indigo2233/IndigoObservatory/releases/latest/download/update.json`
+2. `https://indigo2233.github.io/IndigoObservatory/update.json`
 
 The GitHub release asset is authoritative. The GitHub Pages copy is a mirror for
 the case where the release asset is unavailable. Both must use the same format:
@@ -21,7 +21,7 @@ the case where the release asset is unavailable. Both must use the same format:
   "schema": 1,
   "versionCode": 44,
   "versionName": "1.0.8",
-  "apkUrl": "https://github.com/Indigo2233/MobileObservatory/releases/download/v1.0.8/IndigoObservatory_android_v1.0.8-build44.apk",
+  "apkUrl": "https://github.com/Indigo2233/IndigoObservatory/releases/download/v1.0.8/IndigoObservatory_android_v1.0.8-build44.apk",
   "sha256": "…64 hex characters…",
   "notes": "Release notes shown in the update prompt.",
   "mandatory": false,

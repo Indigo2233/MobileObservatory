@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$CacheRoot = 'D:\Unity\MobileObservatory-BenchmarkCache',
+    [string]$CacheRoot = 'D:\Unity\IndigoObservatory-BenchmarkCache',
     [string]$AndroidSdk = 'D:\Unity\AndroidSDK34',
     [string]$MnnTag = '3.6.1',
     [string]$MnnCommit = 'd407447ed56c4121a11ccbd266dc184ca1ead0c2',

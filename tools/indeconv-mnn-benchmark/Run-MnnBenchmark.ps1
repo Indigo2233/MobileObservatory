@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$CacheRoot = 'D:\Unity\MobileObservatory-BenchmarkCache',
+    [string]$CacheRoot = 'D:\Unity\IndigoObservatory-BenchmarkCache',
     [string]$AdbPath = '',
     [string]$Serial = '',
     [ValidateSet('opencl-image', 'opencl-buffer', 'vulkan-image', 'vulkan-fp32', 'cpu-fp16', 'cpu-fp32')]

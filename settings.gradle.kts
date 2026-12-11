@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MobileObservatory"
+rootProject.name = "IndigoObservatory"
 include(":app")

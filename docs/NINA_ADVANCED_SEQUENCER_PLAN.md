@@ -1,6 +1,6 @@
 # 高级序列对齐 NINA 执行计划
 
-> **序列在开发构建中按需启用。** N0–N5 的实现位于 `main`。N4 的子帧曝光保留原始字段，执行时提示跳过。正式版启用条件见 N6 真机验收。[issue #4](https://github.com/Indigo2233/MobileObservatory/issues/4)
+> **序列在开发构建中按需启用。** N0–N5 的实现位于 `main`。N4 的子帧曝光保留原始字段，执行时提示跳过。正式版启用条件见 N6 真机验收。[issue #4](https://github.com/Indigo2233/IndigoObservatory/issues/4)
 >
 > 本文替代 [`DSO_SEQUENCE_PLAN.md`](DSO_SEQUENCE_PLAN.md) 第 3.2 节里的高级序列部分、第 4 节（序列模型）和第 5.2–5.3 节（主循环与失败）。简单序列、状态页、会话记录、测量仍以那份文档为准。
 >

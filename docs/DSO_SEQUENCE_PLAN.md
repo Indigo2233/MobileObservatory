@@ -1,6 +1,6 @@
 # 深空摄影序列执行计划
 
-> 状态：**M1–M6 代码已落地，M7 夜间验收未做。** 追踪 [issue #4](https://github.com/Indigo2233/MobileObservatory/issues/4)。
+> 状态：**M1–M6 代码已落地，M7 夜间验收未做。** 追踪 [issue #4](https://github.com/Indigo2233/IndigoObservatory/issues/4)。
 >
 > 高级序列的编辑、目录和执行规则改由 [`NINA_ADVANCED_SEQUENCER_PLAN.md`](NINA_ADVANCED_SEQUENCER_PLAN.md) 定义，替代本文第 3.2 节的高级序列部分、第 4 节和第 5.2–5.3 节。
 >

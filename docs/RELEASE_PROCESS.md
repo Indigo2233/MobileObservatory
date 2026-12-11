@@ -135,7 +135,7 @@ release build before publication or validation.
 
 GitHub Releases attach only those installer artifacts. Application and Stellarium
 source stay in this repository at the release tag; do not upload
-`MobileObservatory_Source_*.zip` or `StellariumWebEngine_*.zip`.
+`IndigoObservatory_Source_*.zip` or `StellariumWebEngine_*.zip`.
 
 The optional `Android Release Candidate` workflow uploads a 14-day candidate
 artifact and does not publish a GitHub Release. Publication remains a separate

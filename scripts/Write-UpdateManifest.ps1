@@ -3,7 +3,7 @@
 # signed APK that was actually built.
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
-    [string]$Repository = "Indigo2233/MobileObservatory",
+    [string]$Repository = "Indigo2233/IndigoObservatory",
     [string]$InstallerDir = "bin/Installer",
     [string]$OutputPath = "",
     [string]$NotesFile = "",

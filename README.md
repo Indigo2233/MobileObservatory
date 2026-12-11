@@ -1,11 +1,11 @@
 # 靛空台（Indigo Observatory）
 
-[![Android CI](https://github.com/Indigo2233/MobileObservatory/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Indigo2233/MobileObservatory/actions/workflows/android-ci.yml)
+[![Android CI](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 靛空台是一款在 Android 手机 / 平板上运行的天文设备控制应用。相机、赤道仪、导星与配件各自独立连接，可单独使用，也可组成完整的观测与拍摄台。
 
-仓库目录与 Android 包名仍为 `MobileObservatory` / `com.indigo.mobileobservatory`。
+仓库名为 `IndigoObservatory`。Android 包名仍为 `com.indigo.mobileobservatory`，用于兼容现有安装升级。
 
 ## 能做什么
 

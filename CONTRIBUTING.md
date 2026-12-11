@@ -4,7 +4,7 @@ Contributions are welcome through GitHub issues and pull requests.
 
 Maintainers with direct push access to `main` can run the relevant checks, commit
 on an up-to-date local `main`, and push with `git push origin main` when `origin`
-points to `Indigo2233/MobileObservatory`. A push to `main` starts Android CI.
+points to `Indigo2233/IndigoObservatory`. A push to `main` starts Android CI.
 
 ## Before opening an issue
 

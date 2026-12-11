@@ -32,7 +32,7 @@ Android 集成层还会随选中的天体传递引擎给出的名称标识。推
 ## 对应源码
 
 GitHub Release 只上传 APK、SHA-256 和构建信息，不附带
-`MobileObservatory_Source_*.zip` 或 `StellariumWebEngine_*.zip`。
+`IndigoObservatory_Source_*.zip` 或 `StellariumWebEngine_*.zip`。
 
 每个 APK 的对应源码包括其构建信息中 `commit` 指向的本仓库提交（含 libusb
 子模块与 `patches/libusb-android-fd.patch`、固定提交 `2b047d9` 的 MJSol'Ex

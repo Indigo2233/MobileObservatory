@@ -83,8 +83,8 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 
 try {
-    $appSource = Join-Path $tempRoot "MobileObservatory"
-    $appTar = Join-Path $tempRoot "MobileObservatory.tar"
+    $appSource = Join-Path $tempRoot "IndigoObservatory"
+    $appTar = Join-Path $tempRoot "IndigoObservatory.tar"
     New-Item -ItemType Directory -Path $appSource -Force | Out-Null
     Invoke-NativeCommand -FilePath "git" -Arguments @(
         "-C", $repoRoot, "archive", "--format=tar", "--output=$appTar", $sourceCommit
@@ -116,7 +116,7 @@ try {
     ) | Set-Content -LiteralPath (Join-Path $appSource "SOURCE_MANIFEST.txt") -Encoding utf8
 
     $applicationArchive = Join-Path $OutputDirectory (
-        "MobileObservatory_Source_{0}.zip" -f $sourceCommit.Substring(0, 12)
+        "IndigoObservatory_Source_{0}.zip" -f $sourceCommit.Substring(0, 12)
     )
     Compress-SourceTree -SourceDirectory $appSource -ArchivePath $applicationArchive
 

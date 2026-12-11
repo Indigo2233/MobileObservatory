@@ -529,12 +529,12 @@ tasks.withType<Test>().configureEach {
 val updateManifestUrl =
     providers.gradleProperty("updateManifestUrl").orNull
         ?.takeIf { it.isNotBlank() }
-        ?: "https://github.com/Indigo2233/MobileObservatory/releases/latest/download/update.json"
+        ?: "https://github.com/Indigo2233/IndigoObservatory/releases/latest/download/update.json"
 
 val updateManifestFallbackUrl =
     providers.gradleProperty("updateManifestFallbackUrl").orNull
         ?.takeIf { it.isNotBlank() }
-        ?: "https://indigo2233.github.io/MobileObservatory/update.json"
+        ?: "https://indigo2233.github.io/IndigoObservatory/update.json"
 
 fun buildConfigString(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

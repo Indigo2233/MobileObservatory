@@ -70,7 +70,7 @@
 - Player One 接入 SDK 原生 `startExposure(true)`。触发前清空历史队列，完整读取首张新图后结束，不重复触发。其他相机沿用现有采集启动与丢帧策略，取得一个完整新帧后停止，可能产生额外的硬件曝光；原生单次接口待各厂商分别验收。
 - 完成、取消、断线和超时均执行不可取消的停止清理；无法确认 SDK 停止或取图线程退出时，本次采集失败并阻止解析和后续转轴。晚到回调只归还缓存。拍摄页保留最后预览与暂停状态，用户返回后可恢复预览。
 - 录制、录制文件收尾、实时叠加、自动曝光和待写入设置会阻止极轴采集，避免抢占当前任务。采集期间保留相机与设置所有权，CFA、软件合并和帧有效位深继续来自采样配置与原始帧。FITS `DATE-OBS` 按帧接收时间减实际曝光估算，停止、线程等待和写盘时间不再推迟观测时刻。
-- 基线 [40212674407](https://github.com/Indigo2233/MobileObservatory/actions/runs/40212674407) 在独立诊断分支复现实际 ViewModel 拍完后仍连续采集。新增 JVM 回归覆盖原生/流式采样、缓存所有权、旧帧、取消、超时、断线/参数失效、启动失败和停止失败；Android 集成回归覆盖三点解析与点间停采、取消、录制占用及 FITS 时间戳。最终执行与候选包核验记录在验证后追加。
+- 基线 [40212674407](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40212674407) 在独立诊断分支复现实际 ViewModel 拍完后仍连续采集。新增 JVM 回归覆盖原生/流式采样、缓存所有权、旧帧、取消、超时、断线/参数失效、启动失败和停止失败；Android 集成回归覆盖三点解析与点间停采、取消、录制占用及 FITS 时间戳。最终执行与候选包核验记录在验证后追加。
 - 本地无连接的 Android 设备。真实 Player One Uranus-C PRO 与 OnStep USB 的单次曝光、取消和到位采样仍需现场验收。
 
 ## 三点完成后的图像调整视图
@@ -79,9 +79,9 @@
 - 每次 ASTAP 解算冻结对应图像的 TAN WCS，包含参考像素和 CD/PC/CDELT/CROTA 方向信息。投影保持相机原始行序、镜像、旋转和解算合并倍率。缺少完整 WCS 或不支持的畸变时保留数值结果，明确说明辅助线不可用。
 - 星场在图像中的运动通过物理旋转的逆变换计算；两条实线对应先方位、后高度的精确校正路径，平移后的对边组成平行四边形。目标超出图像时，概览同时容纳图像边界与真实目标位置。全屏检查与区域 1:1 使用同一像素坐标绘制辅助线。
 - 主操作在三点完成后变为开始连续调整，复用已有采样和残差估计；新解算成功后同步更新图像、辅助图和误差。新曝光等待期间保留上次有效结果；全屏检查固定当时的图像与误差快照。重新采样前三点或重新开始时清除旧结果，试拍保持独立。
-- 新增纯数学回归验证 TAN 往返、旋转/镜像、RA 环绕、合并倍率、南北半球的星点运动方向、持续调整的固定目标及零误差退化。代码 `2d3dd774a7efc6c562158e14655d4400f468d154` 的 72 项相关 JVM 回归全部通过，主代码、Android 测试源码编译和 Android lint 通过；[完整 Android CI 40203887560](https://github.com/Indigo2233/MobileObservatory/actions/runs/40203887560) 已通过。
-- [完整页面运行 40203892786](https://github.com/Indigo2233/MobileObservatory/actions/runs/40203892786) 在 API 34 模拟器执行 6 项测试，0 失败、0 错误、0 跳过。新增用例通过实际页面完成三点成功解算，验证总误差 30.00′、方位误差 24.00′、高度误差 18.00′，检查主预览与全屏辅助图，再验证连续调整后同步更新为总误差 6.71′、方位误差 6.00′、高度误差 3.00′；等待曝光和停止后保留最近有效结果。已目视检查三点结果、全屏结果与更新残差截图，保存在 `bin/Candidates/2d3dd77/ui-validation/reports/polar-ui-screenshots/`。
-- [签名候选构建 40203899896](https://github.com/Indigo2233/MobileObservatory/actions/runs/40203899896) 生成 v1.0.9 / build 52，源码为上述提交，包名 `com.indigo.mobileobservatory`，采用 release 变体、arm64-v8a 架构，序列入口及模拟器测试开关关闭。下载后核验正式签名、Android 8 兼容签名及冻结 ZWO/libusb 库的字节数与 SHA-256；版本化 APK、通用文件名、哈希旁文件与构建信息一致。APK SHA-256 为 `22bfdc9b5e03abd2852f3a7acda30a9f37fb0f1f51da9cadec70aa3eb84c5042`，安装包及 `verification.json` 保存在 `bin/Candidates/2d3dd77/`。
+- 新增纯数学回归验证 TAN 往返、旋转/镜像、RA 环绕、合并倍率、南北半球的星点运动方向、持续调整的固定目标及零误差退化。代码 `2d3dd774a7efc6c562158e14655d4400f468d154` 的 72 项相关 JVM 回归全部通过，主代码、Android 测试源码编译和 Android lint 通过；[完整 Android CI 40203887560](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40203887560) 已通过。
+- [完整页面运行 40203892786](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40203892786) 在 API 34 模拟器执行 6 项测试，0 失败、0 错误、0 跳过。新增用例通过实际页面完成三点成功解算，验证总误差 30.00′、方位误差 24.00′、高度误差 18.00′，检查主预览与全屏辅助图，再验证连续调整后同步更新为总误差 6.71′、方位误差 6.00′、高度误差 3.00′；等待曝光和停止后保留最近有效结果。已目视检查三点结果、全屏结果与更新残差截图，保存在 `bin/Candidates/2d3dd77/ui-validation/reports/polar-ui-screenshots/`。
+- [签名候选构建 40203899896](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40203899896) 生成 v1.0.9 / build 52，源码为上述提交，包名 `com.indigo.mobileobservatory`，采用 release 变体、arm64-v8a 架构，序列入口及模拟器测试开关关闭。下载后核验正式签名、Android 8 兼容签名及冻结 ZWO/libusb 库的字节数与 SHA-256；版本化 APK、通用文件名、哈希旁文件与构建信息一致。APK SHA-256 为 `22bfdc9b5e03abd2852f3a7acda30a9f37fb0f1f51da9cadec70aa3eb84c5042`，安装包及 `verification.json` 保存在 `bin/Candidates/2d3dd77/`。
 - 上述页面测试使用模拟相机与解算输入。真实 Player One 相机、OnStep USB 及天空解算仍需现场验收；build 52 为签名候选包。
 
 ## 预览星点与自动拉伸补充
@@ -92,7 +92,7 @@
 - build 53 的主预览、缩略图与全屏检查使用 `PolarImagePreview`，自动黑白点采用与相机预览共享的 0.1% / 99.9% 参数，取消极轴页额外的 Gamma 2.2 设置。直方图按像素取样并包含所有通道；百分位相同仍以实测天空为黑点。当前版本的共用渲染见上节。
 - 修改属于显示路径。保存的原始 FITS 与 ASTAP 输入保持原始像素，显示拉伸不会增加解算器识别到的星数。本次 `app(1).log` 显示 build 51 在 3856×2180、BAYER_RG8 下仅识别到 2～4 颗星，仍需用本次失败原图核对实际信号与检测条件。
 
-最终代码 `661bc53ea6d0c281a6fc5c0f59eea1585be134a8` 的 1165 项 JVM 回归、Android 测试源码编译与 Lint 全部通过。[完整页面运行 40208691717](https://github.com/Indigo2233/MobileObservatory/actions/runs/40208691717) 共 12 项测试全部通过，新增用例将同一原始帧交给实际相机预览和极轴页面，验证稀疏星点保留且背景保持深色。数值回归另覆盖小星点缩图、RGB 全通道统计、四种 Bayer 排列与奇数裁切、不完整边缘及 16 位细微差异。三点误差与平行四边形流程继续通过。[签名候选构建 40208623552](https://github.com/Indigo2233/MobileObservatory/actions/runs/40208623552) 生成 v1.0.9 / build 53，源码、签名、哈希与冻结相机库核验记录见 [导星诊断补充](GUIDING_WORKBENCH.md#进入页面崩溃的诊断补充)。
+最终代码 `661bc53ea6d0c281a6fc5c0f59eea1585be134a8` 的 1165 项 JVM 回归、Android 测试源码编译与 Lint 全部通过。[完整页面运行 40208691717](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40208691717) 共 12 项测试全部通过，新增用例将同一原始帧交给实际相机预览和极轴页面，验证稀疏星点保留且背景保持深色。数值回归另覆盖小星点缩图、RGB 全通道统计、四种 Bayer 排列与奇数裁切、不完整边缘及 16 位细微差异。三点误差与平行四边形流程继续通过。[签名候选构建 40208623552](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40208623552) 生成 v1.0.9 / build 53，源码、签名、哈希与冻结相机库核验记录见 [导星诊断补充](GUIDING_WORKBENCH.md#进入页面崩溃的诊断补充)。
 
 ## 2026-10-25 现场反馈
 
@@ -122,13 +122,13 @@
 
 ## 本次完整页面回归
 
-新增 `PolarWorkflowScreenInstrumentedTest` 在实际极轴页面注入相机和解算边界，覆盖：未安装星表时 3 秒试拍实际传入 3,000,000 微秒；解算挂起时可见采样图并可打开/关闭全屏检查；星点不足与 USB 断线原因直接显示在主区域。基线运行 [40196428220](https://github.com/Indigo2233/MobileObservatory/actions/runs/40196428220) 已在模拟器复现三项失败。
+新增 `PolarWorkflowScreenInstrumentedTest` 在实际极轴页面注入相机和解算边界，覆盖：未安装星表时 3 秒试拍实际传入 3,000,000 微秒；解算挂起时可见采样图并可打开/关闭全屏检查；星点不足与 USB 断线原因直接显示在主区域。基线运行 [40196428220](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40196428220) 已在模拟器复现三项失败。
 
 追加实际横屏与 360×480 dp、200% 字体回归。测试先发现错误详情挤占图像，以及全屏检查的系统返回误入页面取消处理；相应修复按实际视口限制错误区高度，将检查返回与任务退出分开，并明确深色背景的文字颜色。原生对话框继续保留默认返回路径，覆盖对话框与页面两种返回分发。截图通过模拟器共享下载目录保存，测试包卸载后仍可导出检查。
 
-最终代码 `5d9195a150045adc4344a22de4b56743cda80b6a` 的 [完整页面运行 40200003084](https://github.com/Indigo2233/MobileObservatory/actions/runs/40200003084) 在 API 34 / Pixel 2 模拟器执行 5 项测试，0 失败、0 错误、0 跳过。覆盖无星表试拍与 3 秒曝光传参、解算期间全屏查看/关闭/系统返回、7 星点失败原因、USB 取图异常、200% 字体和实际横屏。已检查常规字号、完整失败说明、大字体和横屏截图；当前失败与图像保持可见，日志入口直接可达。
+最终代码 `5d9195a150045adc4344a22de4b56743cda80b6a` 的 [完整页面运行 40200003084](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40200003084) 在 API 34 / Pixel 2 模拟器执行 5 项测试，0 失败、0 错误、0 跳过。覆盖无星表试拍与 3 秒曝光传参、解算期间全屏查看/关闭/系统返回、7 星点失败原因、USB 取图异常、200% 字体和实际横屏。已检查常规字号、完整失败说明、大字体和横屏截图；当前失败与图像保持可见，日志入口直接可达。
 
-相关 JVM 回归增至 258 项，全部通过；主代码、Android 测试源码编译及 Android lint 通过。[完整 Android CI 40200000733](https://github.com/Indigo2233/MobileObservatory/actions/runs/40200000733) 也已通过。[签名候选构建 40200007379](https://github.com/Indigo2233/MobileObservatory/actions/runs/40200007379) 生成 v1.0.9 / build 51，保持序列入口关闭及 arm64-v8a 架构。下载后核对包名、源码提交、正式签名与 Android 8 兼容签名，并逐字节核对冻结的 ZWO/libusb 库。APK SHA-256 为 `d58b477f477f1e2d3f814961f49de63984922d410529108a56f3fa83f29d6b79`；本地候选与截图保存在 `bin/Candidates/5d9195a/`。
+相关 JVM 回归增至 258 项，全部通过；主代码、Android 测试源码编译及 Android lint 通过。[完整 Android CI 40200000733](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40200000733) 也已通过。[签名候选构建 40200007379](https://github.com/Indigo2233/IndigoObservatory/actions/runs/40200007379) 生成 v1.0.9 / build 51，保持序列入口关闭及 arm64-v8a 架构。下载后核对包名、源码提交、正式签名与 Android 8 兼容签名，并逐字节核对冻结的 ZWO/libusb 库。APK SHA-256 为 `d58b477f477f1e2d3f814961f49de63984922d410529108a56f3fa83f29d6b79`；本地候选与截图保存在 `bin/Candidates/5d9195a/`。
 
 模拟器注入相机和解算边界用于验证页面行为，真实 Player One 相机、OnStep USB 与天空解算仍需现场验收。候选包已完成上述验证，未替代 GitHub 正式更新源。
 
@@ -161,7 +161,7 @@ Android 回归源码覆盖失败图像查看、原始输出展开、重新解算
 `InterruptedIOException`。修复版使用独立文件接收子进程输出，取消过程不再依赖
 该读取线程；相应原生进程生命周期回归覆盖重复取消和启动后立即取消。
 
-这次修复已从工作副本迁入 `D:\Unity\MobileObservatory` 的 `main`，
+这次修复已从工作副本迁入 `D:\Unity\IndigoObservatory` 的 `main`，
 主项目原有 Gradle 本地性能设置保留。此前主项目与工作副本的 APK 都显示
 v1.0.9 / build 60，日志中的版本号不足以区分它们。后续标准脚本构建会嵌入
 分支、提交和时间组成的构建标识，同时显示在设置的关于区域、启动日志和

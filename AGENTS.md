@@ -1,8 +1,8 @@
-# Mobile Observatory engineering guide
+# Indigo Observatory engineering guide
 
 This repository contains the standalone Android application **Indigo Observatory**
-(显示名：靛空台). The git/Android package identity remains `mobileobservatory`
-for continuity.
+(显示名：靛空台). The Android package identity remains `mobileobservatory` for
+continuity.
 
 ## Product identity
 
@@ -13,7 +13,7 @@ for continuity.
 
 ## Required workspace
 
-All work on this project must use `D:\Unity\MobileObservatory`, on `main`.
+All work on this project must use `D:\Unity\IndigoObservatory`, on `main`.
 The maintainer explicitly requires the main project directory. Do not create or
 switch to another worktree or checkout, including Codex-managed worktrees.
 If the session starts in another checkout, use the main project for every project

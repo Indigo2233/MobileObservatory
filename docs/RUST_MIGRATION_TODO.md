@@ -137,7 +137,7 @@ cargo install cargo-ndk --locked
 每个迁移项完成后：
 
 ```powershell
-pwsh -NoProfile -File C:\Users\yao.su\.codex\skills\codexreview-loop\scripts\review-loop.ps1 start -Repo D:\Unity\MobileObservatory -Revision HEAD
+pwsh -NoProfile -File C:\Users\yao.su\.codex\skills\codexreview-loop\scripts\review-loop.ps1 start -Repo D:\Unity\IndigoObservatory -Revision HEAD
 ```
 
 根据审查结果修复、反驳或记录延期项。审查收敛后提交：

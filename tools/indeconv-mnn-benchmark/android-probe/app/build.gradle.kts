@@ -5,7 +5,7 @@ plugins {
 }
 
 val benchmarkCacheRoot = providers.gradleProperty("benchmarkCacheRoot")
-    .orElse("D:/Unity/MobileObservatory-BenchmarkCache")
+    .orElse("D:/Unity/IndigoObservatory-BenchmarkCache")
     .get()
 val mnnSource = "$benchmarkCacheRoot/MNN-3.6.1"
 val mnnLibrary = "$benchmarkCacheRoot/runtime/libMNN.so"
