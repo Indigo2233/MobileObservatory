@@ -36,18 +36,30 @@ internal object IrisPersonaCrypto {
     private const val NONCE_BYTES = 12
     private const val TAG_BYTES = 16
     private const val MAX_BYTES = 512 * 1024
+    internal const val MAX_CONTAINER_BYTES = MAX_BYTES + 4 * 1024
     internal val PACK_MAGIC = "IRISPACK".toByteArray(StandardCharsets.US_ASCII)
     internal val CACHE_MAGIC = "IRISCACHE".toByteArray(StandardCharsets.US_ASCII)
 
-    internal fun seal(payload: ByteArray, key: ByteArray, magic: ByteArray): ByteArray {
+    internal fun seal(
+        payload: ByteArray,
+        key: ByteArray,
+        magic: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
         require(key.size == 32)
-        return sealWithKey(payload, SecretKeySpec(key, "AES"), magic)
+        return sealWithKey(payload, SecretKeySpec(key, "AES"), magic, aad)
     }
 
-    internal fun sealWithKey(payload: ByteArray, key: SecretKey, magic: ByteArray): ByteArray {
+    internal fun sealWithKey(
+        payload: ByteArray,
+        key: SecretKey,
+        magic: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
         require(payload.isNotEmpty() && payload.size <= MAX_BYTES)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
+        if (aad != null) cipher.updateAAD(aad)
         val nonce = cipher.iv
         require(nonce.size == NONCE_BYTES)
         val ciphertext = cipher.doFinal(payload)
@@ -60,13 +72,23 @@ internal object IrisPersonaCrypto {
             .array()
     }
 
-    internal fun open(container: ByteArray, key: ByteArray, magic: ByteArray): ByteArray {
+    internal fun open(
+        container: ByteArray,
+        key: ByteArray,
+        magic: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
         require(key.size == 32)
-        return openWithKey(container, SecretKeySpec(key, "AES"), magic)
+        return openWithKey(container, SecretKeySpec(key, "AES"), magic, aad)
     }
 
-    internal fun openWithKey(container: ByteArray, key: SecretKey, magic: ByteArray): ByteArray {
-        if (container.size !in magic.size + 1 + NONCE_BYTES + 4 + TAG_BYTES..MAX_BYTES) {
+    internal fun openWithKey(
+        container: ByteArray,
+        key: SecretKey,
+        magic: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
+        if (container.size !in magic.size + 1 + NONCE_BYTES + 4 + TAG_BYTES..MAX_CONTAINER_BYTES) {
             throw IOException("Invalid persona container size")
         }
         val input = ByteBuffer.wrap(container)
@@ -85,6 +107,7 @@ internal object IrisPersonaCrypto {
         input.get(ciphertext)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
+        if (aad != null) cipher.updateAAD(aad)
         return cipher.doFinal(ciphertext).also {
             if (it.size > MAX_BYTES) throw IOException("Persona payload is too large")
         }
@@ -134,22 +157,25 @@ internal class IrisPersonaVault(context: Context) {
     @Synchronized
     fun load(): IrisLocalPersona? {
         if (!BuildConfig.IRIS_PERSONA_LOCAL_ENABLED) return null
-        readCache()?.let { return it }
+        val packSha256 = BuildConfig.IRIS_PERSONA_PACK_SHA256
+        if (packSha256.length != 64) return null
+        val aad = packSha256.toByteArray(Charsets.US_ASCII)
+        readCache(aad)?.let { return it }
         val bootstrap = Base64.decode(BuildConfig.IRIS_PERSONA_BOOTSTRAP_KEY, Base64.DEFAULT)
         if (bootstrap.size != 32) throw IOException("Invalid Iris persona bootstrap key")
         val pack = appContext.assets.open("iris/persona.pack", android.content.res.AssetManager.ACCESS_STREAMING)
             .use(::readLimited)
         val payload = IrisPersonaCrypto.open(pack, bootstrap, IrisPersonaCrypto.PACK_MAGIC)
         val persona = IrisPersonaCrypto.decode(payload)
-        writeCache(payload)
+        writeCache(payload, aad)
         return persona
     }
 
-    private fun readCache(): IrisLocalPersona? {
+    private fun readCache(aad: ByteArray): IrisLocalPersona? {
         return try {
             val data = cache.readFully()
             val key = deviceKey(create = false) ?: return null
-            val payload = IrisPersonaCrypto.openWithKey(data, key, IrisPersonaCrypto.CACHE_MAGIC)
+            val payload = IrisPersonaCrypto.openWithKey(data, key, IrisPersonaCrypto.CACHE_MAGIC, aad)
             IrisPersonaCrypto.decode(payload)
         } catch (_: Exception) {
             cache.delete()
@@ -158,9 +184,9 @@ internal class IrisPersonaVault(context: Context) {
         }
     }
 
-    private fun writeCache(payload: ByteArray) {
+    private fun writeCache(payload: ByteArray, aad: ByteArray) {
         val key = deviceKey(create = true) ?: throw IOException("Android Keystore unavailable")
-        val data = IrisPersonaCrypto.sealWithKey(payload, key, IrisPersonaCrypto.CACHE_MAGIC)
+        val data = IrisPersonaCrypto.sealWithKey(payload, key, IrisPersonaCrypto.CACHE_MAGIC, aad)
         val stream = cache.startWrite()
         try {
             stream.write(data)
@@ -201,7 +227,9 @@ internal class IrisPersonaVault(context: Context) {
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            if (output.size() + count > 512 * 1024) throw IOException("Iris persona pack is too large")
+            if (output.size() + count > IrisPersonaCrypto.MAX_CONTAINER_BYTES) {
+                throw IOException("Iris persona pack is too large")
+            }
             output.write(buffer, 0, count)
         }
         return output.toByteArray()

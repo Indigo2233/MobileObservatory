@@ -50,13 +50,23 @@ $redactions = @(
 if ($redactions.Count -eq 0) {
     throw "Iris redaction file is empty."
 }
+if ($redactions.Count -gt 256) {
+    throw "Iris redaction file contains more than 256 entries."
+}
+if (@($redactions | Where-Object { $_.Length -gt 256 }).Count -gt 0) {
+    throw "Iris redaction entries must contain at most 256 characters."
+}
+$soul = [IO.File]::ReadAllText($source, [Text.Encoding]::UTF8)
+if ($soul.Length -lt 256 -or $soul.Length -gt 512 * 1024) {
+    throw "Iris soul text has an invalid character length."
+}
 $payload = [ordered]@{
     version = 1
-    soul = [IO.File]::ReadAllText($source, [Text.Encoding]::UTF8)
+    soul = $soul
     redactions = $redactions
 } | ConvertTo-Json -Depth 4 -Compress
 $plain = [Text.Encoding]::UTF8.GetBytes($payload)
-if ($plain.Length -lt 256 -or $plain.Length -gt 256 * 1024) {
+if ($plain.Length -lt 256 -or $plain.Length -gt 512 * 1024) {
     throw "Iris soul file has an invalid size."
 }
 $nonce = New-Object byte[] 12

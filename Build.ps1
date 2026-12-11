@@ -46,12 +46,19 @@ $apkOut = Join-Path $installerPath "$apkStem.apk"
 $previousIrisPersonaBootstrapKey = $env:IRIS_PERSONA_BOOTSTRAP_KEY
 $irisPersonaKeyFile = Join-Path $root "secrets\iris-persona\bootstrap.key.b64"
 $irisPersonaPackFile = Join-Path $root "app\src\main\assets\iris\persona.pack"
-$irisPersonaLocalEnabled = Test-Path -LiteralPath $irisPersonaKeyFile
+$irisPersonaRemoteEnabled = -not [string]::IsNullOrWhiteSpace($IrisPersonaUrl)
+$irisPersonaKeyFileExists = Test-Path -LiteralPath $irisPersonaKeyFile
+$irisPersonaLocalEnabled = -not $irisPersonaRemoteEnabled -and
+    ($irisPersonaKeyFileExists -or -not [string]::IsNullOrWhiteSpace($previousIrisPersonaBootstrapKey))
 if ($irisPersonaLocalEnabled) {
     if (-not (Test-Path -LiteralPath $irisPersonaPackFile)) {
         throw "The encrypted Iris persona key exists while persona.pack is missing."
     }
-    $env:IRIS_PERSONA_BOOTSTRAP_KEY = (Get-Content -LiteralPath $irisPersonaKeyFile -Raw).Trim()
+    if ($irisPersonaKeyFileExists) {
+        $env:IRIS_PERSONA_BOOTSTRAP_KEY = (Get-Content -LiteralPath $irisPersonaKeyFile -Raw).Trim()
+    }
+} elseif ($irisPersonaRemoteEnabled) {
+    Remove-Item Env:IRIS_PERSONA_BOOTSTRAP_KEY -ErrorAction SilentlyContinue
 }
 
 function Test-ValidApkArchive {

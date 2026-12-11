@@ -31,6 +31,25 @@ class IrisPersonaServiceTest {
         assertTrue(runCatching {
             IrisPersonaCrypto.open(pack, wrongKey, IrisPersonaCrypto.PACK_MAGIC)
         }.isFailure)
+
+        val oldCacheAad = "a".repeat(64).toByteArray()
+        val cache = IrisPersonaCrypto.seal(
+            IrisPersonaCrypto.encode(persona),
+            key,
+            IrisPersonaCrypto.CACHE_MAGIC,
+            oldCacheAad
+        )
+        assertEquals(persona, IrisPersonaCrypto.decode(
+            IrisPersonaCrypto.open(cache, key, IrisPersonaCrypto.CACHE_MAGIC, oldCacheAad)
+        ))
+        assertTrue(runCatching {
+            IrisPersonaCrypto.open(
+                cache,
+                key,
+                IrisPersonaCrypto.CACHE_MAGIC,
+                "b".repeat(64).toByteArray()
+            )
+        }.isFailure)
     }
 
     @Test fun requestContainsOnlyFixedSceneMetadata() = runTest {

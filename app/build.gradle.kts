@@ -1,4 +1,5 @@
 import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -155,7 +156,8 @@ require(irisPersonaUrl.isEmpty() || irisPersonaUrl.startsWith("https://")) {
 val irisPersonaBootstrapKey =
     providers.environmentVariable("IRIS_PERSONA_BOOTSTRAP_KEY").orNull?.trim().orEmpty()
 val irisPersonaPack = file("src/main/assets/iris/persona.pack")
-if (irisPersonaBootstrapKey.isNotEmpty()) {
+val irisPersonaUseLocal = irisPersonaUrl.isEmpty() && irisPersonaBootstrapKey.isNotEmpty()
+if (irisPersonaUseLocal) {
     val keyLength = runCatching {
         Base64.getDecoder().decode(irisPersonaBootstrapKey).size
     }.getOrElse {
@@ -168,7 +170,12 @@ if (irisPersonaBootstrapKey.isNotEmpty()) {
         "Encrypted Iris persona pack is missing: $irisPersonaPack"
     }
 }
-val irisPersonaLocalEnabled = irisPersonaBootstrapKey.isNotEmpty() && irisPersonaPack.isFile
+val irisPersonaLocalEnabled = irisPersonaUseLocal && irisPersonaPack.isFile
+val irisPersonaEffectiveBootstrapKey = if (irisPersonaLocalEnabled) irisPersonaBootstrapKey else ""
+val irisPersonaPackSha256 = if (irisPersonaLocalEnabled) {
+    MessageDigest.getInstance("SHA-256").digest(irisPersonaPack.readBytes())
+        .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+} else ""
 
 val rustStackAccumulatorDirectory = file("src/main/rust/stack_accumulator")
 val rustPlanetaryStackDirectory = file("src/main/rust/planetary_stack")
@@ -594,8 +601,8 @@ android {
         manifestPlaceholders["observatoryAppLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 34
-        versionCode = 75
-        versionName = "1.0.15"
+        versionCode = 76
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
@@ -605,8 +612,9 @@ android {
         buildConfigField(
             "String",
             "IRIS_PERSONA_BOOTSTRAP_KEY",
-            buildConfigString(irisPersonaBootstrapKey)
+            buildConfigString(irisPersonaEffectiveBootstrapKey)
         )
+        buildConfigField("String", "IRIS_PERSONA_PACK_SHA256", buildConfigString(irisPersonaPackSha256))
         buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(updateManifestUrl))
         buildConfigField(
             "String",
