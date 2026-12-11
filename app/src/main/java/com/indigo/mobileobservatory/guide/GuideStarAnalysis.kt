@@ -176,15 +176,38 @@ class GuidePlotWindow(history: List<GuideHistoryPoint>, val capacity: Int) {
 
 /** The image and overlay share this reversible source-pixel transform. */
 data class GuideViewport(val width: Float, val height: Float, val imageWidth: Int, val imageHeight: Int,
-    val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f) {
-    val scale = min(width / imageWidth.coerceAtLeast(1), height / imageHeight.coerceAtLeast(1)) * zoom
-    val left = (width - imageWidth * scale) / 2 + panX
-    val top = (height - imageHeight * scale) / 2 + panY
+    val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f, val quarterTurns: Int = 0) {
+    init { require(quarterTurns in 0..3) }
+    private val swapped = quarterTurns % 2 != 0
+    val scale = if (imageWidth > 0 && imageHeight > 0) min(
+        width / (if (swapped) imageHeight else imageWidth),
+        height / (if (swapped) imageWidth else imageHeight),
+    ) * zoom else 0f
+    val centerX = width / 2f + panX
+    val centerY = height / 2f + panY
     fun contains(x: Float, y: Float) = x.isFinite() && y.isFinite() && x >= 0 && y >= 0 && x < imageWidth && y < imageHeight
-    fun toScreen(x: Float, y: Float) = GuideVector(left + x * scale, top + y * scale)
+    fun toScreen(x: Float, y: Float): GuideVector {
+        val dx = (x - imageWidth / 2f) * scale
+        val dy = (y - imageHeight / 2f) * scale
+        return when (quarterTurns) {
+            1 -> GuideVector(centerX - dy, centerY + dx)
+            2 -> GuideVector(centerX - dx, centerY - dy)
+            3 -> GuideVector(centerX + dy, centerY - dx)
+            else -> GuideVector(centerX + dx, centerY + dy)
+        }
+    }
     fun toImage(x: Float, y: Float): GuideVector? {
         if (scale <= 0 || !scale.isFinite()) return null
-        return GuideVector((x - left) / scale, (y - top) / scale).takeIf { contains(it.x, it.y) }
+        val dx = (x - centerX) / scale
+        val dy = (y - centerY) / scale
+        val cx = imageWidth / 2f
+        val cy = imageHeight / 2f
+        return when (quarterTurns) {
+            1 -> GuideVector(cx + dy, cy - dx)
+            2 -> GuideVector(cx - dx, cy - dy)
+            3 -> GuideVector(cx - dy, cy + dx)
+            else -> GuideVector(cx + dx, cy + dy)
+        }.takeIf { contains(it.x, it.y) }
     }
 
     /** Touch tolerance is in screen pixels and stays usable on reduced full-frame previews. */

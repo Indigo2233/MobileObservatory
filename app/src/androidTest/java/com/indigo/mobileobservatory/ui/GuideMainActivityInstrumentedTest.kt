@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.ui
 
 import android.app.LocaleManager
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
@@ -18,7 +19,7 @@ import org.junit.runner.RunWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 
-/** Exercises the production Activity, app-scoped Chinese resources and landscape transition. */
+/** Exercises the production guide entry and app-scoped Chinese resources across rotations. */
 @RunWith(AndroidJUnit4::class)
 class GuideMainActivityInstrumentedTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -46,10 +47,25 @@ class GuideMainActivityInstrumentedTest {
     }
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
+    private fun rotate(request: Int, orientation: Int) {
+        compose.runOnUiThread { compose.activity.requestedOrientation = request }
+        compose.waitUntil(10_000) { compose.activity.resources.configuration.orientation == orientation }
+        compose.waitForIdle()
+    }
+
     @Test fun chineseMainActivityCanOpenGuideAndRotateToLandscape() {
+        rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
         compose.onNodeWithTag("workspace-TOOLS").performClick()
         compose.onNodeWithTag("tool-guide").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+        compose.onNodeWithTag("guide-image").assertIsDisplayed()
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, compose.activity.requestedOrientation)
+        assertEquals(Configuration.ORIENTATION_PORTRAIT, compose.activity.resources.configuration.orientation)
+        val portraitImage = compose.onNodeWithTag("guide-image").getUnclippedBoundsInRoot()
+        val portraitPlots = compose.onNodeWithTag("guide-plots").getUnclippedBoundsInRoot()
+        assertTrue(portraitPlots.top >= portraitImage.bottom)
+        saveGuideScreenshot("chinese-main-portrait")
+
+        rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
         compose.onNodeWithTag("guide-image").assertExists()
         compose.onNodeWithTag("guide-graph").assertExists()
         compose.onNodeWithTag("guide-scatter").assertExists()
@@ -59,6 +75,8 @@ class GuideMainActivityInstrumentedTest {
                 compose.activity.window.attributes.layoutInDisplayCutoutMode)
         }
         val image = compose.onNodeWithTag("guide-image").fetchSemanticsNode().boundsInRoot
+        val plots = compose.onNodeWithTag("guide-plots").fetchSemanticsNode().boundsInRoot
+        assertTrue(plots.left >= image.right)
         val status = compose.onNodeWithTag("guide-status").fetchSemanticsNode().boundsInRoot
         assertTrue(status.top >= image.top && status.bottom <= image.bottom)
         compose.onNodeWithTag("observatory-nav-rail").assertIsDisplayed()
@@ -71,5 +89,9 @@ class GuideMainActivityInstrumentedTest {
         saveGuideScreenshot("settings-chinese-landscape")
         compose.onNodeWithTag("guide-settings-close").performClick()
         compose.onNodeWithTag("guide-image").assertIsDisplayed()
+        rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+        compose.onNodeWithTag("guide-image").assertIsDisplayed()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag("tool-guide").performScrollTo().assertIsDisplayed()
     }
 }

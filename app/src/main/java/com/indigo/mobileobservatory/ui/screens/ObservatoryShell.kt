@@ -33,8 +33,6 @@ import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.stacking.StackMode
-import com.indigo.mobileobservatory.ui.AppOrientationMode
-import com.indigo.mobileobservatory.ui.RememberAppOrientation
 import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.UpdateViewModel
@@ -239,12 +237,6 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     }
     val pushTo: (StarMapTarget) -> Unit = { selected -> chooseTarget(selected); open(ObservatoryDestination.PUSH_TO) }
     val showRoot = navigation.current == null || navigation.current == ObservatoryDestination.SOLVED_FRAMING
-    RememberAppOrientation(when {
-        navigation.current in listOf(ObservatoryDestination.PLAYER, ObservatoryDestination.STACK) -> AppOrientationMode.SENSOR
-        navigation.current == ObservatoryDestination.GUIDE -> AppOrientationMode.LANDSCAPE
-        showRoot && navigation.workspace == ObservatoryWorkspace.CAPTURE -> AppOrientationMode.SENSOR
-        else -> AppOrientationMode.SENSOR
-    })
     // Registered before child handlers: inner cards, modes, editors and drawers win first.
     BackHandler(enabled = navigation.canGoBack) { back() }
     val updateViewModel: UpdateViewModel = viewModel()
