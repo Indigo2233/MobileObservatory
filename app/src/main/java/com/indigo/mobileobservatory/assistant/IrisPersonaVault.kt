@@ -75,7 +75,7 @@ internal object IrisPersonaCrypto {
             .put(magic)
             .put(VERSION.toByte())
             .put(nonce)
-            .putInt(ciphertext.size)
+            .putInt(if (magic.contentEquals(PACK_MAGIC)) payload.size else ciphertext.size)
             .put(ciphertext)
             .array()
     }
@@ -107,11 +107,16 @@ internal object IrisPersonaCrypto {
         }
         val nonce = ByteArray(NONCE_BYTES)
         input.get(nonce)
-        val length = input.int
-        if (length < TAG_BYTES || length != input.remaining()) {
+        val declaredLength = input.int
+        val encryptedSize = input.remaining()
+        // The pack writer appends the GCM tag after the declared ciphertext.
+        // Device caches and early Kotlin-written packs include the tag in the length.
+        val separateTag = magic.contentEquals(PACK_MAGIC) && declaredLength == encryptedSize - TAG_BYTES
+        if (encryptedSize !in (TAG_BYTES + 1)..(MAX_BYTES + TAG_BYTES) ||
+            (declaredLength != encryptedSize && !separateTag)) {
             throw IOException("Invalid persona ciphertext length")
         }
-        val ciphertext = ByteArray(length)
+        val ciphertext = ByteArray(encryptedSize)
         input.get(ciphertext)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))

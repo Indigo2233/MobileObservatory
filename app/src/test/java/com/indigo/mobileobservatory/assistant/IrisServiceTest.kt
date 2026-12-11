@@ -37,7 +37,11 @@ class IrisServiceTest {
     private fun chat(message: JSONObject) = JSONObject().put("choices", JSONArray().put(
         JSONObject().put("message", message.put("role", "assistant"))))
 
-    private val testPersona = IrisLocalPersona("Speak in the voice of a friendly test astronomer.", listOf("fixture-private"))
+    private val testPersona by lazy {
+        val pack = checkNotNull(javaClass.getResourceAsStream("/iris/powershell-v1.pack")).use { it.readBytes() }
+        val key = ByteArray(32) { (it + 1).toByte() }
+        IrisPersonaCrypto.decode(IrisPersonaCrypto.open(pack, key, IrisPersonaCrypto.PACK_MAGIC))
+    }
 
     @Test fun missingProfileGivesNoCharacterInstructionsInEitherProtocol() = runTest {
         for (protocol in IrisProtocol.entries) {
@@ -74,7 +78,7 @@ class IrisServiceTest {
                     assertNoEmbeddedIdentity(system.replace(testPersona.soul, ""))
                     assertFalse(system.contains("No character profile is loaded"))
                     assertTrue(system.contains("page=sky"))
-                    assertFalse(body.toString().contains("fixture-private"))
+                    assertFalse(body.toString().contains(testPersona.redactions.single()))
                     assertEquals(text, messages.getJSONObject(messages.length() - 1).getString("content"))
                     if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
                 }
@@ -85,7 +89,7 @@ class IrisServiceTest {
     }
 
     @Test fun privateOutputIsStoppedBeforeDisplayOrToolExecution() = runTest {
-        for (item in listOf(finalText("fixture-private"), call(args = """{"query":"fixture-\u0070rivate"}"""))) {
+        for (item in listOf(finalText(testPersona.redactions.single()), call(args = """{"query":"private-fixture-\u006darker"}"""))) {
             var executions = 0
             val failure = runCatching {
                 IrisService.converse(config, question, "sky", tools, { _, _ -> executions++; JSONObject() },
