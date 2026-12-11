@@ -87,6 +87,30 @@ class GuideWorkbenchTest {
         assertFalse(viewport.contains(641f, 20f))
     }
 
+    @Test fun quarterTurnsKeepSourceCoordinatesAndRejectLetterboxingOnAnUltrawidePhone() {
+        val star = GuideStar(384f, 270f, 20f)
+        val expectedPositions = listOf(
+            GuideVector(684f, 270f), GuideVector(810f, 684f),
+            GuideVector(1836f, 810f), GuideVector(270f, 1836f)
+        )
+        for ((turn, expected) in expectedPositions.withIndex()) {
+            val portrait = turn % 2 == 1
+            val viewport = GuideViewport(if (portrait) 1080f else 2520f, if (portrait) 2520f else 1080f,
+                1920, 1080, quarterTurns = turn)
+            assertEquals("Both axes must keep the 16:9 sensor scale", 1f, viewport.scale, .001f)
+            assertEquals(expected, viewport.toScreen(star.x, star.y))
+            assertEquals(GuideVector(star.x, star.y), viewport.toImage(expected.x, expected.y))
+            assertEquals(star, viewport.starAt(listOf(star), expected.x + 4f, expected.y, 8f))
+            if (portrait) {
+                assertNull(viewport.toImage(540f, 299f))
+                assertNull(viewport.toImage(540f, 2221f))
+            } else {
+                assertNull(viewport.toImage(299f, 540f))
+                assertNull(viewport.toImage(2221f, 540f))
+            }
+        }
+    }
+
     @Test fun graphUsesFixedSampleSpacingAndTheSameWindowForBothPlots() {
         val history = (1..240).map { GuideHistoryPoint(it.toLong(), it.toFloat(), 0f) }
         val window = GuidePlotWindow(history, 100)

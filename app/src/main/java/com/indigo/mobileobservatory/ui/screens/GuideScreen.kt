@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -7,6 +8,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -25,10 +27,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
@@ -150,12 +154,13 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val landscape = maxWidth >= 480.dp && maxWidth > maxHeight
+            val portrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
             val diagnosticsWidth = (maxWidth * .36f).coerceIn(228.dp, 320.dp)
             val plotHeight = (maxHeight * if (landscape) .3f else .14f).coerceIn(64.dp, 96.dp)
             if (landscape) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GuidePreview(display, references, viewModel::selectGuideStar, displayedStatus,
-                        Modifier.weight(1f).fillMaxHeight(), foreground && panel.isEmpty())
+                        Modifier.weight(1f).fillMaxHeight(), foreground && panel.isEmpty(), portrait)
                     Column(Modifier.width(diagnosticsWidth).fillMaxHeight()
                         .verticalScroll(rememberScrollState())) {
                         GuideStarSummary(display, starRawView, viewModel::setGuideStarRawView) { panel = "star" }
@@ -166,7 +171,7 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
             } else {
                 Column(Modifier.fillMaxSize()) {
                     GuidePreview(display, references, viewModel::selectGuideStar, displayedStatus,
-                        Modifier.weight(1f).fillMaxWidth(), foreground && panel.isEmpty())
+                        Modifier.weight(1f).fillMaxWidth(), foreground && panel.isEmpty(), portrait)
                     GuideStarSummary(display, starRawView, viewModel::setGuideStarRawView) { panel = "star" }
                     GuidePlots(window, factor, unit, plotRange, showPulses, plotHeight,
                         onSettings = { panel = "plots" }, onClear = viewModel::clearGuideHistory)
@@ -177,16 +182,29 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun GuidePreview(frame: GuideDisplayFrame?, references: List<GuideStar>, onSelect: (Float, Float) -> Unit,
-    status: String, modifier: Modifier, active: Boolean) {
-    Box(modifier) {
-        GuideImage(frame, references, onSelect, Modifier.fillMaxSize(), active)
+internal fun GuidePreview(frame: GuideDisplayFrame?, references: List<GuideStar>, onSelect: (Float, Float) -> Unit,
+    status: String, modifier: Modifier, active: Boolean, portrait: Boolean) {
+    var extraTurns by rememberSaveable(portrait) { mutableIntStateOf(0) }
+    BoxWithConstraints(modifier) {
+        val turnToFit = portrait && frame != null && maxWidth != maxHeight && frame.width != frame.height &&
+            (maxWidth > maxHeight) != (frame.width > frame.height)
+        val turns = ((if (turnToFit) 1 else 0) + extraTurns) % 4
+        GuideImage(frame, references, onSelect, Modifier.fillMaxSize(), active, turns)
         if (status.isNotBlank()) Text(status,
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = 320.dp)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .84f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp).testTag("guide-status"),
             color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 18.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (frame != null) {
+            IconButton(onClick = { extraTurns = (extraTurns + 1) % 4 },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .84f), CircleShape)
+                    .testTag("guide-rotate-preview").semantics { stateDescription = "${turns * 90}°" }) {
+                Icon(Icons.Default.RotateRight, stringResource(R.string.gw_rotate_preview),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -281,13 +299,14 @@ private fun GuideAction(label: Int, icon: androidx.compose.ui.graphics.vector.Im
 
 @Composable
 internal fun GuideImage(frame: GuideDisplayFrame?, references: List<GuideStar>, onSelect: (Float, Float) -> Unit,
-    modifier: Modifier = Modifier, active: Boolean = true) {
+    modifier: Modifier = Modifier, active: Boolean = true, quarterTurns: Int = 0) {
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     var panX by rememberSaveable { mutableFloatStateOf(0f) }; var panY by rememberSaveable { mutableFloatStateOf(0f) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    LaunchedEffect(frame?.width, frame?.height) { zoom = 1f; panX = 0f; panY = 0f }
+    LaunchedEffect(frame?.width, frame?.height, quarterTurns) { zoom = 1f; panX = 0f; panY = 0f }
     BackHandler(active && (zoom != 1f || panX != 0f || panY != 0f)) { zoom = 1f; panX = 0f; panY = 0f }
-    val viewport = GuideViewport(canvasSize.width.toFloat(), canvasSize.height.toFloat(), frame?.width ?: 0, frame?.height ?: 0, zoom, panX, panY)
+    val viewport = GuideViewport(canvasSize.width.toFloat(), canvasSize.height.toFloat(),
+        frame?.width ?: 0, frame?.height ?: 0, zoom, panX, panY, quarterTurns)
     val currentViewport by rememberUpdatedState(viewport)
     val currentSelect by rememberUpdatedState(onSelect)
     val currentFrame by rememberUpdatedState(frame)
@@ -295,7 +314,7 @@ internal fun GuideImage(frame: GuideDisplayFrame?, references: List<GuideStar>, 
     Canvas(modifier.background(Color.Black).clipToBounds().testTag("guide-image")
         .semantics { contentDescription = description }
         .onSizeChanged { canvasSize = it }
-        .pointerInput(frame?.width, frame?.height) {
+        .pointerInput(frame?.width, frame?.height, quarterTurns) {
             detectTransformGestures { centroid, pan, change, _ ->
                 val next = (zoom * change).coerceIn(1f, 10f)
                 val ratio = next / zoom
@@ -310,7 +329,12 @@ internal fun GuideImage(frame: GuideDisplayFrame?, references: List<GuideStar>, 
         }, onDoubleTap = { zoom = 1f; panX = 0f; panY = 0f }) }) {
         val source = frame ?: return@Canvas
         if (viewport.scale <= 0f) return@Canvas
-        withTransform({ translate(viewport.left, viewport.top); scale(viewport.scale, viewport.scale, Offset.Zero) }) {
+        withTransform({
+            translate(viewport.centerX, viewport.centerY)
+            rotate(quarterTurns * 90f, Offset.Zero)
+            scale(viewport.scale, viewport.scale, Offset.Zero)
+            translate(-source.width / 2f, -source.height / 2f)
+        }) {
             clipRect(0f, 0f, source.width.toFloat(), source.height.toFloat()) {
                 drawImage(source.bitmap.asImageBitmap(), dstSize = IntSize(source.width, source.height))
                 val stroke = 1.5.dp.toPx() / viewport.scale

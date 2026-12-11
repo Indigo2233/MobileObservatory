@@ -1,6 +1,9 @@
 package com.indigo.mobileobservatory.ui
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -10,7 +13,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -21,6 +26,7 @@ import com.indigo.mobileobservatory.guide.*
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import com.indigo.mobileobservatory.stacking.SampleAlignment
 import com.indigo.mobileobservatory.ui.screens.GuideImage
+import com.indigo.mobileobservatory.ui.screens.GuidePreview
 import com.indigo.mobileobservatory.ui.screens.GuideStarThumbnail
 import org.junit.Assert.*
 import org.junit.Rule
@@ -179,6 +185,66 @@ class GuideWorkbenchInstrumentedTest {
         compose.onNodeWithTag("guide-image").performTouchInput { click(center + Offset(width * .02f, 0f)) }
         compose.mainClock.advanceTimeBy(500)
         compose.runOnIdle { assertEquals(listOf(1920f to 1080f), selections) }
+    }
+
+    @Test fun ultrawidePhoneFitsTheWholeSensorAndPicksTheSameStarAfterRotatingThePreview() {
+        // Distinct corner patches catch a reflected, cropped or incorrectly rotated bitmap.
+        val colors = listOf(Color.RED, Color.GREEN, Color.BLUE, Color.MAGENTA)
+        val bitmap = Bitmap.createBitmap(160, 90, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.DKGRAY)
+        val paint = Paint()
+        listOf(0f to 0f, 136f to 0f, 0f to 66f, 136f to 66f).forEachIndexed { index, (x, y) ->
+            paint.color = colors[index]
+            canvas.drawRect(x, y, x + 24, y + 24, paint)
+        }
+        val star = GuideStar(40f, 30f, 20f)
+        val frame = GuideDisplayFrame(bitmap, 160, 90, listOf(star), star, null)
+        val selected = mutableListOf<Pair<Float, Float>>()
+        var portrait by mutableStateOf(true)
+        compose.setContent { MaterialTheme {
+            GuidePreview(frame, emptyList(), { x, y -> selected += x to y }, "",
+                if (portrait) Modifier.size(135.dp, 315.dp) else Modifier.size(315.dp, 135.dp),
+                active = true, portrait = portrait)
+        } }
+        val image = compose.onNodeWithTag("guide-image")
+        val rotate = compose.onNodeWithTag("guide-rotate-preview")
+        fun checkView(angle: Int, cornerOrder: List<Int>, starU: Float, starV: Float) {
+            rotate.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "$angle°"))
+            val pixels = image.captureToImage().toPixelMap()
+            val wide = angle % 180 == 0
+            val sourceWidth = if (wide) 160 else 90
+            val sourceHeight = if (wide) 90 else 160
+            val scale = minOf(pixels.width.toFloat() / sourceWidth, pixels.height.toFloat() / sourceHeight)
+            val width = sourceWidth * scale
+            val height = sourceHeight * scale
+            val left = (pixels.width - width) / 2f
+            val top = (pixels.height - height) / 2f
+            fun point(u: Float, v: Float) = Offset(left + u * width, top + v * height)
+            val corners = listOf(point(.08f, .08f), point(.92f, .08f), point(.08f, .92f), point(.92f, .92f))
+            for ((index, corner) in corners.withIndex()) {
+                assertEquals("Visible sensor corner $index at $angle degrees", colors[cornerOrder[index]],
+                    pixels[corner.x.toInt(), corner.y.toInt()].toArgb())
+            }
+            val letterbox = if (left > 1f) Offset(left / 2f, pixels.height / 2f)
+                else Offset(pixels.width / 2f, top / 2f)
+            assertEquals(Color.BLACK, pixels[letterbox.x.toInt(), letterbox.y.toInt()].toArgb())
+            val previous = selected.size
+            image.performTouchInput { click(letterbox) }
+            compose.mainClock.advanceTimeBy(600)
+            compose.runOnIdle { assertEquals(previous, selected.size) }
+            image.performTouchInput { click(point(starU, starV) + Offset(2f, 2f)) }
+            compose.mainClock.advanceTimeBy(600)
+            compose.runOnIdle {
+                assertEquals(previous + 1, selected.size)
+                assertEquals(star.x to star.y, selected.last())
+            }
+        }
+        checkView(90, listOf(2, 0, 3, 1), 2f / 3f, .25f)
+        rotate.performClick()
+        checkView(180, listOf(3, 2, 1, 0), .75f, 2f / 3f)
+        compose.runOnIdle { portrait = false }
+        checkView(0, listOf(0, 1, 2, 3), .25f, 1f / 3f)
     }
 
     @Test fun theRegionOfInterestStaysOnTheLockedPositionWhileTheStarMoves() {

@@ -19,6 +19,7 @@
     <string name="gw_rms_compact">RMS RA %1$.2f · DEC %2$.2f · 总计\u00a0%3$.2f\u00a0%4$s</string>
     <string name="gw_star_details">查看星点详情与能量分布</string>
     <string name="gw_image">导星灰度图像，可平移缩放与点选星点</string>
+    <string name="gw_rotate_preview">顺时针旋转导星预览 90°</string>
     <string name="gw_algorithms">算法</string>
     <string name="gw_optics">光学</string>
     <string name="gw_focal_mm">导星焦距（mm，留空使用 px）</string>

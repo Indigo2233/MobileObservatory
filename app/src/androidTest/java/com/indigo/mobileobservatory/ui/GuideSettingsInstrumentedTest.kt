@@ -57,7 +57,11 @@ class GuideSettingsInstrumentedTest {
 
     @Before fun prepare() {
         saved = keys.associateWith { prefs.all[it] }
-        prefs.edit().apply { keys.forEach(::remove); putBoolean("update_auto_check", false) }.commit()
+        prefs.edit().apply {
+            keys.forEach(::remove)
+            putInt("guide_calibration_steps", 7)
+            putBoolean("update_auto_check", false)
+        }.commit()
         instrumentation.runOnMainSync {
             vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[CameraViewModel::class.java]
         }

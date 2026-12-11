@@ -143,12 +143,14 @@ class VirtualObservationInstrumentedTest {
             compose.runOnUiThread { compose.activity.requestedOrientation = request }
             compose.waitUntil(10_000) { compose.activity.resources.configuration.orientation == orientation }
             compose.onNodeWithTag("guide-image").assertIsDisplayed()
-            compose.waitUntil(15_000) { (vm.guideHistory.value.lastOrNull()?.timestampMs ?: 0L) > previous }
+            saveGuideScreenshot(if (orientation == Configuration.ORIENTATION_PORTRAIT) "simulated-portrait" else "simulated-landscape")
+            compose.onNodeWithTag("guide-rotate-preview").assertIsDisplayed().performClick()
+            val afterRotate = vm.guideHistory.value.last().timestampMs
+            compose.waitUntil(15_000) { (vm.guideHistory.value.lastOrNull()?.timestampMs ?: 0L) > afterRotate }
             assertTrue(vm.guideHistory.value.any { it.timestampMs == previous })
             assertSame(session, vm.virtualObservation.value)
             assertEquals(calibration, vm.guideCalibration.value)
             assertTrue(vm.guideRunning.value)
-            saveGuideScreenshot(if (orientation == Configuration.ORIENTATION_PORTRAIT) "simulated-portrait" else "simulated-landscape")
         }
         compose.onNodeWithTag("guide-start-stop").performClick()
         compose.waitUntil(10_000) { !vm.guideRunning.value && !vm.guideCalibrating.value }
