@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.ui
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -130,8 +132,24 @@ class VirtualObservationInstrumentedTest {
         compose.onNodeWithTag("guide-start-stop").performClick()
         compose.waitUntil(180_000) { vm.guideRunning.value || vm.guideCalibrationState.value == GuideCalibrationState.FAILED }
         assertTrue(vm.guideStatus.value, vm.guideRunning.value)
-        assertNotNull(vm.guideCalibration.value)
-        compose.onNodeWithTag("guide-image").assertIsDisplayed()
+        val calibration = requireNotNull(vm.guideCalibration.value)
+        val session = requireNotNull(vm.virtualObservation.value)
+        compose.waitUntil(15_000) { vm.guideHistory.value.isNotEmpty() }
+        for ((request, orientation) in listOf(
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE to Configuration.ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT to Configuration.ORIENTATION_PORTRAIT
+        )) {
+            val previous = vm.guideHistory.value.last().timestampMs
+            compose.runOnUiThread { compose.activity.requestedOrientation = request }
+            compose.waitUntil(10_000) { compose.activity.resources.configuration.orientation == orientation }
+            compose.onNodeWithTag("guide-image").assertIsDisplayed()
+            compose.waitUntil(15_000) { (vm.guideHistory.value.lastOrNull()?.timestampMs ?: 0L) > previous }
+            assertTrue(vm.guideHistory.value.any { it.timestampMs == previous })
+            assertSame(session, vm.virtualObservation.value)
+            assertEquals(calibration, vm.guideCalibration.value)
+            assertTrue(vm.guideRunning.value)
+            saveGuideScreenshot(if (orientation == Configuration.ORIENTATION_PORTRAIT) "simulated-portrait" else "simulated-landscape")
+        }
         compose.onNodeWithTag("guide-start-stop").performClick()
         compose.waitUntil(10_000) { !vm.guideRunning.value && !vm.guideCalibrating.value }
         compose.onNodeWithTag("virtual-stop").performClick()

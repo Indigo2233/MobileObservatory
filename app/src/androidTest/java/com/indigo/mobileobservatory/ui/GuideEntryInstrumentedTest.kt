@@ -2,13 +2,19 @@ package com.indigo.mobileobservatory.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -29,8 +35,11 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
+import java.util.Locale
 
 /** Real guide page and navigation owner, before any camera or mount is connected. */
 @RunWith(AndroidJUnit4::class)
@@ -115,6 +124,47 @@ class GuideEntryInstrumentedTest {
         assertTrue("Portrait diagnostics must remain below the camera", plots.top >= image.bottom)
         assertTrue("The preview should receive most of the available height", image.height > 360.dp)
         assertTrue("The graph should remain compact", image.height > graph.height * 3f)
+    }
+
+    @Test fun narrowPortraitKeepsEveryChineseToolbarLabelWholeAtNormalAndDoubleFontSize() {
+        val configuration = Configuration(compose.activity.resources.configuration).apply {
+            setLocale(Locale.SIMPLIFIED_CHINESE)
+        }
+        val context = compose.activity.createConfigurationContext(configuration)
+        val fontScale = mutableFloatStateOf(1f)
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalContext provides context,
+                LocalConfiguration provides configuration,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)
+            ) {
+                MobileObservatoryTheme {
+                    Box(Modifier.requiredSize(320.dp, 640.dp)) { GuideScreen(vm, onBack = {}) }
+                }
+            }
+        }
+        val toolbar = hasTestTag("guide-toolbar")
+        val labels = listOf(R.string.gw_devices, R.string.gw_start_exposure, R.string.gw_auto_select,
+            R.string.gw_start_guiding, R.string.settings)
+        for (scale in listOf(1f, 2f)) {
+            compose.runOnIdle { fontScale.floatValue = scale }
+            val toolbarBounds = compose.onNode(toolbar).getUnclippedBoundsInRoot()
+            for (id in labels) {
+                val text = context.getString(id)
+                val label = compose.onNode(hasText(text) and hasAnyAncestor(toolbar), useUnmergedTree = true)
+                label.assertIsDisplayed()
+                val layouts = mutableListOf<TextLayoutResult>()
+                label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val layout = layouts.single()
+                assertEquals("$text at font scale $scale", 1, layout.lineCount)
+                assertFalse("$text overflows at font scale $scale", layout.hasVisualOverflow)
+                assertFalse("$text is ellipsized at font scale $scale", layout.isLineEllipsized(0))
+                val bounds = label.getUnclippedBoundsInRoot()
+                assertTrue("$text must fit inside the toolbar", bounds.left >= toolbarBounds.left &&
+                    bounds.top >= toolbarBounds.top && bounds.right <= toolbarBounds.right &&
+                    bounds.bottom <= toolbarBounds.bottom)
+            }
+        }
     }
 
     @Test fun guideStatusFloatsInsideThePreview() {

@@ -47,6 +47,7 @@ private val decColor = Color(0xFFEF5350)
 private fun number(value: Float, places: Int = 2) = String.format(Locale.getDefault(), "%.${places}f", value)
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
     val connection by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
     val exposing by viewModel.guideExposing.collectAsStateWithPageLifecycle()
@@ -120,27 +121,31 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 480.dp
             val busy = running || calibrating || autoStarting
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
-            GuideAction(R.string.gw_devices, Icons.Default.Link, true, Modifier.weight(1f), stacked) { panel = "devices" }
-            GuideAction(if (exposing || exposureRequested) R.string.gw_stop_exposure else R.string.gw_start_exposure,
-                if (exposing || exposureRequested) Icons.Default.Stop else Icons.Default.Loop, connected,
-                Modifier.weight(1f).testTag("guide-exposure"), stacked) {
-                viewModel.setGuideExposureRunning(!(exposing || exposureRequested))
-            }
-            GuideAction(R.string.gw_auto_select, Icons.Default.StarBorder,
-                connected && !busy && !writing && display?.stars?.isNotEmpty() == true,
-                Modifier.weight(1f).testTag("guide-auto-select"), stacked, viewModel::autoSelectGuideStar)
-            GuideAction(when {
-                calibrating -> R.string.gw_stop_calibration
-                busy -> R.string.gw_stop_guiding
-                else -> R.string.gw_start_guiding
-            }, if (busy) Icons.Default.Stop else Icons.Default.GpsFixed,
-                busy || connected && exposing && selectedStar != null && !writing,
-                Modifier.weight(1f).testTag("guide-start-stop"), stacked) {
-                if (busy) viewModel.setGuideRunning(false) else viewModel.startGuiding()
-            }
-            GuideAction(R.string.settings, Icons.Default.Settings, true, Modifier.weight(1f), stacked) { panel = "settings" }
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("guide-toolbar"),
+                horizontalArrangement = Arrangement.SpaceAround,
+            ) {
+                val button = Modifier.align(Alignment.CenterVertically)
+                IconButton(onClick = onBack, modifier = button) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
+                GuideAction(R.string.gw_devices, Icons.Default.Link, true, button, stacked) { panel = "devices" }
+                GuideAction(if (exposing || exposureRequested) R.string.gw_stop_exposure else R.string.gw_start_exposure,
+                    if (exposing || exposureRequested) Icons.Default.Stop else Icons.Default.Loop, connected,
+                    button.testTag("guide-exposure"), stacked) {
+                    viewModel.setGuideExposureRunning(!(exposing || exposureRequested))
+                }
+                GuideAction(R.string.gw_auto_select, Icons.Default.StarBorder,
+                    connected && !busy && !writing && display?.stars?.isNotEmpty() == true,
+                    button.testTag("guide-auto-select"), stacked, viewModel::autoSelectGuideStar)
+                GuideAction(when {
+                    calibrating -> R.string.gw_stop_calibration
+                    busy -> R.string.gw_stop_guiding
+                    else -> R.string.gw_start_guiding
+                }, if (busy) Icons.Default.Stop else Icons.Default.GpsFixed,
+                    busy || connected && exposing && selectedStar != null && !writing,
+                    button.testTag("guide-start-stop"), stacked) {
+                    if (busy) viewModel.setGuideRunning(false) else viewModel.startGuiding()
+                }
+                GuideAction(R.string.settings, Icons.Default.Settings, true, button, stacked) { panel = "settings" }
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -260,13 +265,16 @@ private fun GuidePlotSettings(samples: Int, onSamples: (Int) -> Unit, pulses: Bo
 @Composable
 private fun GuideAction(label: Int, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean,
     modifier: Modifier, stacked: Boolean, action: () -> Unit) {
-    TextButton(onClick = action, enabled = enabled, modifier = modifier) {
+    TextButton(
+        onClick = action, enabled = enabled, modifier = modifier.widthIn(min = 48.dp),
+        contentPadding = if (stacked) PaddingValues(horizontal = 2.dp, vertical = 4.dp) else ButtonDefaults.TextButtonContentPadding,
+    ) {
         if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, null, Modifier.size(18.dp))
-            Text(stringResource(label), fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(label), fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, softWrap = false)
         } else {
             Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-            Text(stringResource(label), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(label), fontSize = 13.sp, maxLines = 1, softWrap = false)
         }
     }
 }
