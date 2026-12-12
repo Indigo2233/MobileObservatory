@@ -47,9 +47,6 @@ $redactions = @(
         ForEach-Object { $_.Trim() } |
         Where-Object { $_ -and -not $_.StartsWith("#") }
 )
-if ($redactions.Count -eq 0) {
-    throw "Iris redaction file is empty."
-}
 if ($redactions.Count -gt 256) {
     throw "Iris redaction file contains more than 256 entries."
 }

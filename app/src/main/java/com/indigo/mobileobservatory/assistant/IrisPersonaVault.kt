@@ -27,8 +27,30 @@ internal data class IrisLocalPersona(
     val soul: String,
     val redactions: List<String>
 ) {
-    fun containsPrivateText(text: String): Boolean =
-        text.contains(soul, ignoreCase = true) || redactions.any { text.contains(it, ignoreCase = true) }
+    fun containsPrivateText(text: String): Boolean {
+        val candidate = normalizeLeakText(text)
+        if (candidate.isEmpty()) return false
+        if (redactions.any {
+                val redaction = normalizeLeakText(it)
+                redaction.isNotEmpty() && candidate.contains(redaction)
+            }) return true
+        val source = normalizeLeakText(soul)
+        if (source.length < LONG_EXCERPT_CHARS || candidate.length < LONG_EXCERPT_CHARS) return false
+        for (index in 0..candidate.length - LONG_EXCERPT_CHARS) {
+            if (source.contains(candidate.substring(index, index + LONG_EXCERPT_CHARS))) return true
+        }
+        return false
+    }
+
+    private fun normalizeLeakText(value: String): String = buildString(value.length) {
+        for (character in value) {
+            if (character.isLetterOrDigit()) append(character.lowercaseChar())
+        }
+    }
+
+    private companion object {
+        const val LONG_EXCERPT_CHARS = 64
+    }
 }
 
 internal class IrisPrivateOutputException : IOException("Private character content in model output")
@@ -154,7 +176,7 @@ internal object IrisPersonaCrypto {
         val soul = json.getString("soul")
         if (soul.length !in 256..MAX_BYTES) throw IOException("Invalid persona body")
         val values = json.getJSONArray("redactions")
-        if (values.length() !in 1..256) throw IOException("Invalid persona redactions")
+        if (values.length() > 256) throw IOException("Invalid persona redactions")
         val redactions = (0 until values.length()).map { index ->
             values.getString(index).trim().takeIf { it.isNotEmpty() && it.length <= 256 }
                 ?: throw IOException("Invalid persona redaction")

@@ -84,4 +84,21 @@ class IrisPersonaServiceTest {
         val cancelled = CancellationException("closed")
         assertEquals(cancelled, runCatching { IrisPersonaService.loadLocal(true) { throw cancelled } }.exceptionOrNull())
     }
+
+    @Test fun publicIdentityFactsPassWhileLongPromptExcerptsAreBlocked() {
+        val soul = "她来自南京大学，也参与南京大学天文爱好者协会的活动。".repeat(8)
+        val persona = IrisLocalPersona(soul, emptyList())
+        for (reply in listOf(
+            "可以关注南京大学的公开活动。",
+            "可以关注南京大学天文爱好者协会的公开活动。",
+            "南京大学",
+            "Iridium 的名字来自铱星和 NGC 7023。"
+        )) {
+            assertFalse(persona.containsPrivateText(reply))
+        }
+        assertTrue(persona.containsPrivateText(soul.take(96)))
+
+        val explicit = IrisLocalPersona(soul, listOf("PRIVATE SENTINEL"))
+        assertTrue(explicit.containsPrivateText("回复包含 private-sentinel"))
+    }
 }
