@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -544,7 +545,13 @@ private fun EditableFieldGrid(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 8.dp
         val twoColumns = maxWidth >= 300.dp
-        val compactWidth = if (twoColumns) (maxWidth - gap) * 0.5f else maxWidth
+        // Split in whole pixels: halving in dp rounds each field up when the remaining pixel
+        // count is odd (8dp is 21px at 2.625x), so two fields plus the gap overflow by 1px
+        // and FlowRow wraps the second field.
+        val density = LocalDensity.current
+        val compactWidth = if (twoColumns) with(density) {
+            ((constraints.maxWidth - gap.roundToPx()) / 2).toDp()
+        } else maxWidth
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(8.dp),
