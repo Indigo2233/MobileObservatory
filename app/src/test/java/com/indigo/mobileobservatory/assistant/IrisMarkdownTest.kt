@@ -54,6 +54,50 @@ class IrisMarkdownTest {
         assertNull(parseIrisMarkdown("[key](https://someone@example.com/)").single().spans.single().url)
     }
 
+    @Test fun chineseTargetsTableCanTouchBothSurroundingParagraphs() {
+        val message = """
+            现在是 20:51，适合手动推镜去找：
+            | 目标 | 类型 | 亮度 | 当前高度 |
+            |---|---|---|---|
+            | **M 45 昴星团** | 疏散星团 | 1.2 等 | 70° |
+            | 五车二 Capella | 恒星 | 0.08 等 | 53° |
+            | 参宿七 Rigel | 恒星 | 0.18 等 | 33° |
+            昴星团最高。
+        """.trimIndent()
+        val blocks = parseIrisMarkdown(message)
+        assertEquals(listOf(IrisBlockKind.PARAGRAPH, IrisBlockKind.TABLE, IrisBlockKind.PARAGRAPH), blocks.map { it.kind })
+        val rows = requireNotNull(blocks[1].table).rows
+        assertEquals(4, rows.size)
+        assertEquals(IrisMarkdownSpan("M 45 昴星团", bold = true), rows[1][0].spans.single())
+        assertEquals("0.08 等", rows[2][2].spans.single().text)
+        assertEquals("33°", rows[3][3].spans.single().text)
+        assertEquals("昴星团最高。", blocks.last().text())
+        val spoken = irisSpokenText(message)
+        assertTrue("当前高度 70°" in spoken && "参宿七 Rigel" in spoken)
+        assertTrue('|' !in spoken && '*' !in spoken)
+    }
+
+    @Test fun alignmentOptionalOuterPipesEscapedPipesAndCodeSpansStayInTheirOwnColumn() {
+        val parsed = parseIrisMarkdown("Name | Band | Number\r\n:---|:---:|---:\r\nA\\|B | `Ha|O` | 3\r\n|Capella||\r\nNext.")
+        val table = requireNotNull(parsed.first().table)
+        assertEquals(listOf(IrisColumnAlignment.START, IrisColumnAlignment.CENTER, IrisColumnAlignment.END), table.alignments)
+        assertEquals("A|B", table.rows[1][0].spans.single().text)
+        assertEquals(IrisMarkdownSpan("Ha|O", code = true), table.rows[1][1].spans.single())
+        assertTrue(table.rows.last()[2].spans.isEmpty())
+        assertEquals("Next.", parsed.last().text())
+    }
+
+    @Test fun pipesInOrdinaryProseAndFencesAreNotTablesAndExtraFieldsAreNeverDropped() {
+        val text = "a | b\n---|---|---\nM31 | M42"
+        assertEquals(text, parseIrisMarkdown(text).single().text())
+        assertEquals(IrisBlockKind.CODE, parseIrisMarkdown("~~~\n|A|B|\n|---|---|\n~~~").single().kind)
+        val extra = parseIrisMarkdown("a|b\n---|---\n1|2|keep")
+        assertEquals("1|2|keep", extra.last().text())
+        val many = parseIrisMarkdown("a|b\n---|---\n" + (1..300).joinToString("\n") { "$it|$it" })
+        assertTrue(requireNotNull(many.first().table).rows.size <= 128)
+        assertTrue("300|300" in many.last().text())
+    }
+
     @Test fun pathologicalResponsesHaveBoundedLayoutAndKeepTheRemainingSource() {
         val lines = (1..170).map { "- a$it" }
         val blocks = parseIrisMarkdown(lines.joinToString("\n"))

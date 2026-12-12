@@ -53,7 +53,7 @@ internal fun irisErrorLabel(error: Exception): Int = when (error) {
 @Composable
 internal fun IrisSettings(
     store: IrisConfigStore = IrisConfigStore.get(LocalContext.current),
-    listModels: suspend (String, String) -> List<IrisCatalogModel> = IrisService::listModels,
+    listModels: suspend (String, String, IrisProtocol) -> List<IrisCatalogModel> = IrisService::listModels,
     verify: suspend (IrisConfig) -> Boolean = { IrisService.verify(it) }
 ) {
     val enabled by store.enabled.collectAsState()
@@ -99,6 +99,8 @@ internal fun IrisSettings(
             form = Job()
         } catch (_: Exception) { storageError = true }
     }) { Text(stringResource(R.string.iris_edit_connection)) }
+    if (enabled) Text(stringResource(R.string.iris_voice_hint),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val ticket = form
     if (ticket != null && !enabled && rememberPageForeground()) {
         key(ticket) {
@@ -112,7 +114,7 @@ private fun IrisConnectionForm(
     store: IrisConfigStore,
     editSession: IrisConfig?,
     ticket: Job,
-    listModels: suspend (String, String) -> List<IrisCatalogModel>,
+    listModels: suspend (String, String, IrisProtocol) -> List<IrisCatalogModel>,
     verify: suspend (IrisConfig) -> Boolean,
     close: () -> Unit
 ) {
@@ -153,17 +155,17 @@ private fun IrisConnectionForm(
         }
     }
     val editable = !busy && !loading
+    fun changeEndpoint(value: String) {
+        if (value == endpoint) return
+        // Never carry one service's credential or deployment name to another service.
+        key = ""
+        model = ""
+        errorRes = 0
+        endpoint = value
+        suggestedIrisProtocol(value)?.let { protocol = it }
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(endpoint, { value ->
-            if (value != endpoint) {
-                // A credential or deployment name entered for one endpoint must never follow an edit.
-                key = ""
-                model = ""
-                errorRes = 0
-                endpoint = value
-                suggestedIrisProtocol(value)?.let { protocol = it }
-            }
-        }, enabled = editable, singleLine = true, label = { Text(stringResource(R.string.iris_endpoint)) },
+        OutlinedTextField(endpoint, ::changeEndpoint, enabled = editable, singleLine = true, label = { Text(stringResource(R.string.iris_endpoint)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth().testTag("iris-endpoint"))
         OutlinedTextField(key, { key = it; errorRes = 0 }, enabled = editable, singleLine = true,
@@ -193,13 +195,21 @@ private fun IrisConnectionForm(
             Text(stringResource(R.string.iris_remember_key))
         }
         TextButton(onClick = { advanced = !advanced }, enabled = editable, modifier = Modifier.testTag("iris-advanced")) {
-            Text(stringResource(R.string.iris_advanced))
+            Text(stringResource(R.string.iris_advanced) + " · " + protocol.displayName)
             Icon(if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
         }
         if (advanced) {
-            for ((value, name) in listOf(IrisProtocol.RESPONSES to "Responses", IrisProtocol.CHAT to "Chat Completions")) {
-                FilterChip(selected = protocol == value, onClick = { protocol = value },
-                    enabled = editable, label = { Text(name) }, modifier = Modifier.testTag("iris-protocol-${value.name}"))
+            for (value in IrisProtocol.entries) {
+                FilterChip(selected = protocol == value, onClick = {
+                    // The provider shortcuts only change the two built-in defaults.
+                    // An explicit gateway may support several protocols at the same host.
+                    if (value == IrisProtocol.ANTHROPIC && endpoint == "https://api.openai.com/v1")
+                        changeEndpoint("https://api.anthropic.com/v1")
+                    if (value != IrisProtocol.ANTHROPIC && endpoint == "https://api.anthropic.com/v1")
+                        changeEndpoint("https://api.openai.com/v1")
+                    protocol = value
+                    errorRes = 0
+                }, enabled = editable, label = { Text(value.displayName) }, modifier = Modifier.testTag("iris-protocol-${value.name}"))
             }
         }
         if (errorRes != 0) Text(stringResource(errorRes), color = MaterialTheme.colorScheme.error)
@@ -231,7 +241,7 @@ private fun IrisConnectionForm(
         }
     }
     if (pickingModel) {
-        IrisModelPicker(endpoint, key, model, ticket, listModels,
+        IrisModelPicker(endpoint, key, model, ticket, { base, token -> listModels(base, token, protocol) },
             onDismiss = { pickingModel = false },
             onManual = { pickingModel = false; focusModel = true },
             onSelected = {
@@ -242,12 +252,20 @@ private fun IrisConnectionForm(
     }
 }
 
+private val IrisProtocol.displayName: String get() = when (this) {
+    IrisProtocol.RESPONSES -> "Responses"
+    IrisProtocol.CHAT -> "Chat Completions"
+    IrisProtocol.ANTHROPIC -> "Anthropic Messages"
+}
+
 private fun suggestedIrisProtocol(address: String): IrisProtocol? {
     val uri = runCatching { URI(address.trim()) }.getOrNull() ?: return null
     val path = uri.path.orEmpty().trimEnd('/')
     return when {
+        path.endsWith("/messages") -> IrisProtocol.ANTHROPIC
         path.endsWith("/chat/completions") -> IrisProtocol.CHAT
         path.endsWith("/responses") -> IrisProtocol.RESPONSES
+        uri.host.equals("api.anthropic.com", ignoreCase = true) -> IrisProtocol.ANTHROPIC
         uri.host.equals("api.deepseek.com", ignoreCase = true) -> IrisProtocol.CHAT
         uri.host.equals("api.openai.com", ignoreCase = true) -> IrisProtocol.RESPONSES
         else -> null

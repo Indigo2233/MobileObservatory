@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_ui_language">en</string>
+    <string name="iris_guide_capture">Take photos or record video. Adjust exposure, gain and ROI here. Focus assist is in the preview overflow menu.</string>
+    <string name="iris_guide_media">Browse captures and recordings, import files or stack saved frames.</string>
+    <string name="iris_guide_equipment">Connect the camera, mount and accessories independently.</string>
+    <string name="iris_guide_sky">Select a target and set the observing site and map layers.</string>
+    <string name="iris_guide_push_to">Try a phone sky image before alignment. Use the bundled phone index, align the eyepiece and push manually.</string>
+    <string name="iris_guide_calibration">Choose the phone or auxiliary camera for the installed optics.</string>
+    <string name="iris_guide_plate_solve">For main-camera images, choose the appropriate ASTAP D20/D50 database. Phone wide-field solving uses its own bundled index. DSS map tiles are separate.</string>
+    <string name="iris_guide_targets">Browse deep-sky or Solar System objects, then select a target or start manual guidance.</string>
+    <string name="iris_guide_live_stack">Stack incoming frames as you capture. Choose deep-sky or planetary mode.</string>
+    <string name="iris_guide_post_stack">Stack saved files. Choose deep-sky or planetary mode, then select the files.</string>
+    <string name="iris_guide_solar_scan">Live scans and manual reconstruction are on separate tabs.</string>
+    <string name="iris_guide_guiding">Check the guide camera, calibration and guiding controls.</string>
+    <string name="iris_guide_polar_alignment">Follow the three-point alignment steps on this page.</string>
+    <string name="iris_guide_sequence">Review saved plans in the sequence editor. Start capture manually.</string>
+</resources>

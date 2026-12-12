@@ -47,6 +47,12 @@ internal sealed interface IrisAction {
 
     data class OpenWorkspace(val workspace: ObservatoryWorkspace, override val label: String) : IrisAction
     data class PushTarget(val target: CatalogObject, override val label: String) : IrisAction
+    data class Citation(val feed: IrisFeed, val utc: String) : IrisAction {
+        override val label get() = "${feed.source} · $utc UTC"
+    }
+    data class ShowPosition(val position: IrisSkyPosition) : IrisAction {
+        override val label get() = position.title
+    }
 }
 
 internal data class IrisToolResult(
@@ -90,21 +96,24 @@ internal interface IrisDraftStore {
 internal enum class IrisStateScope { PAGE, EQUIPMENT, CAPTURE, MOUNT, GUIDING, SEQUENCE, STACKING, SOLAR_SCAN, PLATE_SOLVE }
 
 /** Versioned skill index. Keys and destinations stay local; the model cannot supply a route argument. */
-private enum class IrisFeature(val title: Int, val guide: String) {
-    CAPTURE(R.string.wf_capture, "Capture workspace: shoot photos/video, exposure, gain, ROI. Focus assist is in the preview more menu."),
-    MEDIA(R.string.wf_media, "Media workspace: open the app's captures or recordings, import from elsewhere, or choose post stacking."),
-    EQUIPMENT(R.string.wf_equipment, "Equipment workspace: independently connect and manage the camera, mount or accessories."),
-    SKY(R.string.star_map, "Sky workspace: select a target; the observation panel holds site and map layers."),
-    PUSH_TO(R.string.sse_find_with_scope, "Star map > Prepare > Find with scope. Try a phone sky image before alignment. Use the bundled phone index, then align the eyepiece and push manually."),
-    CALIBRATION(R.string.wf_push_calibrate, "Star map > Prepare > pointing-camera alignment. Use phone or auxiliary camera according to installed optics."),
-    PLATE_SOLVE(R.string.solve_and_offline_database, "Tools > Plate solving. For ASTAP main-camera images use the D20/D50 database selector. Phone wide-field solving uses its own bundled index. DSS map tiles are separate."),
-    TARGETS(R.string.push_to_targets, "Star map > target library. Browse deep-sky or solar system targets, then choose a target or push-to."),
-    LIVE_STACK(R.string.stack_live, "Tools > Live stacking. Choose deep-sky or planetary for incoming frames."),
-    POST_STACK(R.string.stack_offline_title, "Media > Post stacking. Choose deep-sky or planetary and select existing files."),
-    SOLAR_SCAN(R.string.solar_scan, "Tools > Solar line scan. Real scans and manual reconstruction have separate tabs."),
-    GUIDING(R.string.guiding, "Tools > Guiding. Open the native guiding page to inspect camera, calibration and guiding controls."),
-    POLAR_ALIGNMENT(R.string.polar_alignment, "Star map > Prepare > Polar alignment. Follow the native three-point workflow."),
-    SEQUENCE(R.string.tab_sequence, "Tools > Sequence. Iris saves imaging plans to the app's sequence library. Tap Open sequence on its card to review in the native editor.")
+internal enum class IrisFeature(val title: Int, val guide: Int, vararg val parents: Int) {
+    CAPTURE(R.string.wf_capture, R.string.iris_guide_capture),
+    MEDIA(R.string.wf_media, R.string.iris_guide_media),
+    EQUIPMENT(R.string.wf_equipment, R.string.iris_guide_equipment),
+    SKY(R.string.star_map, R.string.iris_guide_sky),
+    PUSH_TO(R.string.sse_find_with_scope, R.string.iris_guide_push_to, R.string.star_map, R.string.wf_star_map_preparation),
+    CALIBRATION(R.string.wf_pointing_setup, R.string.iris_guide_calibration, R.string.star_map, R.string.wf_star_map_preparation),
+    PLATE_SOLVE(R.string.solve_and_offline_database, R.string.iris_guide_plate_solve, R.string.star_map, R.string.wf_star_map_preparation),
+    TARGETS(R.string.target_library_title, R.string.iris_guide_targets, R.string.star_map),
+    LIVE_STACK(R.string.stack_live, R.string.iris_guide_live_stack, R.string.cockpit_tab_tools),
+    POST_STACK(R.string.stack_offline_title, R.string.iris_guide_post_stack, R.string.wf_media),
+    SOLAR_SCAN(R.string.solar_scan, R.string.iris_guide_solar_scan, R.string.cockpit_tab_tools),
+    GUIDING(R.string.guiding, R.string.iris_guide_guiding, R.string.cockpit_tab_tools),
+    POLAR_ALIGNMENT(R.string.polar_alignment, R.string.iris_guide_polar_alignment, R.string.star_map, R.string.wf_star_map_preparation),
+    SEQUENCE(R.string.tab_sequence, R.string.iris_guide_sequence, R.string.cockpit_tab_tools);
+
+    fun labels(string: (Int) -> String): List<String> = parents.map(string) + string(title)
+    fun path(string: (Int) -> String): String = labels(string).joinToString(" → ")
 }
 
 internal class IrisTools internal constructor(
@@ -124,6 +133,18 @@ internal class IrisTools internal constructor(
 
     private companion object { val draftMutex = Mutex() }
     private val features get() = IrisFeature.entries.filter { sequencerEnabled || it != IrisFeature.SEQUENCE }
+
+    // Text-only endpoints also need accurate labels. Group siblings to keep this context small.
+    fun navigationContext(screen: String): String = buildString {
+        append("UI ").append(string(R.string.iris_ui_language)).append(", workspace: ").append(screen).append(". Menus: ")
+        val paths = features.map { it.labels(string) }.groupBy({ it.dropLast(1) }, { it.last() })
+        paths.entries.joinTo(this, "; ") { (parents, entries) ->
+            (parents + entries.joinToString(" / ")).joinToString(" → ")
+        }
+        if (sequencerEnabled) append(". Draft: ").append(string(R.string.iris_open_saved_sequence))
+    }
+
+    fun onlineSession() = IrisSkyLookup(clock, site)
 
     fun definitions(): List<IrisTool> {
         fun schema(vararg fields: Pair<String, JSONObject>, required: List<String> = emptyList()): JSONObject {
@@ -182,7 +203,7 @@ internal class IrisTools internal constructor(
                 "read_draft" -> {
                     args.allowOnly()
                     IrisToolResult(JSONObject().put("draft", previousDraft?.summary() ?: JSONObject.NULL)
-                        .put("editor_available", sequencerEnabled))
+                        .withEditorInfo())
                 }
                 "write_draft" -> {
                     args.allowOnly("target", "count", "exposure_seconds")
@@ -197,10 +218,15 @@ internal class IrisTools internal constructor(
         }
     }
 
+    private fun JSONObject.withEditorInfo(): JSONObject = put("editor_available", sequencerEnabled).apply {
+        if (sequencerEnabled) put("open_button", string(R.string.iris_open_saved_sequence))
+    }
+
     private fun feature(id: String?): IrisToolResult {
         val item = features.firstOrNull { it.name == id } ?: return errorResult("Feature unavailable in this build.")
         val action = featureAction(item)
-        return IrisToolResult(JSONObject().put("entry", action.label).put("guide", item.guide), listOf(action))
+        return IrisToolResult(JSONObject().put("entry", action.label)
+            .put("path", item.path(string)).put("guide", string(item.guide)), listOf(action))
     }
 
     private fun featureAction(item: IrisFeature): IrisAction {
@@ -226,6 +252,12 @@ internal class IrisTools internal constructor(
     /** Rebuild a historical card only if this build still offers its native destination or target. */
     fun restoreAction(reference: String): IrisAction? = if (reference.startsWith("target:")) {
         catalog.findById(reference.removePrefix("target:"))?.let(::pushAction)
+    } else if (reference.startsWith("source:")) {
+        val feed = IrisFeed.entries.find { it.name == reference.substringAfter(':').substringBefore(':') }
+        val utc = reference.substringAfter(':').substringAfter(':')
+        if (feed != null && Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}""").matches(utc)) {
+            IrisAction.Citation(feed, utc)
+        } else null
     } else {
         features.asSequence().map(::featureAction).firstOrNull { it.topicReference() == reference }
     }
@@ -286,7 +318,7 @@ internal class IrisTools internal constructor(
         // Once the file is committed, a topic switch may cancel the API call but must not lose its receipt.
         if (onDraftSaved != null) withContext(NonCancellable + Dispatchers.Main.immediate) { onDraftSaved(updated) }
         return IrisToolResult(JSONObject().put("saved_draft", updated.summary()).put("started", false)
-            .put("saved_to", "sequence_library").put("editor_available", sequencerEnabled), savedDraft = updated)
+            .put("saved_to", "sequence_library").withEditorInfo(), savedDraft = updated)
     }
 
     private fun JSONObject.allowOnly(vararg keys: String) {

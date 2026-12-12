@@ -39,6 +39,9 @@ internal fun irisPromptMatches(input: String, toolsEnabled: Boolean): List<IrisP
         matches("板解", "解析", "plate solve", "plate solving") -> R.string.iris_suggest_solve
         matches("今晚", "目标", "推荐目标", "tonight", "target", "targets", "observe") ->
             if (toolsEnabled) R.string.iris_prompt_targets else R.string.iris_suggest_choose_target
+        toolsEnabled && matches("天气", "云量", "今晚天气", "weather", "clouds", "forecast") -> R.string.iris_prompt_weather
+        toolsEnabled && matches("彗星", "comet", "comets") -> R.string.iris_prompt_comets
+        toolsEnabled && matches("新星", "nova", "novae") -> R.string.iris_prompt_novae
         matches("序列", "草稿", "拍摄序列", "sequence", "draft") ->
             if (toolsEnabled) R.string.iris_prompt_draft else R.string.iris_suggest_sequence
         else -> return emptyList()

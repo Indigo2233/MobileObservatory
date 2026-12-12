@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -29,6 +35,7 @@
 
     <application
         android:name=".MediaMaintenanceApplication"
+        android:networkSecurityConfig="@xml/observatory_network_security"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
