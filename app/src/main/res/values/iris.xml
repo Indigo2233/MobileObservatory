@@ -66,4 +66,7 @@
     <string name="iris_prompt_eyepiece">Which eyepiece should I start with?</string>
     <string name="iris_prompt_calibration">What are calibration frames for?</string>
     <string name="iris_prompt_focus">How can I tell when a star is in focus?</string>
+    <string name="iris_transfer_title">Continue with a different service?</string>
+    <string name="iris_transfer_body">This topic belongs to another service or an older version. Sending will share recent messages and any relevant draft details with %1$s. This topic will then use that service. To keep them private, cancel and start a new topic.</string>
+    <string name="iris_transfer_send">Continue and send</string>
 </resources>

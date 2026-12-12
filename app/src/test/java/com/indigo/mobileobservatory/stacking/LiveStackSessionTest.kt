@@ -325,6 +325,25 @@ class LiveStackSessionTest {
         } finally { session.close(); runCurrent() }
     }
 
+    @Test fun reachedLimitBlocksResumeUntilAChangeThenPreservesEarlierFrames() = runTest {
+        val session = LiveStackSession(this, { Engine() }, ::decode, {})
+        try {
+            session.start(key)
+            session.updateCaptureLimit(LiveCaptureLimit(frames = 1))
+            session.offer(frame(1), key); runCurrent()
+            assertFalse(session.resume(key))
+            session.updateCaptureLimit(LiveCaptureLimit(exposureSeconds = session.state.value.exposureSeconds))
+            assertFalse(session.resume(key))
+            session.updateCaptureLimit(LiveCaptureLimit(frames = 2)); runCurrent()
+            assertEquals(LiveStackPhase.PAUSED, session.state.value.phase)
+            assertEquals("", session.state.value.reason)
+            assertTrue(session.resume(key))
+            session.offer(frame(2), key); runCurrent()
+            assertEquals(2L, session.state.value.accepted)
+            assertEquals(LiveStackSession.CAPTURE_LIMIT_REASON, session.state.value.reason)
+        } finally { session.close(); runCurrent() }
+    }
+
     @Test fun loweringLimitPausesAnAlreadyAccumulatedSession() = runTest {
         val session = LiveStackSession(this, { Engine() }, ::decode, {})
         try {

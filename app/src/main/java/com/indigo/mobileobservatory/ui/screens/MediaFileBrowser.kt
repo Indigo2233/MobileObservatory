@@ -2,7 +2,10 @@ package com.indigo.mobileobservatory.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -17,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -62,6 +67,60 @@ private fun emptyHint(category: MediaCategory) = when (category) {
     MediaCategory.SER_PSER -> R.string.media_empty_ser
     MediaCategory.MP4 -> R.string.media_empty_mp4
     MediaCategory.FITS -> R.string.media_empty_fits
+}
+
+// This screen also opens outside the main workspace. Always pair its background
+// with its content colour instead of inheriting the activity's window background.
+@Composable
+private fun MediaLibrarySurface(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxSize().testTag("media-browser"), color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground) {
+        Column(Modifier.fillMaxSize(), content = content)
+    }
+}
+
+@Composable
+private fun MediaCategories(
+    categories: List<MediaCategory>, current: MediaCategory, enabled: Boolean,
+    onSelect: (MediaCategory) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.labelLarge
+    val labels = categories.map { stringResource(categoryLabel(it)) }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val widths = remember(labels, style, density, measurer) {
+        labels.map { label ->
+            maxOf(48.dp, with(density) { measurer.measure(label, style, maxLines = 1).size.width.toDp() } + 12.dp)
+        }
+    }
+    val tab: @Composable (Int, Modifier) -> Unit = { index, modifier ->
+        val category = categories[index]
+        val selected = category == current
+        Tab(selected = selected, enabled = enabled, onClick = { onSelect(category) },
+            modifier = modifier.testTag("media-category-${category.name}"),
+            selectedContentColor = colors.onPrimaryContainer, unselectedContentColor = colors.onSurfaceVariant) {
+            Box(Modifier.padding(horizontal = 2.dp, vertical = 6.dp)
+                .then(if (selected) Modifier.background(colors.primaryContainer, RoundedCornerShape(10.dp)) else Modifier)
+                .fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center) {
+                Text(labels[index], style = style, maxLines = 1)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        val available = maxWidth - widths.fold(0.dp) { total, width -> total + width }
+        if (available >= 0.dp) {
+            Row(Modifier.fillMaxWidth().selectableGroup()) {
+                categories.indices.forEach { i -> tab(i, Modifier.width(widths[i] + available / categories.size)) }
+            }
+        } else {
+            ScrollableTabRow(categories.indexOf(current).coerceAtLeast(0), edgePadding = 0.dp,
+                containerColor = colors.background, indicator = {}, divider = {}) {
+                categories.indices.forEach { i -> tab(i, Modifier.width(widths[i])) }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -310,7 +369,7 @@ internal fun MediaFileBrowser(
         )
     }
 
-    Column(Modifier.fillMaxSize()) {
+    MediaLibrarySurface {
         if (selecting && !showTrash) {
             MediaBatchActions(
                 task = batchTask, state = batchState, selected = selectedFiles, blocked = blocked,
@@ -368,13 +427,7 @@ internal fun MediaFileBrowser(
 
         if (!showTrash) {
             val categories = if (initialCategory in libraryCategories) libraryCategories else libraryCategories + initialCategory
-            ScrollableTabRow(selectedTabIndex = categories.indexOf(selectedCategory).coerceAtLeast(0), edgePadding = 4.dp) {
-                categories.forEach { category ->
-                    Tab(selected = selectedCategory == category, enabled = !selecting && !blocked,
-                        onClick = { onCategoryChange(category) },
-                        text = { Text(stringResource(categoryLabel(category)), maxLines = 1) })
-                }
-            }
+            MediaCategories(categories, selectedCategory, !selecting && !blocked, onCategoryChange)
             if (importState?.busy == true) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.external_media_importing), Modifier.weight(1f))
                 TextButton(onClick = onCancelImport) { Text(stringResource(R.string.cancel)) }
@@ -463,7 +516,8 @@ internal fun MediaFileBrowser(
                             }
                         }
                     }
-                    Divider(Modifier.padding(start = 52.dp))
+                    Divider(Modifier.padding(start = 62.dp, end = 12.dp), thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
             if (displayed.isEmpty()) {
@@ -510,7 +564,9 @@ private fun MediaFileRow(
         title = info.name,
         subtitle = "$date · ${info.format} · ${ImageUtils.formatFileSize(info.size)}",
         note = expiry?.let { stringResource(R.string.media_trash_expires, it) },
-        modifier = if (selecting) Modifier.semantics { selected = checked } else Modifier,
+        modifier = if (selecting) Modifier.semantics { selected = checked }.then(
+            if (checked) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier
+        ) else Modifier,
         enabled = enabled, onClick = onClick, onLongClick = onLongClick, actions = actions
     )
 }
@@ -533,18 +589,23 @@ internal fun MediaListRow(
         enabled = enabled, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = selectLabel
     )
     Row(modifier.fillMaxWidth().then(interaction)
-        .heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        .heightIn(min = 60.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Preserve the sequence number at the end of a capture name when text is enlarged.
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface,
+                maxLines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             note?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

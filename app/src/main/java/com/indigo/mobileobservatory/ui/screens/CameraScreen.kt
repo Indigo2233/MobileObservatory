@@ -429,6 +429,7 @@ internal fun CaptureWorkspaceScreen(
                         if (overlayVisible) {
                             OverlayPanel(
                                 histogram = histogram,
+                                compact = previewHeight < 260.dp || (previewHeight < 340.dp && LocalDensity.current.fontScale >= 1.3f),
                                 roi = draftRoi,
                                 sensorWidth = sensorWidth,
                                 sensorHeight = sensorHeight,

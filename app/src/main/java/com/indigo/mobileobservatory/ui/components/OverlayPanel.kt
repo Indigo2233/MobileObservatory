@@ -7,6 +7,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -28,7 +30,8 @@ fun OverlayPanel(
     roi: Roi,
     sensorWidth: Int,
     sensorHeight: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     Surface(
         modifier = modifier.width(120.dp),
@@ -39,12 +42,14 @@ fun OverlayPanel(
             modifier = Modifier.padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(stringResource(R.string.histogram), color = Color(0x99FFFFFF), fontSize = 8.sp)
+            val histogramLabel = stringResource(R.string.histogram)
+            if (!compact) Text(histogramLabel, color = Color(0xCCFFFFFF), fontSize = 8.sp)
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .height(if (compact) 32.dp else 40.dp)
+                    .then(if (compact) Modifier.semantics { contentDescription = histogramLabel } else Modifier)
             ) {
                 val data = histogram ?: return@Canvas
                 val bins = data.bins
@@ -71,12 +76,14 @@ fun OverlayPanel(
                 drawLine(Color(0xCC66FF66), Offset(wpX, 0f), Offset(wpX, size.height), strokeWidth = 1f)
             }
 
-            Text(stringResource(R.string.section_roi), color = Color(0x99FFFFFF), fontSize = 8.sp)
+            val regionLabel = stringResource(R.string.section_roi)
+            if (!compact) Text(regionLabel, color = Color(0xCCFFFFFF), fontSize = 8.sp)
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(35.dp)
+                    .height(if (compact) 30.dp else 35.dp)
+                    .then(if (compact) Modifier.semantics { contentDescription = regionLabel } else Modifier)
             ) {
                 if (sensorWidth <= 0 || sensorHeight <= 0) return@Canvas
 
@@ -104,9 +111,9 @@ fun OverlayPanel(
             }
 
             Text(
-                "${roi.width}x${roi.height}@(${roi.x},${roi.y})",
-                color = Color(0x80FFFFFF),
-                fontSize = 8.sp
+                "${roi.width}×${roi.height} @(${roi.x},${roi.y})",
+                color = Color(0xCCFFFFFF),
+                fontSize = 8.sp, lineHeight = 10.sp, maxLines = 2
             )
         }
     }

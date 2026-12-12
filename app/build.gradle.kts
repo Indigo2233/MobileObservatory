@@ -600,6 +600,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
+        manifestPlaceholders["sequenceServiceEnabled"] = sequenceEnabled.toString()
         buildConfigField("boolean", "EMULATOR_TEST", emulatorTest.toString())
         buildConfigField("boolean", "IRIS_PERSONA_LOCAL_ENABLED", irisPersonaLocalEnabled.toString())
         buildConfigField(
@@ -650,7 +651,6 @@ android {
 
     buildTypes {
         debug {
-            manifestPlaceholders["sequenceServiceEnabled"] = sequenceEnabled.toString()
             if (emulatorTest) {
                 applicationIdSuffix = ".emulatortest"
                 versionNameSuffix = "-emulator-test"

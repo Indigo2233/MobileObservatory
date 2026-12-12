@@ -39,6 +39,8 @@ interface DeepSkyCatalog {
     fun all(): List<CatalogObject>
     fun findById(id: String): CatalogObject?
     fun search(query: String): List<CatalogObject>
+    fun search(query: String, filter: CatalogBrowseFilter): List<CatalogObject> =
+        CatalogSearch.search(all(), query, filter = filter)
     fun suggest(
         site: ObserverSite? = null,
         instant: Instant = Instant.now(),

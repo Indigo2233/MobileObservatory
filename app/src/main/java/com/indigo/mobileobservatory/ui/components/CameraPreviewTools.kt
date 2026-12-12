@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -137,7 +138,7 @@ fun CameraPreviewTools(
                 description = stringResource(R.string.preview_actual_pixels),
                 enabled = actualPixelsAvailable
             ) {
-                Text("100%", fontSize = 11.sp, maxLines = 1,
+                Text("100%", Modifier.padding(horizontal = 4.dp), fontSize = 11.sp, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (actualPixelsAvailable) 1f else 0.38f))
             }
         }
@@ -352,7 +353,7 @@ private fun PreviewChromeButton(
         shape = CircleShape,
         shadowElevation = 2.dp,
         modifier = Modifier
-            .size(44.dp)
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = description }
     ) {

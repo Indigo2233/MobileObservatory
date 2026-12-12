@@ -1205,7 +1205,8 @@ class MountModule(
                         name = name,
                         iteration = iteration,
                         maxIterations = maxIterations,
-                        message = "Slewing (pass $iteration/$maxIterations)"
+                        message = application.getString(R.string.precision_goto_slewing,
+                            application.getString(R.string.precision_goto_pass, iteration, maxIterations))
                     )
                     validateFieldAction()
                     controller.slewTo(command)
@@ -1216,7 +1217,7 @@ class MountModule(
                         name = name,
                         iteration = iteration,
                         maxIterations = maxIterations,
-                        message = "Settling for plate solve"
+                        message = application.getString(R.string.precision_goto_settling)
                     )
                     awaitMountSettled(coordinates = {
                         controller.readCoordinates().also { _mountCoordinates.value = it }
@@ -1228,14 +1229,14 @@ class MountModule(
                         name = name,
                         iteration = iteration,
                         maxIterations = maxIterations,
-                        message = "Capturing frame"
+                        message = application.getString(R.string.solve_capturing_task)
                     )
                     publishPrecisionProgress(
                         phase = PrecisionGotoPhase.SOLVING,
                         name = name,
                         iteration = iteration,
                         maxIterations = maxIterations,
-                        message = "Plate solving"
+                        message = application.getString(R.string.solve_solving_task)
                     )
                     val solved = captureAndSolve(hint)
                     target = exposureTarget()
@@ -1249,16 +1250,13 @@ class MountModule(
                         maxIterations = maxIterations,
                         errorArcmin = errorArcmin,
                         solved = solved,
-                        message = "Sky error %.1f′ (pass $iteration/$maxIterations)"
-                            .format(java.util.Locale.US, errorArcmin)
+                        message = application.getString(R.string.precision_goto_error_arcmin, errorArcmin)
                     )
                     if (fieldRequest?.action == FieldMountAction.CHECK_POINTING) {
                         val within = PrecisionGotoMath.withinTolerance(errorArcmin, stopArcmin)
                         val message = application.getString(if (within) R.string.field_mount_check_ok else R.string.field_mount_check_missed, errorArcmin)
                         publishPrecisionProgress(if (within) PrecisionGotoPhase.SUCCEEDED else PrecisionGotoPhase.FAILED,
                             name, iteration, maxIterations, errorArcmin, solved, message)
-                        _mountMoveStatus.value = message
-                        _statusMessage.value = message
                         return@start
                     }
                     if (PrecisionGotoMath.withinTolerance(errorArcmin, stopArcmin)) {
@@ -1272,19 +1270,18 @@ class MountModule(
                                 maxIterations = maxIterations,
                                 errorArcmin = errorArcmin,
                                 solved = solved,
-                                message = "Syncing mount to solved sky"
+                                message = application.getString(R.string.precision_goto_syncing)
                             )
                             syncMeasured(solved)
                             publishPrecisionProgress(phase = PrecisionGotoPhase.SOLVING, name = name,
                                 iteration = iteration, maxIterations = maxIterations,
-                                message = "Verifying with a new optical exposure after sync")
+                                message = application.getString(R.string.precision_goto_verifying))
                             verifiedSolved = captureAndSolve(target)
                             target = exposureTarget()
                             validateFieldAction()
                             verifiedErrorArcmin = PrecisionGotoMath.angularSeparationDeg(target, verifiedSolved) * 60.0
                             check(PrecisionGotoMath.withinTolerance(verifiedErrorArcmin, stopArcmin)) {
-                                "Independent optical verification after sync is outside tolerance (%.1f′)."
-                                    .format(java.util.Locale.US, verifiedErrorArcmin)
+                                application.getString(R.string.precision_goto_unverified, verifiedErrorArcmin)
                             }
                         }
                         publishPrecisionProgress(
@@ -1294,18 +1291,14 @@ class MountModule(
                             maxIterations = maxIterations,
                             errorArcmin = verifiedErrorArcmin,
                             solved = verifiedSolved,
-                            message = "Precision GOTO complete (%.1f′)"
-                                .format(java.util.Locale.US, verifiedErrorArcmin)
+                            message = application.getString(R.string.precision_goto_complete, verifiedErrorArcmin)
                         )
-                        _mountMoveStatus.value = _precisionGotoProgress.value.message
-                        _statusMessage.value = _mountMoveStatus.value
                         return@start
                     }
 
                     if (iteration == maxIterations) {
                         error(
-                            "Precision GOTO did not converge below %.0f′ (last %.1f′)."
-                                .format(java.util.Locale.US, stopArcmin, errorArcmin)
+                            application.getString(R.string.precision_goto_not_centered, errorArcmin, stopArcmin)
                         )
                     }
 
@@ -1317,7 +1310,7 @@ class MountModule(
                             maxIterations = maxIterations,
                             errorArcmin = errorArcmin,
                             solved = solved,
-                            message = "Syncing mount to solved sky"
+                            message = application.getString(R.string.precision_goto_syncing)
                         )
                         syncMeasured(solved)
                         command = target
@@ -1331,7 +1324,7 @@ class MountModule(
                             maxIterations = maxIterations,
                             errorArcmin = errorArcmin,
                             solved = solved,
-                            message = "Corrective slew (no mount sync)"
+                            message = application.getString(R.string.precision_goto_correcting)
                         )
                     }
                 }
@@ -1349,7 +1342,7 @@ class MountModule(
     internal suspend fun stopOwnedPrecisionGoto(ownerToken: String) {
         if (motionRunner.stop(ownerToken) && _precisionGotoProgress.value.isActive) {
             _precisionGotoProgress.value = _precisionGotoProgress.value.copy(
-                phase = PrecisionGotoPhase.CANCELLED, message = "Pointing cancelled")
+                phase = PrecisionGotoPhase.CANCELLED, message = application.getString(R.string.precision_goto_cancelled))
         }
     }
 
@@ -1373,7 +1366,9 @@ class MountModule(
             message = message
         )
         _mountMoveStatus.value = message
-        _statusMessage.value = message
+        // Active phases are rendered in the task panel. Only terminal results belong in
+        // transient notifications, otherwise a stale "Solving" can appear during exposure.
+        if (!_precisionGotoProgress.value.isActive) _statusMessage.value = message
     }
 
     private suspend fun awaitGotoTarget(name: String, target: MountCoordinates) {
@@ -1476,7 +1471,7 @@ class MountModule(
             _mountBusy.value = false
             if (_precisionGotoProgress.value.isActive) {
                 _precisionGotoProgress.value = _precisionGotoProgress.value.copy(
-                    phase = PrecisionGotoPhase.CANCELLED, message = "Pointing cancelled")
+                    phase = PrecisionGotoPhase.CANCELLED, message = application.getString(R.string.precision_goto_cancelled))
             }
             _mountMoveStatus.value = "Mount stopped"
             _statusMessage.value = _mountMoveStatus.value

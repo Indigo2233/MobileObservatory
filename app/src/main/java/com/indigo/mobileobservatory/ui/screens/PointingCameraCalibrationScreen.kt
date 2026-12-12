@@ -114,6 +114,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     var planningJob by remember { mutableStateOf<Job?>(null) }
     var planning by remember { mutableStateOf(false) }
     val lens = cameras.firstOrNull { it.cameraId == lensId }
+    val capturePrefs = remember { PushToCapturePrefs(context) }
     val effectiveMirror = phone && mirrored
     val sourceName = if (phone) lens?.let { calibrationLensLabel(context, it) } ?: stringResource(R.string.wfc_phone)
         else (auxConnection as? ConnectionState.Connected)?.info?.name ?: stringResource(R.string.wfc_auxiliary)
@@ -253,9 +254,11 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
             val external = if (mainCamera) async { viewModel.capturePointingReference() } else null
             val result = phoneSource.captureAndSolve(observer, cameraId = camera.cameraId,
                 exposureSeconds = 1.0.coerceIn(camera.captureExposureRange().start.toDouble(), camera.captureExposureRange().endInclusive.toDouble()),
-                iso = PhoneManualExposure.ISO_AUTO, preferRaw = camera.supportsRaw, mirrored = effectiveMirror)
+                iso = PhoneManualExposure.ISO_AUTO, preferRaw = capturePrefs.forLens(camera).preferRaw,
+                mirrored = effectiveMirror)
             result to external?.await()
         }
+        if (result.quickLensUnidentified) error(context.getString(R.string.sse_quick_choose_physical))
         val observation = result.observation ?: error(if (!result.success) result.message else context.getString(R.string.wfp_no_observation))
         val reference = main ?: run {
             val chosen = requireNotNull(chosenStar)
@@ -271,7 +274,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         val movement = phoneSource.motionBetween(start, end) ?: error(context.getString(R.string.wfp_recenter))
         val pair = ReferencePairing.pair(observation, reference, observer, tracking, movement)
         check(currentKey == expectedKey && currentSourceId == expectedSource && (!mainCamera || currentMainId == expectedMain))
-        return PointingCalibrationCapture(pair, result.handEyeSample)
+        return PointingCalibrationCapture(pair, result.handEyeSample, result.capturedRaw)
     }
     fun sample() {
         error = null
@@ -448,6 +451,9 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                     Button(onClick = {
                         if (draft.saved) { task.reset(); onBack() }
                         else if (task.save(repository, key, context.getString(R.string.wfp_configuration_changed))) {
+                            if (phone && lens != null) draft.capturedRaw?.let { usedRaw ->
+                                capturePrefs.save(capturePrefs.forLens(lens).copy(preferRaw = usedRaw))
+                            }
                             prefs.edit().putString("pointing_camera_source", selectedSource.name)
                                 .putString("pointing_camera_lens_id", if (phone) lensId else prefs.getString("pointing_camera_lens_id", null))
                                 .putString("pointing_installation_$sourcePath", installation.name).apply()

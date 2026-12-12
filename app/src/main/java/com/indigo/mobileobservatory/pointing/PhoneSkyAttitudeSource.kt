@@ -48,7 +48,9 @@ data class PhoneSkySolveResult(
     val quickLensUnidentified: Boolean = false,
     /** A preview suggestion for the two-step wizard; it has no pointing or mount authority. */
     val trialMirrored: Boolean? = null,
-    val previewBurst: Boolean = false
+    val previewBurst: Boolean = false,
+    /** Actual format of the evidence frame, including Camera2 fallbacks. */
+    val capturedRaw: Boolean? = null
 ) {
     val quickObservedElapsedMs: Long? get() = quickFrame?.observedElapsedMs
     init {
@@ -558,7 +560,7 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                 val roll = localSolve.rotationDeg
                 val residual = localSolve.quality.rmsResidualDeg
                 val motion = exposureMotion
-                val opticalObservation = if (stacked.inputFrameCount == 1 && stamp != null && roll != null && residual != null &&
+                val opticalObservation = if (stacked.inputFrameCount == 1 && capture.hasIdentifiableLens && stamp != null && roll != null && residual != null &&
                     residual.isFinite() && localSolve.quality.matchedStars >= 5 && motion != null && motion <= 0.05) {
                     val direction = SkyDirection(raDeg, decDeg)
                     OpticalObservation(fitsFile.nameWithoutExtension,
@@ -587,6 +589,7 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
                     cameraLabel = capture.capability.displayLabel,
                     inputFrameCount = stacked.inputFrameCount,
                     observation = opticalObservation,
+                    capturedRaw = capture.usedRaw,
                     exposureMotionDeg = motion,
                     handEyeSample = if (site != null && opticalObservation != null && midSnapshot?.elapsedMs != null) midSnapshot.imuPose()?.let {
                         HandEyeSample(opticalObservation, it, midSnapshot.timestampMs, midSnapshot.elapsedMs, site,

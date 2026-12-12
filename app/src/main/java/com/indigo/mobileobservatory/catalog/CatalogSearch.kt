@@ -11,12 +11,14 @@ object CatalogSearch {
     private const val SCORE_CONTAINS = 2
     private const val FAINTEST = 99.0
 
-    fun search(objects: List<CatalogObject>, query: String, limit: Int = 40): List<CatalogObject> {
+    fun search(objects: List<CatalogObject>, query: String, limit: Int = 40,
+        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL): List<CatalogObject> {
         val needle = normalizeCatalogQuery(query)
         if (needle.isEmpty()) return emptyList()
 
         val scored = ArrayList<Pair<Int, CatalogObject>>()
         for (obj in objects) {
+            if (!filter.matches(obj)) continue
             val score = scoreOf(obj, needle) ?: continue
             scored.add(score to obj)
             // Exact hits are rare; keep scanning so brightness ordering holds.

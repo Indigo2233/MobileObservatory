@@ -59,6 +59,8 @@ internal fun QuickAlignmentScreen(
     camera: PhoneCameraCapability,
     preferRaw: Boolean,
     initiallyMirrored: Boolean,
+    alternatives: List<PhoneCameraCapability>,
+    onChooseLens: (PhoneCameraCapability) -> Unit,
     onCancel: () -> Unit,
     onAdvanced: () -> Unit,
     onAligned: (QuickPushAlignment) -> Unit
@@ -73,7 +75,24 @@ internal fun QuickAlignmentScreen(
         }.buffer(0).flowOn(Dispatchers.Default)
     }
     key(camera.cameraId, preferRaw) {
-        QuickAlignmentSteps(preview, initiallyMirrored, onCancel, onAdvanced, onAligned)
+        var choosingLens by remember { mutableStateOf(false) }
+        QuickAlignmentSteps(preview, initiallyMirrored, onCancel, onAdvanced, onAligned,
+            onSwitchLens = if (alternatives.isEmpty()) null else ({ choosingLens = true }))
+        if (choosingLens) AlertDialog(
+            onDismissRequest = { choosingLens = false },
+            title = { Text(stringResource(R.string.sse_switch_lens)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    alternatives.sortedBy { it.isLogicalMultiCamera }.forEach { candidate ->
+                        TextButton(onClick = { choosingLens = false; onChooseLens(candidate) },
+                            modifier = Modifier.testTag("quick-lens-${candidate.cameraId}")) {
+                            Text("${localizedCameraLabel(candidate)} · #${candidate.cameraId}")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingLens = false }) { Text(stringResource(R.string.cancel)) } }
+        )
     }
 }
 
@@ -84,7 +103,8 @@ internal fun QuickAlignmentSteps(
     initiallyMirrored: Boolean,
     onCancel: () -> Unit,
     onAdvanced: () -> Unit,
-    onAligned: (QuickPushAlignment) -> Unit
+    onAligned: (QuickPushAlignment) -> Unit,
+    onSwitchLens: (() -> Unit)? = null
 ) {
     var picking by rememberSaveable { mutableStateOf(false) }
     var mirrored by rememberSaveable { mutableStateOf(initiallyMirrored) }
@@ -147,11 +167,13 @@ internal fun QuickAlignmentSteps(
         detail = withContext(Dispatchers.Default) { renderPhoneSkyFrame(frame.capture.frame, null, 0) }
     }
     val scene = frozen ?: live
-    val canAdvance = scene != null && failure == 0 && (!picking || point != null && frozen != null)
+    val ambiguousLens = scene?.capture?.hasIdentifiableLens == false
+    val canAdvance = scene != null && !ambiguousLens && failure == 0 && (!picking || point != null && frozen != null)
     val context = LocalContext.current
     IrisPageHelp(priority = 1) {
         val next = when {
             failure != 0 -> context.getString(failure) + " / " + context.getString(R.string.retry)
+            ambiguousLens -> context.getString(if (onSwitchLens == null) R.string.sse_no_identifiable_lens else R.string.sse_switch_lens)
             scene == null -> "waiting for phone preview"
             !picking -> context.getString(R.string.sse_quick_center_hint)
             canAdvance -> context.getString(R.string.sse_quick_confirm)
@@ -173,10 +195,10 @@ internal fun QuickAlignmentSteps(
             Box(modifier.background(if (scene == null) MaterialTheme.colorScheme.surfaceVariant else Color.Black),
                 contentAlignment = Alignment.Center) {
                 if (scene != null && failure == 0) {
-                    QuickAlignmentCanvas(scene, detail ?: scene.bitmap, rotation, mirrored, picking, point,
+                    QuickAlignmentCanvas(scene, detail ?: scene.bitmap, rotation, mirrored, picking && !ambiguousLens, point,
                         onFreeze = { if (frozen == null) frozen = it },
                         onPoint = { point = it })
-                    if (picking) {
+                    if (picking && !ambiguousLens) {
                         FilledTonalButton(
                             onClick = { if (frozen == null) frozen = scene else retake() },
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).testTag("quick-freeze"),
@@ -199,30 +221,40 @@ internal fun QuickAlignmentSteps(
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(if (picking) R.string.sse_quick_pick_hint else R.string.sse_quick_center_hint),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
-                if (!picking) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!mirrored, { mirrored = false }, label = { Text(stringResource(R.string.sse_quick_direct)) })
-                        FilterChip(mirrored, { mirrored = true }, label = { Text(stringResource(R.string.sse_quick_mirror)) })
+                if (ambiguousLens || (failure != 0 && onSwitchLens != null)) {
+                    if (ambiguousLens) Text(stringResource(if (onSwitchLens == null) R.string.sse_no_identifiable_lens
+                        else R.string.sse_quick_choose_physical), style = MaterialTheme.typography.bodyMedium)
+                    if (onSwitchLens != null) Button(onClick = onSwitchLens,
+                        modifier = Modifier.fillMaxWidth().testTag("quick-switch-lens")) {
+                        Text(stringResource(R.string.sse_switch_lens))
                     }
-                }
-                Button(onClick = {
-                    if (!picking) picking = true
-                    else {
-                        val selected = point
-                        val capture = frozen?.capture
-                        if (selected != null && capture != null) {
-                            val alignment = QuickPushAlignment.fromCapture(capture, selected.x.toDouble(), selected.y.toDouble(), mirrored)
-                            if (alignment != null) onAligned(alignment)
-                            else failure = if (capture.hasIdentifiableLens) R.string.sse_quick_geometry_error else R.string.sse_quick_choose_physical
+                    TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_other_source)) }
+                } else {
+                    Text(stringResource(if (picking) R.string.sse_quick_pick_hint else R.string.sse_quick_center_hint),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
+                    if (!picking) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(!mirrored, { mirrored = false }, label = { Text(stringResource(R.string.sse_quick_direct)) })
+                            FilterChip(mirrored, { mirrored = true }, label = { Text(stringResource(R.string.sse_quick_mirror)) })
                         }
                     }
-                }, enabled = canAdvance,
-                    modifier = Modifier.fillMaxWidth().testTag("quick-next")) {
-                    Text(stringResource(if (picking) R.string.sse_quick_confirm else R.string.sse_quick_centered))
+                    Button(onClick = {
+                        if (!picking) picking = true
+                        else {
+                            val selected = point
+                            val capture = frozen?.capture
+                            if (selected != null && capture != null) {
+                                val alignment = QuickPushAlignment.fromCapture(capture, selected.x.toDouble(), selected.y.toDouble(), mirrored)
+                                if (alignment != null) onAligned(alignment)
+                                else failure = if (capture.hasIdentifiableLens) R.string.sse_quick_geometry_error else R.string.sse_quick_choose_physical
+                            }
+                        }
+                    }, enabled = canAdvance,
+                        modifier = Modifier.fillMaxWidth().testTag("quick-next")) {
+                        Text(stringResource(if (picking) R.string.sse_quick_confirm else R.string.sse_quick_centered))
+                    }
+                    TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_quick_other_method)) }
                 }
-                TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_quick_other_method)) }
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {

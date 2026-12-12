@@ -451,8 +451,12 @@ class StarMapPanelInteractionTest {
 
     private fun tapBlankAndWaitForControls(visible: Boolean) {
         val before = compose.mainClock.currentTime
-        // Stay to the right of the expanded left panel and below the search tools.
-        compose.onNodeWithTag("star-map-canvas").performTouchInput { click(Offset(width * .95f, height * .4f)) }
+        // The sky rotates. A fixed point above the horizon can land on a real star
+        // (e.g. Dubhe), which should select it. Tap the ground in the 8 dp gutter
+        // outside both the target card and the expanded panel, through the real WebView.
+        compose.onNodeWithTag("star-map-canvas").performTouchInput {
+            click(Offset(width - 4.dp.toPx(), height * .68f))
+        }
         // Wait for the actual WebView/JS/Android bridge, without advancing enough
         // virtual time for the idle timeout to make an immediate-hide test pass.
         compose.waitUntil(10_000) {

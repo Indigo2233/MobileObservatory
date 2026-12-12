@@ -9,13 +9,15 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal data class PointingCalibrationCapture(
     val pair: CalibrationPair,
-    val handEyeSample: HandEyeSample? = null
+    val handEyeSample: HandEyeSample? = null,
+    val capturedRaw: Boolean? = null
 )
 
 internal data class PointingCalibrationDraft(
     val first: CalibrationPair? = null,
     val validation: CalibrationPair? = null,
     val fitted: OpticalCalibration? = null,
+    val capturedRaw: Boolean? = null,
     val fittedHandEye: HandEyeCalibration? = null,
     val mirrorTraining: List<HandEyeSample> = emptyList(),
     val busy: Boolean = false,
@@ -216,7 +218,8 @@ internal class PointingCalibrationTask(private val testScope: CoroutineScope? = 
             val fittedHandEye = if (mirrored) HandEyeCalibrationFitter.fit(value.mirrorTraining,
                 requireNotNull(handEye), previousVersion = store.handEyeVersion(pair.camera)) else null
             val fitted = OpticalCalibrationFitter.fit(first, pair, previousVersion = store.opticalVersion(pair))
-            _draft.value = value.copy(validation = pair, fitted = fitted, fittedHandEye = fittedHandEye)
+            _draft.value = value.copy(validation = pair, fitted = fitted, fittedHandEye = fittedHandEye,
+                capturedRaw = result.capturedRaw)
         }
     }
 
@@ -228,7 +231,7 @@ internal class PointingCalibrationTask(private val testScope: CoroutineScope? = 
     }
 
     private fun clearFittedResult() {
-        _draft.value = _draft.value.copy(validation = null, fitted = null, fittedHandEye = null, saved = false)
+        _draft.value = _draft.value.copy(validation = null, fitted = null, fittedHandEye = null, saved = false, capturedRaw = null)
     }
 
     private fun failIfCurrent(request: Long, failure: Throwable, onFailure: (Throwable) -> String) {

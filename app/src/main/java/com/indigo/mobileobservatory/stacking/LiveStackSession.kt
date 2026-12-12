@@ -306,11 +306,12 @@ class LiveStackSession(
                 if (revision == appliedCaptureLimitRevision) return
                 val old = _state.value
                 val limit = captureLimit
-                if (limit == null && old.phase == LiveStackPhase.PAUSING &&
-                    old.reason == CAPTURE_LIMIT_REASON) {
-                    _state.value = old.copy(phase = LiveStackPhase.RUNNING)
-                } else if (old.phase == LiveStackPhase.RUNNING &&
-                    limit?.reached(old.accepted, old.exposureSeconds) == true) {
+                val reached = limit?.reached(old.accepted, old.exposureSeconds) == true
+                if (old.phase == LiveStackPhase.PAUSED || old.phase == LiveStackPhase.PAUSING) {
+                    // Changing the ceiling does not itself request a restart.
+                    if (reached && old.reason.isEmpty()) _state.value = old.copy(reason = CAPTURE_LIMIT_REASON)
+                    else if (!reached && old.reason == CAPTURE_LIMIT_REASON) _state.value = old.copy(reason = "")
+                } else if (old.phase == LiveStackPhase.RUNNING && reached) {
                     val queued = queue.size
                     queue.clear()
                     _state.value = old.copy(
@@ -339,7 +340,12 @@ class LiveStackSession(
             invalidateLocked("settings_changed")
             return false
         }
-        _state.value = _state.value.copy(phase = LiveStackPhase.RUNNING, reason = "")
+        val paused = _state.value
+        if (captureLimit?.reached(paused.accepted, paused.exposureSeconds) == true) {
+            _state.value = paused.copy(reason = CAPTURE_LIMIT_REASON)
+            return false
+        }
+        _state.value = paused.copy(phase = LiveStackPhase.RUNNING, reason = "")
         true
     }
 
@@ -437,7 +443,7 @@ class LiveStackSession(
                     processingMs = (nowNanos() - started) / 1_000_000.0,
                     javaPeakBytes = maxOf(old.javaPeakBytes, javaBytes),
                     nativePeakBytes = maxOf(old.nativePeakBytes, nativeHeapBytes()),
-                    reason = outcome.reason
+                    reason = if (old.phase == LiveStackPhase.PAUSING) old.reason else outcome.reason
                 )
                 if (outcome.requiresReset) invalidateLocked(outcome.reason)
             }

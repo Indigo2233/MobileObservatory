@@ -67,6 +67,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
@@ -163,17 +164,19 @@ internal fun PushToNightBrightness(window: Window?, active: Boolean) {
 
 @Composable
 internal fun PushToTrialActions(hasPhoto: Boolean, attempted: Boolean, solving: Boolean,
-                               onAlign: () -> Unit, onTest: () -> Unit) {
+                               onAlign: () -> Unit, onTest: () -> Unit, blankSky: Boolean = false) {
+    val alignFirst = hasPhoto && (!blankSky || solving)
+    val alignLabel = stringResource(if (blankSky && !solving) R.string.sse_daylight_align else R.string.sse_align)
     val testLabel = stringResource(if (attempted) R.string.sse_test_again else R.string.sse_test_sky)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Button(onClick = if (hasPhoto) onAlign else onTest, enabled = hasPhoto || !solving,
-            modifier = Modifier.fillMaxWidth().testTag(if (hasPhoto) "sse-align" else "sse-test-sky")) {
-            Text(if (hasPhoto) stringResource(R.string.sse_align) else testLabel)
+        Button(onClick = if (alignFirst) onAlign else onTest, enabled = alignFirst || !solving,
+            modifier = Modifier.fillMaxWidth().testTag(if (alignFirst) "sse-align" else "sse-test-sky")) {
+            Text(if (alignFirst) alignLabel else testLabel)
         }
         if (!solving) {
-            TextButton(onClick = if (hasPhoto) onTest else onAlign,
-                modifier = Modifier.testTag(if (hasPhoto) "sse-test-sky" else "sse-align")) {
-                Text(if (hasPhoto) testLabel else stringResource(R.string.sse_align))
+            TextButton(onClick = if (alignFirst) onTest else onAlign,
+                modifier = Modifier.testTag(if (alignFirst) "sse-test-sky" else "sse-align")) {
+                Text(if (alignFirst) testLabel else alignLabel)
             }
         }
     }
@@ -435,29 +438,20 @@ fun PushToScreen(
         acceptedAbsoluteEpoch = null
         verification.requestReference()
         verificationState = verification.state
-        val saved = capturePrefs.load()
-        val defaults = defaultPushToSettings(camera)
+        val saved = capturePrefs.forLens(camera)
         selectedCameraId = camera.cameraId
         appliedCameraId = camera.cameraId
         if (status == context.getString(R.string.wf_push_camera_unavailable) ||
             status == context.getString(R.string.phone_camera_lens_none)) status = ""
-        if (saved != null && saved.cameraId == camera.cameraId) {
-            val range = camera.captureExposureRange()
-            exposureSeconds = saved.exposureSeconds.toFloat().coerceIn(range.start, range.endInclusive)
-            iso = saved.iso.toFloat().coerceIn(
-                (camera.isoRange?.lower ?: 100).toFloat(),
-                (camera.isoRange?.upper ?: saved.iso).toFloat()
-            )
-            autoIso = saved.autoIso
-            preferRaw = saved.preferRaw && camera.supportsRaw
-            burstFrameCount = saved.burstFrameCount.toFloat().coerceIn(1f, 16f)
-        } else {
-            exposureSeconds = defaults.exposureSeconds.toFloat()
-            iso = defaults.iso.toFloat()
-            autoIso = defaults.autoIso
-            preferRaw = defaults.preferRaw
-            burstFrameCount = defaults.burstFrameCount.toFloat()
-        }
+        val range = camera.captureExposureRange()
+        exposureSeconds = saved.exposureSeconds.toFloat().coerceIn(range.start, range.endInclusive)
+        iso = saved.iso.toFloat().coerceIn(
+            (camera.isoRange?.lower ?: 100).toFloat(),
+            (camera.isoRange?.upper ?: saved.iso).toFloat()
+        )
+        autoIso = saved.autoIso
+        preferRaw = saved.preferRaw
+        burstFrameCount = saved.burstFrameCount.toFloat().coerceIn(1f, 16f)
     }
 
     fun loadCameras() {
@@ -488,6 +482,13 @@ fun PushToScreen(
     }
 
     // A newly saved alignment selects its own lens, including when this task was retained.
+    LaunchedEffect(calibrationKey) {
+        // A new fit on the same lens can have a different actual Camera2 pixel format.
+        if (matchingCalibration != null && quick == null && configuredCamera != null &&
+            calibratedCameraId == configuredCamera.cameraId) {
+            preferRaw = capturePrefs.forLens(configuredCamera).preferRaw
+        }
+    }
     LaunchedEffect(calibratedCameraId) {
         calibratedCameraId?.let { selectedCameraId = it }
         loadCameras()
@@ -555,7 +556,8 @@ fun PushToScreen(
     val quickMotion = quick != null
     val mirroredRetryField by androidx.compose.runtime.rememberUpdatedState(
         quick?.mirrored ?: (matchingCalibration?.sourceParity == ImageParity.MIRRORED))
-    DisposableEffect(source, pointingVisible, quickMotion, visibility.generation) {
+    var sensorRestart by remember { mutableIntStateOf(0) }
+    DisposableEffect(source, pointingVisible, quickMotion, visibility.generation, sensorRestart) {
         source.onFix = { next ->
             if (uiUpdateGate.shouldPublish(SystemClock.elapsedRealtime())) {
                 currentFix = next
@@ -702,6 +704,7 @@ fun PushToScreen(
             capturePanelOpen() || (auto && showDiagnostic)) return
         val quickCapture = quick.takeUnless { diagnostic }
         val elapsed = SystemClock.elapsedRealtime()
+        if (!diagnostic && quickCapture == null && !source.hasRecentMotionSample(elapsed)) return
         verification.setTask(taskSignature(), calibrationKey)
         verification.observeMotion(source.motionGate.motionEpoch, source.motionGate.phase, elapsed)
         if (!auto && !diagnostic) { verification.retry(elapsed); source.requestVerification() }
@@ -709,8 +712,7 @@ fun PushToScreen(
         val ticket = if (diagnostic) {
             null
         } else {
-            verification.beginCapture(elapsed, allowMovingDebug = !auto &&
-                (quickCapture != null || !source.hasRecentMotionSample(elapsed))) ?: return
+            verification.beginCapture(elapsed, allowMovingDebug = !auto && quickCapture != null) ?: return
         }
         val captureEpoch = source.motionGate.motionEpoch
         val requestedSignature = taskSignature()
@@ -977,7 +979,15 @@ fun PushToScreen(
     // A one-shot quick fix may always be requested after the observer lets go. A noisy
     // attitude sensor may postpone automatic capture; the exposure and publication checks
     // still reject a moved or expired measurement. Precision verification keeps its gate.
-    val canCaptureNow = readyToCapture && (quick != null || motionPhase == MotionPhase.STILL || !hasMotionSample)
+    val canCaptureNow = readyToCapture && (quick != null || (hasMotionSample && motionPhase == MotionPhase.STILL))
+    var missingSensor by remember(pointingVisible, hasMotionSample, sensorRestart) { mutableStateOf(false) }
+    LaunchedEffect(pointingVisible, hasMotionSample, sensorRestart) {
+        if (pointingVisible && !hasMotionSample) {
+            delay(1_500)
+            missingSensor = !source.hasRecentMotionSample(SystemClock.elapsedRealtime())
+        }
+    }
+    val precisionNeedsMotion = missingSensor && quick == null && !calibrationNeeded && configuredField != null
     val cameraMissing = cameraGranted && cameraListReady && selectedCamera == null
     val chooseSource = cameraMissing && cameras.isNotEmpty()
     val nearQuick = freshQuick != null && hasAxisEstimate && guidance.separationDeg + ephemerisMargin <= eyepieceFov * 0.5
@@ -1001,7 +1011,8 @@ fun PushToScreen(
         targetName.isBlank() -> stringResource(R.string.sse_choose_after_alignment)
         site == null -> stringResource(R.string.sse_site_hint)
         offerOtherTarget -> stringResource(R.string.sse_target_below_horizon, targetAlt)
-        !hasMotionSample && verificationState.consecutiveFailures > 0 -> stringResource(R.string.sse_retry_without_motion)
+        precisionNeedsMotion -> stringResource(R.string.sse_precision_motion_missing)
+        quick != null && !hasMotionSample && verificationState.consecutiveFailures > 0 -> stringResource(R.string.sse_retry_without_motion)
         verificationState.phase == VerificationPhase.RETRY_LIMIT -> stringResource(R.string.sse_stopped_retrying)
         verificationState.phase == VerificationPhase.BACKOFF -> stringResource(R.string.wf_push_retry_wait)
         movingQuick != null -> stringResource(R.string.sse_guide_stop_to_check)
@@ -1138,6 +1149,7 @@ fun PushToScreen(
     // A first-use still has left Camera2 before it reaches the view. Its optional plate solve can
     // be cancelled immediately to start alignment; no other capture opens alongside the camera.
     val trialPhotoReady = showDiagnostic && singleTrial && capturedFrame != null
+    val blankSky = showDiagnostic && capturedFrame != null && !solving && extraction?.stars?.isEmpty() == true
     IrisPageHelp {
         val panel = when {
             showMissed -> "eyepiece recovery"
@@ -1165,6 +1177,8 @@ fun PushToScreen(
                     append("; reason=").append(verificationState.rejectionReason)
                 }
                 append("; ").append(when {
+                    blankSky -> context.getString(R.string.sse_test_again)
+                    precisionNeedsMotion && !showDiagnostic -> context.getString(R.string.sse_restart_sensor)
                     showDiagnostic && capturedFrame != null && calibrationNeeded && (!solving || trialPhotoReady) -> context.getString(R.string.sse_align)
                     showDiagnostic && !solving && capturedFrame == null -> context.getString(R.string.sse_test_again)
                     showDiagnostic && !solving -> context.getString(R.string.sse_test_telescope)
@@ -1214,6 +1228,9 @@ fun PushToScreen(
             }
             Text(when {
                 showDiagnostic && !solving && capturedFrame == null && diagnosticStatus.isNotBlank() -> diagnosticStatus
+                blankSky -> stringResource(R.string.sse_blank_field)
+                showDiagnostic && !solving && diagnosticSolution?.success != true && extraction?.stars?.isNotEmpty() == true ->
+                    stringResource(R.string.sse_stars_unsolved)
                 showDiagnostic && !solving -> stringResource(R.string.sse_test_sky)
                 else -> usagePrompt
             },
@@ -1243,14 +1260,14 @@ fun PushToScreen(
                         }
                     }
                     showDiagnostic && !calibrationNeeded -> {
-                        if (capturedFrame == null) Button(onClick = {
+                        if (capturedFrame == null || blankSky) Button(onClick = {
                             requestCamera(if (singleTrial) PushCameraAction.TEST_SKY else PushCameraAction.DIAGNOSTIC)
                         }) { Text(stringResource(R.string.sse_test_again)) }
                         TextButton(onClick = { closeDiagnostic() }) { Text(stringResource(R.string.sse_test_telescope)) }
                     }
                     showDiagnostic || calibrationNeeded -> {
                         PushToTrialActions(hasPhoto = showDiagnostic && capturedFrame != null, attempted = showDiagnostic,
-                            solving = solving, onAlign = { requestCamera(PushCameraAction.ALIGN) },
+                            solving = solving, blankSky = blankSky, onAlign = { requestCamera(PushCameraAction.ALIGN) },
                             onTest = { requestCamera(if (showDiagnostic && !singleTrial) PushCameraAction.DIAGNOSTIC else PushCameraAction.TEST_SKY) })
                     }
                     targetName.isBlank() -> FilledTonalButton(onClick = { showTargetSheet = true }) {
@@ -1258,6 +1275,14 @@ fun PushToScreen(
                     }
                     site == null -> Button(onClick = { showSiteDialog = true }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.wf_observer_site))
+                    }
+                    precisionNeedsMotion -> {
+                        Button(onClick = { sensorRestart++ }, modifier = Modifier.testTag("push-restart-motion")) {
+                            Text(stringResource(R.string.sse_restart_sensor))
+                        }
+                        TextButton(onClick = {
+                            if (quickAlignment != null) chooseQuick(true) else requestCamera(PushCameraAction.ALIGN)
+                        }) { Text(stringResource(if (quickAlignment != null) R.string.sse_use_quick else R.string.sse_align)) }
                     }
                     onTarget || awaitingEyepieceReply -> {
                         FilledTonalButton(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() }) {
@@ -1319,6 +1344,12 @@ fun PushToScreen(
     if (showQuickAlignment && selectedCamera != null) {
         QuickAlignmentScreen(selectedCamera, preferRaw, quickAlignment?.mirrored
             ?: matchingCalibration?.let { it.sourceParity == ImageParity.MIRRORED } ?: testMirrored,
+            alternatives = cameras.filter { it.cameraId != selectedCamera.cameraId },
+            onChooseLens = { next ->
+                applyCameraDefaults(next)
+                persistCaptureSettings(next.cameraId)
+                alignmentRevision = quickStore.revision
+            },
             onCancel = { showQuickAlignment = false },
             onAdvanced = { showQuickAlignment = false; onCalibration() },
             onAligned = { alignment ->
@@ -1725,7 +1756,7 @@ internal fun CaptureSettingsCard(
 
 
 @Composable
-private fun localizedCameraLabel(camera: PhoneCameraCapability): String {
+internal fun localizedCameraLabel(camera: PhoneCameraCapability): String {
     val role = stringResource(
         when (camera.lensRole) {
             PhoneLensRole.ULTRA_WIDE -> R.string.push_to_lens_ultra_wide

@@ -395,7 +395,7 @@
     <string name="star_map_time_use_current">Use current time</string>
     <string name="star_map_time_button">Time: %1$s</string>
     <string name="star_map_search">Search sky</string>
-    <string name="star_map_search_hint">Name or catalog id</string>
+    <string name="star_map_search_hint">M42, NGC 40 or object name</string>
     <string name="star_map_search_empty">No matching objects</string>
     <string name="star_map_use_center">Use map center</string>
     <string name="star_map_custom_target">Custom target</string>
@@ -485,6 +485,15 @@
     <string name="precision_goto_need_camera">Connect the imaging camera before point &amp; center.</string>
     <string name="precision_goto_need_d50">Install an ASTAP D20 or D50 plate-solve database first (Plate solve screen).</string>
     <string name="precision_goto_no_frame">No fresh camera frame for plate solve.</string>
+    <string name="precision_goto_slewing">Slewing · %1$s</string>
+    <string name="precision_goto_settling">Waiting for the mount to settle</string>
+    <string name="precision_goto_syncing">Syncing the mount to the measured position</string>
+    <string name="precision_goto_verifying">Verifying with a new exposure after sync</string>
+    <string name="precision_goto_correcting">Correcting the pointing without sync</string>
+    <string name="precision_goto_complete">Centered · error %1$.1f′</string>
+    <string name="precision_goto_cancelled">Pointing cancelled</string>
+    <string name="precision_goto_unverified">After sync the new exposure is still %1$.1f′ off target.</string>
+    <string name="precision_goto_not_centered">Pointing error %1$.1f′ exceeds the %2$.1f′ tolerance.</string>
     <string name="precision_goto_pass">Pass %1$d/%2$d</string>
     <string name="precision_goto_error_arcmin">Error %1$.1f′</string>
     <string name="sync_label">Sync</string>

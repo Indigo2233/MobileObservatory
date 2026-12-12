@@ -214,7 +214,14 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                 ?.let { viewModel.stacking.open(StackMode.valueOf(it)) }
         } else viewModel.stacking.leave()
     }
+    val showPreview: () -> Unit = {
+        focus.clearFocus()
+        navigation = navigation.visitRoot(ObservatoryWorkspace.CAPTURE)
+        viewModel.stacking.leave()
+    }
+    val visitCamera = { settingsExits.request("visit-preview", showPreview) }
     SideEffect {
+        settingsExits.registerAction("visit-preview", showPreview)
         ObservatoryWorkspace.entries.forEach { workspace ->
             settingsExits.registerAction("workspace-${workspace.name}") { selectNow(workspace) }
         }
@@ -346,6 +353,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.argument else null,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.category?.let(MediaCategory::valueOf) ?: MediaCategory.RECENT else MediaCategory.RECENT,
                                         redNightMode, open, back, select, chooseTarget, pushTo, openStack,
+                                        visitCamera = visitCamera,
                                         openRemountCheck = { relationship, lens ->
                                             requestOpen(ObservatoryDestination.POINTING_SETUP, relationship, lens)
                                         },
@@ -464,7 +472,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     }
     quickDevice?.let { key ->
         DeviceQuickControlSheet(viewModel, key, onDismiss = { quickDevice = null },
-            onOpenCamera = { quickDevice = null; select(ObservatoryWorkspace.CAPTURE) })
+            onOpenCamera = { quickDevice = null; visitCamera() })
     }
     }
 }
@@ -517,6 +525,7 @@ private fun ObservatoryContent(
     playerFile: String?, playerCategory: MediaCategory, redNightMode: Boolean,
     open: (ObservatoryDestination) -> Unit, back: () -> Unit, select: (ObservatoryWorkspace) -> Unit,
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
+    visitCamera: () -> Unit,
     openRemountCheck: (String, String) -> Unit,
     openSolar: (SolarTab) -> Unit,
     onSolarTabSelected: (SolarTab) -> Unit,
@@ -740,7 +749,7 @@ private fun ObservatoryContent(
         ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceScreen(vm, redNightMode,
             onOpenGuiding = { open(ObservatoryDestination.GUIDE) }, onOpenAccessories = { select(ObservatoryWorkspace.EQUIPMENT) })
         ObservatoryDestination.STACK -> StackingScreen(vm, stackMode, onBack = back,
-            onCamera = { select(ObservatoryWorkspace.CAPTURE) },
+            onCamera = visitCamera,
             onOpenResult = { onPlayer(it, MediaCategory.STACK_RESULTS) })
         ObservatoryDestination.PLAYER -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
             onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
@@ -786,13 +795,13 @@ private fun ObservatoryContent(
                 onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
                 onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
                 initialCategory = MediaCategory.RECENT, excludeFile = vm.getActiveRecordingFile(),
-                isWorkspace = true, onCamera = { select(ObservatoryWorkspace.CAPTURE) },
+                isWorkspace = true, onCamera = visitCamera,
                 onFramesEdited = vm.stacking::refreshEditedSource,
                 isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
                 onPostStack = { openStack(StackMode.PLANETARY) },
                 onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onBack = back)
             ObservatoryWorkspace.EQUIPMENT -> AccessoriesScreen(vm,
-                onOpenCamera = { select(ObservatoryWorkspace.CAPTURE) }, onBack = back)
+                onOpenCamera = visitCamera, onBack = back)
             ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
                 ToolsScreen(
                     onOpenPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },

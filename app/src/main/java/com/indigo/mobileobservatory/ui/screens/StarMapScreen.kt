@@ -2239,7 +2239,11 @@ fun StarMapScreen(
                             Text(
                                 buildString {
                                     append(precisionGotoProgress.message)
-                                    precisionGotoProgress.errorArcmin?.let {
+                                    // Completed/check-pointing messages already include the measured error.
+                                    precisionGotoProgress.errorArcmin?.takeIf {
+                                        precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
+                                            precisionGotoProgress.phase == PrecisionGotoPhase.SYNCING
+                                    }?.let {
                                         append(" · ")
                                         append(
                                             context.getString(

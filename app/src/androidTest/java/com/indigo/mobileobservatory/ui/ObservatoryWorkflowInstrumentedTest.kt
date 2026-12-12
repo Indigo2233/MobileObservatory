@@ -676,9 +676,8 @@ class ObservatoryWorkflowInstrumentedTest {
         workspace("STAR_MAP").assertIsSelected()
     }
 
-    @Test fun captureOverflowKeepsOfflineSolvingAvailableWithoutCamera() {
-        compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
-        compose.onNodeWithText(app.getString(R.string.plate_solve)).performClick()
+    @Test fun captureEmptyStateKeepsOfflineSolvingAvailableWithoutCamera() {
+        compose.onNodeWithText(app.getString(R.string.plate_solve_image)).performScrollTo().performClick()
         assertGradedDatabaseChoices()
         systemBack()
         workspace("CAPTURE").assertIsSelected()
