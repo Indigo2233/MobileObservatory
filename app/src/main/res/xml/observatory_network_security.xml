@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Older system images lack the R46 public root used by JPL Horizons.
+         Use the same CA as AOSP 15+ for this exact host only. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">ssd.jpl.nasa.gov</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/sectigo_public_server_r46" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

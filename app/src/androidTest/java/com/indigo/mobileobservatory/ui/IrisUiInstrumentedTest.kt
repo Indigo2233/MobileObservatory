@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.font.FontFamily
@@ -57,7 +58,7 @@ class IrisUiInstrumentedTest {
         compose.setContent {
             MobileObservatoryTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    IrisSettings(store, listModels = listModels, verify = { true })
+                    IrisSettings(store, listModels = { base, token, _ -> listModels(base, token) }, verify = { true })
                 }
             }
         }
@@ -90,6 +91,37 @@ class IrisUiInstrumentedTest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun switchingBuiltInProvidersDoesNotSendTheOtherProvidersKey() {
+        val store = openSetup()
+        compose.onNodeWithTag("iris-api-key").performScrollTo().performTextInput("isolated-test")
+        compose.onNodeWithTag("iris-model").performScrollTo().performTextInput("custom-model")
+        compose.onNodeWithTag("iris-advanced").performScrollTo().performClick()
+        compose.onNodeWithTag("iris-protocol-ANTHROPIC").performScrollTo().performClick()
+        compose.onNodeWithTag("iris-endpoint").assertTextContains("https://api.anthropic.com/v1")
+        compose.onNodeWithTag("iris-list-models").assertIsNotEnabled()
+        compose.onNodeWithTag("iris-enable").assertIsNotEnabled()
+        compose.onNodeWithTag("iris-api-key").performScrollTo().performTextReplacement("another-test")
+        compose.onNodeWithTag("iris-enable").assertIsNotEnabled()
+        compose.onNodeWithTag("iris-protocol-RESPONSES").performScrollTo().performClick()
+        compose.onNodeWithTag("iris-endpoint").assertTextContains("https://api.openai.com/v1")
+        compose.onNodeWithTag("iris-list-models").assertIsNotEnabled()
+        assertFalse(store.enabled.value)
+    }
+
+    @Test fun nativeMessagesEndpointSelectsTheRightProtocolAndKeepsTheGateway() {
+        val store = openSetup()
+        val gateway = "https://gateway.example/tenant/v1/messages"
+        compose.onNodeWithTag("iris-endpoint").performScrollTo().performTextReplacement(gateway)
+        compose.onNodeWithTag("iris-advanced").performScrollTo().performClick()
+        compose.onNodeWithTag("iris-protocol-ANTHROPIC").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("iris-api-key").performScrollTo().performTextInput("isolated-test")
+        compose.onNodeWithTag("iris-model").performScrollTo().performTextInput("test-model")
+        compose.onNodeWithTag("iris-enable").performScrollTo().performClick()
+        compose.waitUntil { store.enabled.value }
+        assertEquals(IrisProtocol.ANTHROPIC, store.load()!!.protocol)
+        assertEquals(gateway, store.load()!!.requestUrl().toString())
     }
 
     @Test fun familiarModelsAreEasyToFindAndUseTheProvidersActualId() {
@@ -200,6 +232,55 @@ class IrisUiInstrumentedTest {
         compose.onNode(hasTestTag("iris-model") and hasText("session-model")).assertDoesNotExist()
         assertNull(store.load())
         assertNull(IrisConfigStore(isolated).load())
+    }
+
+    @Test fun observingTableFitsAPhoneAndKeepsLabelsWithValuesInLargeNightType() {
+        val reply = """
+            现在是 20:51，按保存的观测地点算，这三个都在地平线 15° 以上，适合手动推镜去找：
+            | 目标 | 类型 | 亮度 | 当前高度 |
+            |---|---|---|---|
+            | M 45 昴星团 | 疏散星团 | 1.2 等 | 70° |
+            | 五车二 Capella | 恒星 | 0.08 等 | 53° |
+            | 参宿七 Rigel | 恒星 | 0.18 等 | 33° |
+            昴星团最高，几乎在头顶附近。
+        """.trimIndent()
+        val large = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            val night = large.value
+            val width = if (night) 240.dp else 320.dp
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, if (night) 2f else 1f)) {
+                MobileObservatoryTheme(redNightMode = night) {
+                    androidx.compose.material3.Surface(Modifier.width(width)) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { IrisMarkdownText(reply) }
+                    }
+                }
+            }
+        }
+        val grid = compose.onNodeWithTag("iris-table-grid").performScrollTo().assertIsDisplayed()
+        val name = compose.onNodeWithText("五车二 Capella").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val altitude = compose.onNodeWithText("53°").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(name.right <= altitude.left && name.top < altitude.bottom && altitude.top < name.bottom)
+        val bounds = grid.getUnclippedBoundsInRoot()
+        assertTrue(altitude.right <= bounds.right && name.left >= bounds.left)
+        compose.onNodeWithText("|", substring = true).assertDoesNotExist()
+        fun capture(tag: String, filename: String) {
+            if (InstrumentationRegistry.getArguments().getString("irisEvidence") != "true") return
+            val root = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+            val image = compose.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+            try {
+                File(root, filename).outputStream().use {
+                    assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { image.recycle() }
+        }
+        capture("iris-markdown", "iris-table.png")
+        compose.runOnIdle { large.value = true }
+        compose.onNodeWithTag("iris-table-records").performScrollTo().assertIsDisplayed()
+        capture("iris-table-records", "iris-records.png")
+        compose.onNodeWithText("目标  五车二 Capella").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("当前高度  33°").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("昴星团最高，几乎在头顶附近。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("|", substring = true).assertDoesNotExist()
     }
 
     @Test fun markdownReplyRendersHeadingsListsAndCodeInLargeNightModeText() {

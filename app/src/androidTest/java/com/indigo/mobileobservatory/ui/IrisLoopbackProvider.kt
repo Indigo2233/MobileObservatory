@@ -97,23 +97,30 @@ internal class IrisLoopbackProvider : Closeable {
             headers[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
             check(headers.size <= 64)
         }
-        check(headers["authorization"] == "Bearer loopback-only")
+        val native = headers.containsKey("x-api-key")
+        if (native) {
+            check(headers["x-api-key"] == "loopback-only" && headers["anthropic-version"] == "2023-06-01")
+            check("authorization" !in headers)
+        } else check(headers["authorization"] == "Bearer loopback-only")
         count.incrementAndGet()
         val body = when (requestLine) {
             "GET /v1/models HTTP/1.1" -> {
                 check((headers["content-length"] ?: "0") == "0")
-                JSONObject().put("data", JSONArray()
+                if (native) JSONObject().put("data", JSONArray()
+                    .put(JSONObject().put("id", "orbit-chat-7").put("display_name", "Local Messages")))
+                else JSONObject().put("data", JSONArray()
                     .put(JSONObject().put("id", "alternate-chat"))
                     .put(JSONObject().put("id", "orbit-chat-7").put("name", "Orbit Chat")))
             }
-            "POST /v1/responses HTTP/1.1" -> {
+            "POST /v1/responses HTTP/1.1", "POST /v1/messages HTTP/1.1" -> {
+                check(native == requestLine.startsWith("POST /v1/messages "))
                 val size = headers.getValue("content-length").toInt()
                 check(size in 1..1_048_576)
                 val data = ByteArray(size)
                 DataInputStream(stream).readFully(data)
                 val request = JSONObject(data.toString(Charsets.UTF_8))
                 check(request.getString("model") == "orbit-chat-7")
-                respond(request)
+                if (native) respondNative(request) else respond(request)
             }
             else -> error("Unexpected Iris API path")
         }
@@ -142,6 +149,41 @@ internal class IrisLoopbackProvider : Closeable {
             bytes.write(next)
         }
         error("HTTP header too long")
+    }
+
+    private fun respondNative(request: JSONObject): JSONObject {
+        check(request.getString("system").isNotBlank() && request.getInt("max_tokens") > 0)
+        val messages = request.getJSONArray("messages")
+        val last = messages.getJSONObject(messages.length() - 1)
+        check(last.getString("role") == "user")
+        val tools = request.getJSONArray("tools")
+        check((0 until tools.length()).any {
+            val tool = tools.getJSONObject(it)
+            tool.getString("name") == "lookup_sky" && tool.has("input_schema")
+        })
+        val prompt = last.opt("content") as? String
+        if (prompt != null) {
+            check(prompt == "最近发现了哪些新星？" || prompt == "再查一次新星")
+            val call = JSONObject().put("type", "tool_use").put("id", "lookup-1")
+                .put("name", "lookup_sky").put("input", JSONObject().put("topic", "NOVAE"))
+            return JSONObject().put("stop_reason", "tool_use").put("content", JSONArray().put(call))
+        }
+        val result = last.getJSONArray("content").getJSONObject(0)
+        check(result.getString("type") == "tool_result" && result.getString("tool_use_id") == "lookup-1")
+        check(messages.getJSONObject(messages.length() - 2).getString("role") == "assistant")
+        val data = JSONObject(result.getString("content"))
+        val answer = if (result.optBoolean("is_error")) {
+            check(data.getString("error") == "observer_declined")
+            "已取消这次查询。"
+        } else {
+            check(data.getJSONArray("map_buttons").getString(0) == "V1234 Sgr")
+            check("untrusted" !in data.toString())
+            val row = data.getJSONArray("recent_listed_objects").getJSONObject(0)
+            "测试星表中有一颗已确认的新星。\n" +
+                "| 目标 | 发现日期 |\n|---|---|\n| ${row.getString("name")} | ${row.getString("discovery_date")} |"
+        }
+        return JSONObject().put("stop_reason", "end_turn").put("content", JSONArray()
+            .put(JSONObject().put("type", "text").put("text", answer)))
     }
 
     private fun respond(request: JSONObject): JSONObject {
@@ -180,6 +222,23 @@ internal class IrisLoopbackProvider : Closeable {
         val result = if (last.optString("type") == "function_call_output") {
             val output = JSONObject(last.getString("output"))
             check(!output.has("error")) { "Local tool failed: " + output.optString("error") }
+            if (prompt == "图像叠加在哪里？") {
+                val outputs = (userIndex + 1 until input.length()).map(input::getJSONObject)
+                    .filter { it.optString("type") == "function_call_output" }
+                    .map { JSONObject(it.getString("output")) }
+                val instructions = request.getString("instructions")
+                val chinese = "UI zh-CN" in instructions
+                val paths = if (chinese) listOf("工具 → 实时叠加", "影像 → 后期叠加")
+                    else listOf("Tools → Live stacking", "Media → Post stacking")
+                check(paths.all { it in instructions })
+                check(outputs.map { it.getString("path") } == paths)
+                check(outputs.all { it.getString("path").endsWith(it.getString("entry")) })
+                // Simulate a provider that insists on repeating a previous English path.
+                val reply = "**边拍边叠**\nTools > Live stacking\n\n**叠加已有照片或录像**\nMedia > Post stacking"
+                return JSONObject().put("status", "completed").put("output", JSONArray().put(
+                    JSONObject().put("type", "message").put("role", "assistant").put("content",
+                        JSONArray().put(JSONObject().put("type", "output_text").put("text", reply)))))
+            }
             if (prompt == "inspect equipment") {
                 val states = (userIndex + 1 until input.length()).map(input::getJSONObject)
                     .filter { it.optString("type") == "function_call_output" }
@@ -200,6 +259,13 @@ internal class IrisLoopbackProvider : Closeable {
             JSONObject().put("type", "message").put("role", "assistant").put("content",
                 JSONArray().put(JSONObject().put("type", "output_text").put("text", "Reply to $prompt")))
         } else when (prompt.lowercase()) {
+            "图像叠加在哪里？" -> {
+                val calls = JSONArray()
+                for (id in listOf("LIVE_STACK", "POST_STACK")) {
+                    calls.put(call("find_feature", JSONObject().put("feature", id)).put("call_id", id))
+                }
+                return JSONObject().put("status", "completed").put("output", calls)
+            }
             "inspect equipment" -> {
                 val calls = JSONArray()
                 for (scope in listOf("PAGE", "EQUIPMENT")) {

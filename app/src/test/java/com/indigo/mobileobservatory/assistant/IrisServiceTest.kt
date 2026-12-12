@@ -43,17 +43,34 @@ class IrisServiceTest {
         IrisPersonaCrypto.decode(IrisPersonaCrypto.open(pack, key, IrisPersonaCrypto.PACK_MAGIC))
     }
 
-    @Test fun missingProfileGivesNoCharacterInstructionsInEitherProtocol() = runTest {
+    private fun nativeReply(vararg calls: JSONObject) = JSONObject()
+        .put("stop_reason", if (calls.isEmpty()) "end_turn" else "tool_use")
+        .put("content", JSONArray().apply {
+            put(JSONObject().put("type", "text").put("text", "OK"))
+            calls.forEach { put(it) }
+        })
+
+    private fun nativeCall(id: String, name: String = "find_feature") =
+        JSONObject().put("type", "tool_use").put("id", id).put("name", name).put("input", JSONObject())
+
+    private fun success(protocol: IrisProtocol) = when (protocol) {
+        IrisProtocol.RESPONSES -> response(finalText("OK"))
+        IrisProtocol.CHAT -> chat(JSONObject().put("content", "OK"))
+        IrisProtocol.ANTHROPIC -> nativeReply()
+    }
+
+    @Test fun missingProfileGivesNoCharacterInstructionsInAnyProtocol() = runTest {
         for (protocol in IrisProtocol.entries) {
             IrisService.converse(config.copy(protocol = protocol), question, "", emptyList(),
                 { _, _ -> error("Unexpected tool") }) { _, body ->
                 val responses = protocol == IrisProtocol.RESPONSES
                 val prompt = if (responses) body.getString("instructions")
+                    else if (protocol == IrisProtocol.ANTHROPIC) body.getString("system")
                     else body.getJSONArray("messages").getJSONObject(0).getString("content")
                 assertTrue("No character profile is loaded" in prompt)
                 assertFalse("Character notes:" in prompt)
                 assertNoEmbeddedIdentity(prompt)
-                if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+                success(protocol)
             }
         }
     }
@@ -64,7 +81,7 @@ class IrisServiceTest {
         }
     }
 
-    @Test fun conversationUsesPersonaAndUnmodifiedQuestionInBothProtocols() = runTest {
+    @Test fun conversationUsesPersonaAndUnmodifiedQuestionInEveryProtocol() = runTest {
         for (protocol in IrisProtocol.entries) {
             for (text in listOf("你是谁？", "Lris是谁？", "Iris你好", "鸢尾花星云怎么拍？")) {
                 var requests = 0
@@ -73,14 +90,16 @@ class IrisServiceTest {
                     requests++
                     val responses = protocol == IrisProtocol.RESPONSES
                     val messages = body.getJSONArray(if (responses) "input" else "messages")
-                    val system = if (responses) body.getString("instructions") else messages.getJSONObject(0).getString("content")
+                    val system = if (responses) body.getString("instructions")
+                        else if (protocol == IrisProtocol.ANTHROPIC) body.getString("system")
+                        else messages.getJSONObject(0).getString("content")
                     assertTrue(system.contains(testPersona.soul))
                     assertNoEmbeddedIdentity(system.replace(testPersona.soul, ""))
                     assertFalse(system.contains("No character profile is loaded"))
                     assertTrue(system.contains("page=sky"))
                     assertFalse(body.toString().contains(testPersona.redactions.single()))
                     assertEquals(text, messages.getJSONObject(messages.length() - 1).getString("content"))
-                    if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+                    success(protocol)
                 }
                 assertEquals("OK", reply)
                 assertEquals(1, requests)
@@ -192,6 +211,7 @@ class IrisServiceTest {
             var sends = 0
             fun ask(name: String, id: String): JSONObject =
                 if (protocol == IrisProtocol.RESPONSES) response(call(id, name))
+                else if (protocol == IrisProtocol.ANTHROPIC) nativeReply(nativeCall(id, name))
                 else chat(JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("id", id)
                     .put("type", "function").put("function", JSONObject().put("name", name).put("arguments", "{}")))))
             val answer = IrisService.converse(config.copy(protocol = protocol), question, "state=waiting", tools,
@@ -210,6 +230,13 @@ class IrisServiceTest {
                         if (protocol == IrisProtocol.RESPONSES) {
                             assertEquals("input_image", part.getString("type"))
                             assertEquals(data, part.getString("image_url"))
+                        } else if (protocol == IrisProtocol.ANTHROPIC) {
+                            assertEquals("tool_result", part.getString("type"))
+                            val image = last.getJSONArray("content").getJSONObject(1)
+                            assertEquals("image", image.getString("type"))
+                            val source = image.getJSONObject("source")
+                            assertEquals("image/jpeg", source.getString("media_type"))
+                            assertEquals("abcd", source.getString("data"))
                         } else {
                             assertEquals("image_url", part.getString("type"))
                             assertEquals(data, part.getJSONObject("image_url").getString("url"))
@@ -220,7 +247,7 @@ class IrisServiceTest {
                     else -> {
                         assertFalse(body.toString().contains("base64"))
                         assertTrue(body.toString().contains("already_requested"))
-                        if (protocol == IrisProtocol.RESPONSES) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+                        success(protocol)
                     }
                 }
             }
@@ -324,8 +351,66 @@ class IrisServiceTest {
         assertThrows(IOException::class.java) { IrisService.parseCatalog(JSONObject().put("data", large)) }
     }
 
+    @Test fun nativeMessagesProbeAndParallelToolsUseOneResultTurn() = runTest {
+        val native = config.copy(protocol = IrisProtocol.ANTHROPIC, endpoint = "https://api.anthropic.com")
+        assertEquals("https://api.anthropic.com/v1/messages", native.requestUrl().toString())
+        assertEquals("https://gw.example/api/v1/models", irisApiUrl("https://gw.example/api/v1/messages/", native.key, "/models").toString())
+        assertTrue(IrisService.probe(native) { _, _ -> nativeReply(nativeCall("c", "connection_check")) })
+        var calls = 0
+        var rounds = 0
+        val answer = IrisService.converse(native, question, "mode=readonly", tools, { name, args ->
+            assertEquals("find_feature", name)
+            assertEquals(0, args.length())
+            calls++
+            JSONObject().put("page", "sky")
+        }, persona = testPersona) { _, body ->
+            assertFalse(body.toString().contains(native.key))
+            assertTrue(testPersona.soul in body.getString("system"))
+            assertTrue(body.getInt("max_tokens") > 0)
+            assertTrue(body.getJSONArray("tools").getJSONObject(0).has("input_schema"))
+            val turns = body.getJSONArray("messages")
+            if (++rounds == 1) {
+                assertEquals(1, turns.length())
+                nativeReply(nativeCall("a"), nativeCall("b", "unknown"))
+            } else {
+                assertEquals(3, turns.length())
+                assertEquals("assistant", turns.getJSONObject(1).getString("role"))
+                assertEquals(3, turns.getJSONObject(1).getJSONArray("content").length())
+                assertEquals("user", turns.getJSONObject(2).getString("role"))
+                val results = turns.getJSONObject(2).getJSONArray("content")
+                assertEquals(2, results.length())
+                assertEquals("a", results.getJSONObject(0).getString("tool_use_id"))
+                assertTrue("sky" in results.getJSONObject(0).getString("content"))
+                assertEquals("b", results.getJSONObject(1).getString("tool_use_id"))
+                assertTrue(results.getJSONObject(1).getBoolean("is_error"))
+                nativeReply()
+            }
+        }
+        assertEquals("OK", answer)
+        assertEquals(2, rounds)
+        assertEquals(1, calls)
+    }
+
+    @Test fun nativePartialTurnNeverRunsTools() = runTest {
+        val native = config.copy(protocol = IrisProtocol.ANTHROPIC)
+        val failure = runCatching {
+            IrisService.converse(native, question, "", tools, { _, _ -> fail("Incomplete call ran"); JSONObject() }) { _, _ ->
+                nativeReply(nativeCall("a")).put("stop_reason", "max_tokens")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+    }
+
+    @Test fun nativeCatalogUsesKeyHeaderAndProviderDisplayName() = runTest {
+        val api = catalogPeer(native = true) {
+            """{"data":[{"id":"available-id","display_name":"Provider model"}]}""".byteInputStream()
+        }
+        val result = IrisService.exchange(api, config.key, null, 512, IrisProtocol.ANTHROPIC)
+        assertEquals(listOf(IrisCatalogModel("available-id", "Provider model")), IrisService.parseCatalog(result))
+    }
+
     private fun catalogPeer(
-        status: Int = 200, disconnected: () -> Unit = {}, body: () -> InputStream
+        status: Int = 200, disconnected: () -> Unit = {}, native: Boolean = false, body: () -> InputStream
     ) = URL(null, "https://gateway.example/v1/models", object : URLStreamHandler() {
         override fun openConnection(u: URL) = object : HttpsURLConnection(u) {
             override fun connect() {}
@@ -335,7 +420,11 @@ class IrisServiceTest {
             override fun getServerCertificates() = emptyArray<Certificate>()
             override fun getResponseCode(): Int {
                 check(requestMethod == "GET" && !doOutput && !instanceFollowRedirects)
-                check(getRequestProperty("Authorization") == "Bearer ${config.key}")
+                if (native) {
+                    check(getRequestProperty("Authorization") == null)
+                    check(getRequestProperty("x-api-key") == config.key)
+                    check(getRequestProperty("anthropic-version") == "2023-06-01")
+                } else check(getRequestProperty("Authorization") == "Bearer ${config.key}")
                 return status
             }
             override fun getInputStream() = body()

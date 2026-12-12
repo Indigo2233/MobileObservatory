@@ -12,6 +12,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Clock
+import com.indigo.mobileobservatory.R
 import java.time.Instant
 import java.time.ZoneId
 
@@ -24,7 +25,7 @@ class IrisToolsTest {
     }
 
     private fun tools(site: ObserverSite? = null, sequence: Boolean = false) =
-        IrisTools(DemoCatalog, store, { site }, { "label" }, clock, sequence)
+        IrisTools(DemoCatalog, store, { site }, { "label-$it" }, clock, sequence)
 
     @Test fun stateReadsAreLazyScopedAndDoNotChangeDraftsOrOfferDeviceActions() = runBlocking {
         val reads = mutableListOf<IrisStateScope>()
@@ -50,7 +51,9 @@ class IrisToolsTest {
         val tools = tools()
         suspend fun select(id: String) = tools.call("find_feature", JSONObject().put("feature", id), "test")
         val plate = select("PLATE_SOLVE")
-        assertTrue(plate.output.getString("guide").contains("D20/D50"))
+        assertEquals("label-${R.string.iris_guide_plate_solve}", plate.output.getString("guide"))
+        assertEquals(listOf(R.string.star_map, R.string.wf_star_map_preparation, R.string.solve_and_offline_database)
+            .joinToString(" → ") { "label-$it" }, plate.output.getString("path"))
         assertEquals(ObservatoryDestination.PLATE_SOLVE, (plate.actions.single() as IrisAction.OpenFeature).destination)
         assertEquals(ObservatoryWorkspace.MEDIA, (select("MEDIA").actions.single() as IrisAction.OpenWorkspace).workspace)
         assertEquals("LIVE", (select("LIVE_STACK").actions.single() as IrisAction.OpenFeature).argument)

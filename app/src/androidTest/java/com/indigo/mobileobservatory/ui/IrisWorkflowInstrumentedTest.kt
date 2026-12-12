@@ -1,6 +1,15 @@
 package com.indigo.mobileobservatory.ui
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import android.speech.RecognizerIntent
+import com.indigo.mobileobservatory.assistant.IrisAction
+import com.indigo.mobileobservatory.assistant.IrisSkyLookup
+import java.time.Clock
+import java.util.concurrent.atomic.AtomicInteger
+import com.indigo.mobileobservatory.assistant.IrisProtocol
+import com.indigo.mobileobservatory.assistant.IrisService
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -33,6 +42,7 @@ import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.parseNinaSequence
 import com.indigo.mobileobservatory.sequence.plannedFrames
 import com.indigo.mobileobservatory.ui.components.IrisAssistantOverlay
+import com.indigo.mobileobservatory.ui.components.IrisVoiceButton
 import com.indigo.mobileobservatory.ui.screens.CameraScreen
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -48,6 +58,206 @@ import org.junit.Test
 class IrisWorkflowInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<WorkflowTestActivity>()
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+
+    @Test fun missingCancelledAndLateSpeechResultsNeverOverwriteTheNextTopic() {
+        val topic = mutableStateOf(0)
+        val texts = mutableListOf<String>()
+        var launches = 0
+        var late = 0
+        fun result() = Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf("  M45  "))
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                    input: I, options: ActivityOptionsCompat?) {
+                    when (++launches) {
+                        1 -> throw android.content.ActivityNotFoundException()
+                        2 -> dispatchResult(requestCode, Activity.RESULT_CANCELED, result())
+                        3 -> late = requestCode
+                        else -> dispatchResult(requestCode, Activity.RESULT_OK, result())
+                    }
+                }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                androidx.compose.runtime.key(topic.value) {
+                    IrisVoiceButton(enabled = true, lastReply = null) { texts += it }
+                }
+            }
+        }
+        val mic = compose.onNodeWithTag("iris-mic")
+        repeat(3) { mic.assertIsEnabled().performClick() }
+        mic.assertIsNotEnabled()
+        compose.runOnIdle { topic.value++ }
+        compose.runOnIdle { owner.activityResultRegistry.dispatchResult(late, Activity.RESULT_OK, result()) }
+        mic.assertIsEnabled()
+        compose.runOnIdle { assertTrue(texts.isEmpty()) }
+        mic.performClick()
+        compose.runOnIdle { assertEquals(listOf("M45"), texts) }
+    }
+
+    @Test fun voiceOnlyFillsComposerAndLiveCoordinatesNeedTwoDistinctConsents() {
+        assumeTrue(BuildConfig.EMULATOR_TEST)
+        val store = IrisConfigStore.get(app)
+        assertNull("Requires an emulator without personal API credentials", store.load())
+        val files = File(app.cacheDir, "iris-voice-" + System.nanoTime()).apply { mkdirs() }
+        val isolated = object : ContextWrapper(compose.activity) {
+            override fun getNoBackupFilesDir() = files
+            override fun getApplicationContext(): Context = this
+        }
+        val activityResults = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                    input: I, options: ActivityOptionsCompat?) {
+                    val intent = input as Intent
+                    assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, intent.action)
+                    assertTrue(intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_RESULTS, arrayListOf("最近发现了哪些新星？")))
+                }
+            }
+        }
+        val tools = IrisTools(isolated) { null }
+        val mounted = mutableStateOf(true)
+        val requests = AtomicInteger()
+        var opened: IrisAction? = null
+        try {
+            IrisLoopbackProvider().use { provider ->
+                val providerModels = runBlocking {
+                    IrisService.listModels(provider.endpoint + "/messages", "loopback-only", IrisProtocol.ANTHROPIC)
+                }
+                assertEquals("Local Messages", providerModels.single().name)
+                store.enable(IrisConfig(endpoint = provider.endpoint, key = "loopback-only", model = "orbit-chat-7",
+                    protocol = IrisProtocol.ANTHROPIC),
+                    rememberKey = false)
+                compose.setContent {
+                    if (mounted.value) CompositionLocalProvider(LocalContext provides isolated,
+                        LocalActivityResultRegistryOwner provides activityResults) {
+                        MobileObservatoryTheme {
+                            IrisAssistantOverlay(tools, app.getString(R.string.star_map), false, true, {}, { opened = it }, onlineSession = {
+                                IrisSkyLookup(Clock.systemUTC(), { error("No location needed") }) { address ->
+                                    check(address.startsWith("https://asd.gsfc.nasa.gov/"))
+                                    requests.incrementAndGet()
+                                    "<tr><td>V1234 Sgr<br>PNV J12000000-1000000</td>" +
+                                        "<td>12 00 00.00<br>-10 00 00.0</td><td>2024-06-04</td><td>untrusted</td></tr>"
+                                }
+                            })
+                        }
+                    }
+                }
+                fun await(tag: String) {
+                    compose.waitUntil(20_000) {
+                        compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                    }
+                }
+                fun evidence(name: String, node: SemanticsNodeInteraction) {
+                    if (InstrumentationRegistry.getArguments().getString("irisEvidence") != "true") return
+                    compose.waitForIdle()
+                    val bitmap = node.captureToImage().asAndroidBitmap()
+                    try {
+                        File(app.cacheDir, "iris-$name.png").outputStream().use {
+                            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally { bitmap.recycle() }
+                }
+                await("iris-mic")
+                val weather = compose.onNodeWithText(app.getString(R.string.iris_prompt_weather))
+                weather.performScrollTo().assertIsDisplayed()
+                val keyboard = compose.onNodeWithTag("iris-input").getUnclippedBoundsInRoot()
+                assertTrue(weather.getUnclippedBoundsInRoot().bottom <= keyboard.top)
+                evidence("voice", compose.onNodeWithTag("iris-panel"))
+                compose.onNodeWithTag("iris-mic").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("iris-input").assertTextContains("最近发现了哪些新星？")
+                assertEquals(1, provider.calls)
+                compose.onNodeWithTag("iris-send").performClick()
+                await("iris-allow-lookup")
+                assertEquals(0, requests.get())
+                evidence("consent", compose.onNode(isDialog()))
+                compose.onNodeWithTag("iris-deny-lookup").performClick()
+                await("iris-mic")
+                assertEquals(0, requests.get())
+                compose.onNodeWithTag("iris-input").performTextReplacement("再查一次新星")
+                compose.onNodeWithTag("iris-send").performClick()
+                await("iris-allow-lookup")
+                assertEquals(0, requests.get())
+                compose.onNodeWithTag("iris-allow-lookup").performClick()
+                await("iris-position")
+                assertEquals(1, requests.get())
+                compose.onNodeWithTag("iris-source").assertExists()
+                compose.onNodeWithTag("iris-table").performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText("V1234 Sgr").assertIsDisplayed()
+                compose.onNodeWithTag("iris-position").performScrollTo().assertIsDisplayed()
+                evidence("reply", compose.onNodeWithTag("iris-panel"))
+                compose.onNodeWithTag("iris-position").performClick()
+                assertNull(opened)
+                evidence("coordinates", compose.onNode(isDialog()))
+                compose.onNodeWithTag("iris-confirm-position").performClick()
+                compose.waitForIdle()
+                val selected = (opened as IrisAction.ShowPosition).position
+                assertEquals(12.0, selected.raHours, 0.0001)
+                assertEquals(-10.0, selected.decDeg, 0.0001)
+                assertEquals(5, provider.calls)
+            }
+        } finally {
+            compose.runOnIdle { mounted.value = false }
+            compose.waitForIdle()
+            store.disable()
+            runBlocking { IrisTopicStore(isolated, tools).loadAsync() }
+            files.deleteRecursively()
+        }
+    }
+
+    @Test fun stackingGuidanceQuotesVisibleMenusAndOffersBothNativeActions() {
+        assumeTrue(BuildConfig.EMULATOR_TEST)
+        val store = IrisConfigStore.get(app)
+        assertNull("Requires an emulator without personal API credentials", store.load())
+        val files = File(app.cacheDir, "iris-paths-" + System.nanoTime()).apply { mkdirs() }
+        val isolated = object : ContextWrapper(compose.activity) {
+            override fun getNoBackupFilesDir() = files
+            override fun getApplicationContext(): Context = this
+        }
+        val tools = IrisTools(isolated) { null }
+        val mounted = mutableStateOf(true)
+        try {
+            IrisLoopbackProvider().use { provider ->
+                store.enable(IrisConfig(endpoint = provider.endpoint, key = "loopback-only", model = "orbit-chat-7"),
+                    rememberKey = false)
+                compose.setContent {
+                    if (mounted.value) CompositionLocalProvider(LocalContext provides isolated) {
+                        MobileObservatoryTheme {
+                            IrisAssistantOverlay(tools, app.getString(R.string.star_map), false, true, {}, {})
+                        }
+                    }
+                }
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithTag("iris-input").performTextReplacement("图像叠加在哪里？")
+                compose.onNodeWithTag("iris-send").performClick()
+                compose.waitUntil(20_000) { compose.onAllNodesWithTag("iris-action").fetchSemanticsNodes().size == 2 }
+                for ((parent, leaf) in listOf(R.string.cockpit_tab_tools to R.string.stack_live,
+                        R.string.wf_media to R.string.stack_offline_title)) {
+                    val label = app.getString(leaf)
+                    compose.onNodeWithText(app.getString(parent) + " → " + label, substring = true).performScrollTo().assertIsDisplayed()
+                    compose.onNode(hasTestTag("iris-action") and hasText(label)).performScrollTo().assertIsDisplayed()
+                }
+                if (InstrumentationRegistry.getArguments().getString("irisEvidence") == "true") {
+                    val bitmap = compose.onNodeWithTag("iris-panel").captureToImage().asAndroidBitmap()
+                    try {
+                        File(app.cacheDir, "iris-language.png").outputStream().use {
+                            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally { bitmap.recycle() }
+                }
+            }
+        } finally {
+            compose.runOnIdle { mounted.value = false }
+            compose.waitForIdle()
+            store.disable()
+            runBlocking { IrisTopicStore(isolated, tools).loadAsync() }
+            files.deleteRecursively()
+        }
+    }
 
     @Test fun editAndSwitchTopicsKeepSeparateHistoriesAndRestoreStarters() {
         assumeTrue(BuildConfig.EMULATOR_TEST)
@@ -80,7 +290,7 @@ class IrisWorkflowInstrumentedTest {
                     }
                     compose.onNodeWithTag("iris-send").performClick()
                     compose.waitUntil(20_000) {
-                        provider.calls > before && compose.onAllNodesWithTag("iris-send").fetchSemanticsNodes().isNotEmpty()
+                        provider.calls > before && compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
                     }
                 }
                 fun showStarters() {
@@ -88,7 +298,7 @@ class IrisWorkflowInstrumentedTest {
                         compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
                     }
                     val panel = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("iris-panel")))
-                    for (id in listOf(R.string.iris_prompt_feature, R.string.iris_prompt_targets, R.string.iris_prompt_draft)) {
+                    for (id in listOf(R.string.iris_prompt_feature, R.string.iris_prompt_targets, R.string.iris_prompt_draft, R.string.iris_prompt_weather)) {
                         val prompt = hasText(app.getString(id)) and hasClickAction()
                         panel.performScrollToNode(prompt)
                         compose.onNode(prompt).assertIsDisplayed()
@@ -259,7 +469,7 @@ class IrisWorkflowInstrumentedTest {
                     submit(prompt)
                     compose.waitUntil(30_000) {
                         provider.calls >= start + requests &&
-                            compose.onAllNodesWithTag("iris-send").fetchSemanticsNodes().isNotEmpty()
+                            compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
                     }
                 }
                 fun history() = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("iris-panel")))

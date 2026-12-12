@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_weather">查询逐小时天气</string>
+    <string name="iris_comets">查询近期彗星</string>
+    <string name="iris_comet_position">查询彗星位置</string>
+    <string name="iris_novae">查询银河系新星</string>
+    <string name="iris_candidates">查询待确认的新星</string>
+    <string name="iris_lookup_site">本次会把观测地经纬度四舍五入到 0.1° 发给这个网站。查询结果会交给所选模型整理。</string>
+    <string name="iris_lookup_public">本次只查公开数据，不发送观测地点。查询结果会交给所选模型整理。</string>
+    <string name="iris_lookup_once">查询一次</string>
+    <string name="iris_source_terms">限非商业查询 · 数据许可 %1$s</string>
+    <string name="iris_source_credit">数据摘要 · %1$s</string>
+    <string name="iris_map_target">星图定位 · %1$s</string>
+    <string name="iris_map_confirm">设为星图目标</string>
+    <string name="iris_expired_position">彗星位置已过期，请重新查询。</string>
+    <string name="iris_ra_hours">赤经　%1$s h</string>
+    <string name="iris_dec_degrees">赤纬　%1$s°</string>
+    <string name="iris_fixed_position">只更新星图，不会转动架台或开拍。</string>
+    <string name="iris_snapshot_position">只标记这一时刻的位置，彗星会继续移动。不会启动跟踪或移动架台。</string>
+    <string name="iris_voice">语音输入</string>
+    <string name="iris_voice_stop">停止朗读</string>
+    <string name="iris_voice_read">朗读上一条回答</string>
+    <string name="iris_voice_empty">系统没有可用的语音输入，请用键盘输入。</string>
+    <string name="iris_voice_nolocal">未找到匹配的离线语音。请检查系统朗读设置。</string>
+    <string name="iris_voice_hint">点麦克风用系统语音输入，确认文字后再发送。系统可能联网识别。长按可离线朗读上一条回答。</string>
+    <string name="iris_prompt_weather">查查今晚的云量，几点适合观测？</string>
+    <string name="iris_prompt_comets">查查今晚能看到哪些彗星</string>
+    <string name="iris_prompt_novae">查查最近有哪些已确认的新星</string>
+</resources>

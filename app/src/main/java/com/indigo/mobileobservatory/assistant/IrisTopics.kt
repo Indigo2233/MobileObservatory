@@ -42,7 +42,10 @@ internal data class IrisTurn(
     val draft: IrisDraft? = null
 )
 
-internal fun IrisAction.topicReference(): String = when (this) {
+internal fun IrisAction.topicReference(): String? = when (this) {
+    is IrisAction.Citation -> "source:${feed.name}:$utc"
+    // Live map actions require an actual successful lookup, never restore coordinates from disk.
+    is IrisAction.ShowPosition -> null
     is IrisAction.OpenFeature -> "feature:${destination.name}:${argument.orEmpty()}"
     is IrisAction.OpenWorkspace -> "workspace:${workspace.name}"
     is IrisAction.PushTarget -> "target:${target.id}"
@@ -190,7 +193,7 @@ internal class IrisTopicStore(context: Context, tools: IrisTools = IrisTools(con
             if (origin.turns != expectedTurns) {
                 val restored = expectedTurns.map { turn ->
                     turn.copy(actions = turn.actions.mapNotNull { action ->
-                        val ref = action.topicReference()
+                        val ref = action.topicReference() ?: return@mapNotNull null
                         if (apiKey.isNotEmpty() && ref.contains(apiKey)) null else restoreAction(ref)
                     })
                 }
@@ -264,7 +267,7 @@ private fun encodeExchanges(turns: List<IrisTurn>, apiKey: String): JSONArray {
     val exchanges = JSONArray()
     for ((user, reply) in turns.chunked(2)) {
         val cards = JSONArray()
-        reply.actions.map { it.topicReference() }.filter { apiKey.isEmpty() || !it.contains(apiKey) }
+        reply.actions.mapNotNull { it.topicReference() }.filter { apiKey.isEmpty() || !it.contains(apiKey) }
             .forEach { cards.put(it) }
         exchanges.put(JSONObject().put("question", user.message.text.forDisk(MAX_INPUT, apiKey))
             .put("reply", reply.message.text.forDisk(MAX_REPLY, apiKey)).put("cards", cards)

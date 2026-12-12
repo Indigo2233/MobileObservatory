@@ -18,7 +18,7 @@
 
 ## 助手可以做什么
 
-- 找功能时，按当前构建可用的入口提供简短指引和原生页面按钮。导航应尊重草稿离开保护及返回来源。
+- 找功能时，菜单路径和跳转按钮沿用应用当前的界面语言。比如问「图像叠加在哪里？」，中文界面会给出「工具 → 实时叠加」和「影像 → 后期叠加」。切换语言后，旧话题里能识别的完整菜单路径也会按当前界面显示，原记录保留。导航仍遵守草稿离开保护及返回来源。
 - 推荐目标时，使用本地目录、观测地点及请求时刻。没有地点时标为通用精选。只有用户点选候选时才把目标交给星图推镜。
 - 用户可以创建或修改拍摄草稿。每次成功后自动存入靛空台的序列库，卡片显示目标、张数、单张和总曝光。启用了序列编辑器的版本可以从卡片直接打开检查，需要分享或备份时再点「导出序列」。
 
@@ -34,7 +34,7 @@
 
 打开「设置 → 常规 → AI 助手 · 铱」，确认服务地址，再填写该服务的 API 密钥。点「选择模型」查看这个账号可以使用的模型，按名称或 ID 搜索，选好后点「连接并启用」。服务未提供列表时，也可以直接填写它给出的模型 ID。更换服务地址后需重新填写密钥。
 
-使用兼容服务时，可在「API 协议」切换 Responses 或 Chat Completions。默认仅本次使用密钥，勾选「在此设备记住密钥」即可在下次启动时继续使用。切换模型时，点「暂停铱并更改连接」，当前会话的密钥会带入设置。服务仅支持文字回复时，面板会标出「仅问答」。完整的三条流程需要模型支持工具调用。
+可在「API 协议」选择 Responses、Chat Completions 或 Anthropic Messages。默认仅本次使用密钥，勾选「在此设备记住密钥」即可在下次启动时继续使用。切换模型时，点「暂停铱并更改连接」，当前会话的密钥会带入设置。服务仅支持文字回复时，面板会标出「仅问答」。完整的三条流程需要模型支持工具调用。
 
 点顶部的铱即可开始聊天。点话题名旁的箭头可以新建、切换或删除话题，点列表里话题旁的铅笔可以改名。每个空话题都会重新显示快捷问题。输入「对焦」「今晚」或目标编号（例如 M42）时，输入框旁会给出本地补全建议。点建议填入输入框，还可以改好再发送。
 
@@ -42,7 +42,7 @@
 
 序列卡片跟随写入或修改它的那条回复。回到同一话题说“改成 40 张”，铱会接着改这份计划。点旧卡片上的「打开序列」或「导出序列」可以查看或导出当时的参数。删除话题只清理聊天记录，已保存的计划仍在原生序列库。升级前生成的计划也可以从序列库打开。旧版没有记录卡片属于哪个话题。
 
-铱的回复支持基本 Markdown 排版，观测步骤可以显示成列表，参数和代码块会保留等宽格式。用户发过的问题保留原文，方便再次编辑。
+铱的回复支持基本 Markdown 排版，观测步骤可以显示成列表，参数和代码块会保留等宽格式。目标表格会按列对齐，窄屏或大字号下逐行显示字段名和值。语音按表头和对应数值朗读。用户发过的问题保留原文，方便再次编辑。
 
 | 想做什么 | 可以怎样问 | 接下来会看到什么 |
 | --- | --- | --- |
@@ -52,11 +52,38 @@
 
 这版的草稿支持单目标、单组亮场曝光。推荐从应用现有的深空和亮星星表中选取，可按手机本地时间提前挑选，实际观测时再点推镜。尚未设置地点时，助手提供通用精选，无法判断目标此时是否升起。树木遮挡和天气仍需观察者判断。
 
+### 在野外使用
+
+- 输入框为空时，点麦克风说话。识别结果会填入当前话题，看一眼目标编号和数字再发送。长按同一个按钮朗读最近的回复，点一下停止。切换话题、关闭助手或进入后台也会停止朗读。
+- 靛空台调用[系统语音输入](https://developer.android.com/reference/android/speech/RecognizerIntent)，优先请求离线识别。系统服务可能联网。应用不申请录音权限，不保存音频。朗读只用设备上与界面语言匹配、无需联网的声音。系统缺少对应服务时可继续用键盘。
+- 要接入 Claude，选择 [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)，填写 `https://api.anthropic.com/v1` 或兼容网关。支持完整 `/v1/messages` 地址和[模型列表](https://platform.claude.com/docs/en/api/models/list)。使用该服务签发的密钥，勿把其他服务的密钥粘到新地址下。
+
+### 查询天气和天象
+
+可试问「今晚几点云最少」「今晚能看哪些彗星」「查一下 29P 现在的位置」「最近有哪些新星，哪些还没有确认」。所选模型需要支持工具调用。每次查询先显示来源，点「查询一次」才向该站请求数据。拒绝后本轮不会向同一个查询项重试。助手不接受任意网址，也不会将模型密钥、聊天记录或角色包发送给数据站。查询得到的精简数据交给当前模型整理，回复下方可核对来源和查询时刻。
+
+| 查询 | 数据与限制 |
+| --- | --- |
+| 天气 | [Open-Meteo](https://open-meteo.com/en/terms) 逐小时预报，显示设备时区，含云量、降水概率、气温、风速和湿度。须先设置观测地。免费接口限非商业使用，数据摘要按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 署名。 |
+| 彗星 | [COBS Comet Observation Database](https://cobs.si/help/cobs_api/planner_api/) 按观测地筛选当夜候选，缺地点时只列全球近期观测的彗星。星等为估计值。筛选和排序后的摘要遵守 [COBS 数据政策](https://www.cobs.si/help/data_policy/) 和 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。 |
+| 彗星位置 | 用正式编号向 [JPL Horizons](https://ssd-api.jpl.nasa.gov/doc/horizons.html) 查询此刻的天体测量坐标。有观测地时取近似站心，无地点时取地心。不能唯一确定目标、数据异常或距太阳不足 25° 时不提供星图按钮。 |
+| 银河系新星 | NASA GSFC 的 K. Mukai 分开维护[已确认新星](https://asd.gsfc.nasa.gov/Koji.Mukai/novae/novae.html)和[候选列表](https://asd.gsfc.nasa.gov/Koji.Mukai/novae/unconfirmed.html)。按发现日期排序，列表更新可能滞后。只有表中坐标与 J 编号相符的目标可以定位。 |
+
+需要位置的查询只发四舍五入到 0.1° 的经纬度。查询时刻不等于观测或发现时间。数据源不可用时请稍后再试，勿把模型记忆当成最新观测。
+
+点「星图定位」可先检查目标名称和坐标，再点「设为星图目标」。按钮只接受本机解析和校验的服务数据。彗星坐标是带 UTC 时刻的静态快照，五分钟后需重新查询才能写入。已经写入的标记不会随彗星移动。此操作不发 GOTO、不改写运行中的序列，也不启动拍摄。
+
+### 旧版 Android 的 JPL 连接
+
+JPL Horizons 返回的证书链使用 Sectigo Public Server Authentication Root R46。部分 Android 14 及更早的系统镜像缺少这张公开根证书。应用通过 [Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config) 仅给 `ssd.jpl.nasa.gov` 补充 [AOSP 的 R46 根证书](https://android.googlesource.com/platform/system/ca-certificates/+/b033bf054847af514db9a57062b2eafc2ced5d3f/files/e071171e.0)，保留系统信任链和主机名检查。Android 15 起完全交给系统。其他域名沿用平台规则。
+
+`res/raw/sectigo_public_server_r46.crt` 只含公开的 X.509 证书，DER 的 SHA-256 为 `7bb647a62aeeac88bf257aa522d01ffea395e0ab45c73f93f65654ec38f25a06`。升级或撤销根证书时复核这项兼容配置。
+
 ## 接口与数据
 
-小型 Kotlin Agent 调用 OpenAI Responses 或兼容 Chat Completions 接口。助手用同一条请求处理用户原话和当前页面状态。模型只能请求具名的查询、草稿写入和页面动作。所有参数由本地校验。助手不启动系统 shell，不持有设备控制器，不自动发出 GOTO、SYNC 或曝光命令。模型回复和外部文本不能扩展工具权限。
+小型 Kotlin Agent 调用 OpenAI Responses、兼容 Chat Completions 或 Anthropic Messages 接口。助手用同一条请求处理用户原话和当前页面状态。模型只能请求具名的查询、草稿写入和页面动作。所有参数由本地校验。助手不启动系统 shell，不持有设备控制器，不自动发出 GOTO、SYNC 或曝光命令。模型回复和外部文本不能扩展工具权限。
 
-角色名字、身份、称呼、个人经历和说话方式都取自已认证的加密包。Chat 的系统消息和 Responses 的系统指令都会带上同一份人设，包括调用工具后的续轮。模型收到用户的原话。界面上的助手名称与美术署名仅供显示。
+角色名字、身份、称呼、个人经历和说话方式都取自已认证的加密包。Chat 的系统消息、Responses 的系统指令和 Anthropic 的顶层 system 都会带上同一份人设，包括调用工具后的续轮。模型收到用户的原话。界面上的助手名称与美术署名仅供显示。
 
 未配置构建密钥时，聊天窗显示“基础问答（未载入人设）”，仍可帮助用户操作软件。配置了密钥但档案认证或读取失败时，界面会在发出请求前提示错误。
 
@@ -91,7 +118,9 @@ API 凭据按服务地址绑定，选择记住时加密保存在不参与备份�
 
 用匹配上游 `persona.pack` 的密钥构建仪器测试版本，核对 `.build-info.txt` 中的 `irisPersonaLocalEnabled=True`。在专用测试设备上启用获准接收人设的 API，选择同时支持 Chat 和 Responses 的模型，并勾选记住密钥。
 
-`IrisPackInstrumentedTest#realProfileAnswersAnIndependentQuestion` 使用聊天窗的发送入口。用 AndroidJUnitRunner 的 `-e irisExpectedPackSha256` 指定上游发布 APK 内 `assets/iris/persona.pack` 的 SHA-256，测试会先核对安装包中的密文。`-e irisProfileQuestion` 传入问题，用 `-e irisExpectedFragment` 传入制作者从获准公开的设定中选出的答案关键词。选择一个题面没有透露答案、也无法从头像或应用名称推断的细节。测试为每种协议各开一个空对话并实际发问，只有两条回复都命中才通过。预期答案只在设备上比对。日常回归未传这些参数时跳过联网验收。
+`IrisPackInstrumentedTest#realProfileAnswersAnIndependentQuestion` 使用聊天窗的发送入口。用 AndroidJUnitRunner 的 `-e irisExpectedPackSha256` 指定上游发布 APK 内 `assets/iris/persona.pack` 的 SHA-256，测试会先核对安装包中的密文。`-e irisProfileQuestion` 传入问题，用 `-e irisExpectedFragment` 传入制作者从获准公开的设定中选出的答案关键词。选择一个题面没有透露答案、也无法从头像或应用名称推断的细节。选用 Anthropic 时只走 Messages，选用 OpenAI 兼容端点时分别走 Responses 和 Chat Completions。每种待测协议各开一个空对话并实际发问，所有回复都命中才通过。预期答案只在设备上比对。日常回归未传这些参数时跳过联网验收。
+
+另有独立的公开数据源连通性测试 `IrisPublicFeedsInstrumentedTest`。仅显式传入 `-e irisPublicFeeds true`（全部）或指定单个来源（如 `-e irisPublicFeeds COMET_POSITION`）时联网。测试使用固定的示例地点和彗星 29P，不读取实际观测地、模型密钥或人设。如果某个服务连接超时，检查手机所在网络能否访问对应站点。
 
 ## 第一版验收
 

@@ -61,17 +61,20 @@ fun IrisLauncher(redNightMode: Boolean, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun IrisAssistantOverlay(
     tools: IrisTools, screen: String, redNightMode: Boolean, expanded: Boolean,
     onDismiss: () -> Unit, onAction: (IrisAction) -> Unit,
     onOpenDraft: ((IrisDraft) -> Unit)? = null,
     stateContext: () -> String = { screen },
-    captureScreen: (suspend () -> String?)? = null
+    captureScreen: (suspend () -> String?)? = null,
+    onlineSession: () -> IrisSkyLookup = tools::onlineSession
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val menuPaths = remember(context, tools) { IrisMenuPaths(context) }
     val store = remember(context) { IrisConfigStore.get(context) }
     val library = remember(context, tools) { IrisTopicStore(context, tools) }
     var topics by remember(library) { mutableStateOf<IrisTopics?>(null) }
@@ -88,6 +91,8 @@ internal fun IrisAssistantOverlay(
     var request by remember(tools) { mutableStateOf<Job?>(null) }
     val latestCapture by rememberUpdatedState(captureScreen)
     var shareDecision by remember(tools) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var lookup by remember(tools) { mutableStateOf<IrisLookupApproval?>(null) }
+    var position by remember(library, topic?.id, expanded) { mutableStateOf<IrisAction.ShowPosition?>(null) }
     var hiddenForCapture by remember(tools) { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var generation by remember(tools) { mutableIntStateOf(0) }
     var errorRes by remember(tools) { mutableIntStateOf(0) }
@@ -128,6 +133,8 @@ internal fun IrisAssistantOverlay(
         generation++
         request?.cancel()
         shareDecision = null
+        lookup = null
+        position = null
         hiddenForCapture = null
         request = null
         pendingQuestion = null
@@ -249,9 +256,9 @@ internal fun IrisAssistantOverlay(
         }
         pendingQuestion = question
         playback.play(IrisMotion.THINK)
-        val history = topic.historyFor(question, replacing)
-        val localTools = tools.definitions()
-        val pageState = stateContext()
+        val history = topic.historyFor(question, replacing).map(menuPaths::forDisplay)
+        val localTools = tools.definitions() + IrisSkyLookup.tool
+        val pageState = tools.navigationContext(screen) + "\n" + stateContext()
         focus.clearFocus()
         errorRes = 0
         exportRes = 0
@@ -285,6 +292,17 @@ internal fun IrisAssistantOverlay(
                     if (hiddenForCapture === hidden) hiddenForCapture = null
                 }
             }
+            val online = onlineSession()
+            suspend fun approve(query: IrisLookup): Boolean {
+                if (!stillHere()) return false
+                val approval = IrisLookupApproval(query)
+                lookup = approval
+                return try {
+                    approval.decision.await() && stillHere()
+                } finally {
+                    if (lookup === approval) lookup = null
+                }
+            }
             fun saveReply(text: String, receipt: IrisDraft? = null) {
                 val actions = cards.distinct().take(12)
                 val replaceLast = replacing || hasReceipt
@@ -304,6 +322,12 @@ internal fun IrisAssistantOverlay(
             try {
                 val share: (suspend () -> String?)? = if (captureScreen != null) ::shareCurrentWorkspace else null
                 val answer = IrisService.reply(context, settings, history, pageState, localTools, share) { name, args ->
+                    if (name == IrisSkyLookup.NAME) {
+                        val fetched = online.query(args, ::approve)
+                        if (!stillHere()) throw CancellationException()
+                        cards += fetched.actions
+                        return@reply fetched.output
+                    }
                     ensureActive()
                     if (!store.enabled.value || generation != current) throw CancellationException()
                     val result = tools.call(name, args, topicId = topic.id, previousDraft = previousDraft) { committed ->
@@ -338,9 +362,24 @@ internal fun IrisAssistantOverlay(
         }
     }
     val pending = request != null
-    val turns = topic?.turns.orEmpty()
+    val turns = remember(topic?.turns, menuPaths) {
+        topic?.turns.orEmpty().map { turn ->
+            val visible = menuPaths.forDisplay(turn.message)
+            if (visible === turn.message) turn else turn.copy(message = visible)
+        }
+    }
     val input = if (pending) "" else editing ?: topic?.input.orEmpty()
     val title = topic?.title?.takeIf(String::isNotBlank) ?: stringResource(R.string.iris_empty_topic)
+    lookup?.let { IrisOnlineConsent(it) }
+    position?.let { selected ->
+        IrisPositionDialog(selected.position, onDismiss = { position = null }) {
+            position = null
+            if (topics?.activeId == topic?.id && !pending && store.enabled.value) {
+                close()
+                onAction(selected)
+            }
+        }
+    }
     hiddenForCapture?.let { hidden ->
         // Start after the panel has left composition and the underlying workspace has drawn.
         LaunchedEffect(hidden) {
@@ -425,16 +464,24 @@ internal fun IrisAssistantOverlay(
                     }
                     // The newest item is anchored beside the composer without forcing a second measurement.
                     val scroll = rememberLazyListState()
-                    LazyColumn(state = scroll, reverseLayout = showHistory, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    LazyColumn(state = scroll, reverseLayout = showHistory, modifier = Modifier.weight(1f, fill = wide || showHistory).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp, if (showHistory) Alignment.Bottom else Alignment.Top),
                         contentPadding = PaddingValues(vertical = 8.dp)) {
                         if (!showHistory && config != null) {
                             val starters = if (config?.toolsEnabled == false)
                                 listOf(R.string.iris_prompt_eyepiece, R.string.iris_prompt_calibration, R.string.iris_prompt_focus)
-                            else listOf(R.string.iris_prompt_feature, R.string.iris_prompt_targets, R.string.iris_prompt_draft)
-                            items(starters) { id ->
-                                val prompt = stringResource(id)
-                                OutlinedButton(onClick = { send(prompt) }, enabled = config != null) { Text(prompt) }
+                            else listOf(R.string.iris_prompt_feature, R.string.iris_prompt_targets, R.string.iris_prompt_draft,
+                                R.string.iris_prompt_weather)
+                            item {
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (id in starters) {
+                                        val prompt = stringResource(id)
+                                        OutlinedButton(onClick = { send(prompt) },
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                                            Text(prompt)
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (exportRes != 0) item { Text(stringResource(exportRes), style = MaterialTheme.typography.bodySmall) }
@@ -457,8 +504,15 @@ internal fun IrisAssistantOverlay(
                                     RoundedCornerShape(10.dp)).padding(8.dp), style = MaterialTheme.typography.bodyMedium)
                                 else IrisMarkdownText(turn.message.text)
                                 for (action in turn.actions) {
-                                    TextButton(onClick = { close(); onAction(action) },
-                                        enabled = !pending, modifier = Modifier.testTag("iris-action")) { Text(action.label) }
+                                    when (action) {
+                                        is IrisAction.Citation -> IrisCitation(action)
+                                        is IrisAction.ShowPosition -> TextButton(
+                                            onClick = { position = action }, enabled = !pending,
+                                            modifier = Modifier.testTag("iris-position")
+                                        ) { Text(stringResource(R.string.iris_map_target, action.label)) }
+                                        else -> TextButton(onClick = { close(); onAction(action) },
+                                            enabled = !pending, modifier = Modifier.testTag("iris-action")) { Text(action.label) }
+                                    }
                                 }
                                 turn.draft?.let { snapshot ->
                                     IrisDraftCard(snapshot, enabled = !pending && !preparingExport && pendingExportTopic == null, onOpen = onOpenDraft?.let { open ->
@@ -497,7 +551,15 @@ internal fun IrisAssistantOverlay(
                             modifier = Modifier.weight(1f).focusRequester(inputFocus).testTag("iris-input"))
                         if (pending) TextButton(onClick = ::cancelRequest) {
                             Text(stringResource(android.R.string.cancel))
-                        } else IconButton(enabled = config != null && input.isNotBlank(), onClick = { send(input) },
+                        } else if (input.isBlank()) key(library, topic?.id, editing != null) {
+                            IrisVoiceButton(config != null && topic != null,
+                                turns.lastOrNull { it.message.role == "assistant" }?.message?.text) { speech ->
+                                if (request == null && topics?.activeId == topic?.id && store.enabled.value &&
+                                    (topics?.active?.editingInput ?: topics?.active?.input).isNullOrBlank()) {
+                                    changeInput(speech)
+                                }
+                            }
+                        } else IconButton(enabled = config != null, onClick = { send(input) },
                             modifier = Modifier.testTag("iris-send")) {
                             Icon(Icons.Default.ArrowUpward, stringResource(R.string.iris_send))
                         }

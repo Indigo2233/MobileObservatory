@@ -2,7 +2,14 @@ package com.indigo.mobileobservatory.assistant
 
 import java.net.URI
 
-internal enum class IrisBlockKind { PARAGRAPH, HEADING, CODE, LIST_ITEM, QUOTE }
+internal enum class IrisBlockKind { PARAGRAPH, HEADING, CODE, LIST_ITEM, QUOTE, TABLE }
+
+internal enum class IrisColumnAlignment { AUTO, START, CENTER, END }
+internal data class IrisTableCell(val spans: List<IrisMarkdownSpan>)
+internal data class IrisMarkdownTable(
+    val alignments: List<IrisColumnAlignment>,
+    val rows: List<List<IrisTableCell>> // Header first. All rows have the same number of cells.
+)
 
 internal data class IrisMarkdownSpan(
     val text: String,
@@ -16,7 +23,8 @@ internal data class IrisMarkdownBlock(
     val kind: IrisBlockKind,
     val spans: List<IrisMarkdownSpan>,
     val level: Int = 0,
-    val marker: String = ""
+    val marker: String = "",
+    val table: IrisMarkdownTable? = null
 )
 
 private val heading = Regex("""^ {0,3}(#{1,6})[ \t]+(.+)$""")
@@ -33,6 +41,7 @@ internal fun parseIrisMarkdown(text: String): List<IrisMarkdownBlock> {
     if (text.length > 16_384) return listOf(plain(text))
     val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
     val blocks = mutableListOf<IrisMarkdownBlock>()
+    var remainingCells = MAX_TABLE_CELLS
     var index = 0
     while (index < lines.size) {
         val line = lines[index]
@@ -60,6 +69,23 @@ internal fun parseIrisMarkdown(text: String): List<IrisMarkdownBlock> {
             index = end + 1
             continue
         }
+        val alignment = tableHeader(lines, index)
+        if (alignment != null && alignment.size <= remainingCells) {
+            val rows = mutableListOf(requireNotNull(tableCells(line)).styledCells())
+            remainingCells -= alignment.size
+            index += 2
+            while (index < lines.size && remainingCells >= alignment.size) {
+                val next = lines[index]
+                if (fence.matches(next) || heading.matches(next) || quote.matches(next) || bullet.matches(next)) break
+                val cells = tableCells(next) ?: break
+                if (cells.size > alignment.size || tableHeader(lines, index) != null) break
+                rows += List(alignment.size) { cells.getOrNull(it).orEmpty() }.styledCells()
+                remainingCells -= alignment.size
+                index++
+            }
+            blocks += IrisMarkdownBlock(IrisBlockKind.TABLE, emptyList(), table = IrisMarkdownTable(alignment, rows))
+            continue
+        }
         val h = heading.matchEntire(line)
         val li = bullet.matchEntire(line)
         val citation = quote.matchEntire(line)
@@ -83,12 +109,80 @@ internal fun parseIrisMarkdown(text: String): List<IrisMarkdownBlock> {
             else -> {
                 val start = index - 1
                 while (index < lines.size && lines[index].isNotBlank() && !heading.matches(lines[index]) &&
-                    !bullet.matches(lines[index]) && !quote.matches(lines[index]) && !fence.matches(lines[index])) index++
+                    !bullet.matches(lines[index]) && !quote.matches(lines[index]) && !fence.matches(lines[index]) &&
+                    tableHeader(lines, index) == null) index++
                 blocks += IrisMarkdownBlock(IrisBlockKind.PARAGRAPH, inlineSpans(lines.subList(start, index).joinToString("\n")))
             }
         }
     }
     return blocks
+}
+
+private const val MAX_TABLE_COLUMNS = 12
+private const val MAX_TABLE_CELLS = 256
+private val tableRule = Regex(""":?-+:?""")
+
+/** Split only structural pipes. Escaped pipes and matched inline code belong to a cell. */
+private fun tableCells(line: String): List<String>? {
+    if ('|' !in line) return null
+    val text = line.trim()
+    val ticks = matchingBackticks(text)
+    val cells = mutableListOf<String>()
+    var start = 0
+    var i = 0
+    while (i < text.length) {
+        when (text[i]) {
+            '\\' -> i += 2
+            '`' -> {
+                var end = i + 1
+                while (end < text.length && text[end] == '`') end++
+                i = ticks[i]?.let { it + (end - i) } ?: end
+            }
+            '|' -> {
+                if (i > 0) cells += text.substring(start, i).trim()
+                if (cells.size > MAX_TABLE_COLUMNS) return null
+                start = ++i
+            }
+            else -> i++
+        }
+    }
+    if (start == 0) return null
+    if (start < text.length) cells += text.substring(start).trim()
+    return cells.takeIf { it.size in 1..MAX_TABLE_COLUMNS }
+}
+
+private fun tableHeader(lines: List<String>, index: Int): List<IrisColumnAlignment>? {
+    val rule = lines.getOrNull(index + 1) ?: return null
+    if ('|' !in lines[index] || '|' !in rule || '-' !in rule) return null
+    val marks = tableCells(rule) ?: return null
+    if (!marks.all(tableRule::matches)) return null
+    val labels = tableCells(lines[index]) ?: return null
+    if (labels.size != marks.size || labels.all(String::isBlank)) return null
+    return marks.map {
+        when {
+            it.startsWith(':') && it.endsWith(':') -> IrisColumnAlignment.CENTER
+            it.endsWith(':') -> IrisColumnAlignment.END
+            it.startsWith(':') -> IrisColumnAlignment.START
+            else -> IrisColumnAlignment.AUTO
+        }
+    }
+}
+
+private fun List<String>.styledCells() = map { IrisTableCell(inlineSpans(it)) }
+
+/** Speak a row as name/value pairs. Do not read the separator row or Markdown punctuation. */
+internal fun irisSpokenText(markdown: String): String {
+    fun IrisTableCell.text() = spans.joinToString("") { it.text }
+    return parseIrisMarkdown(markdown).joinToString("\n") { block ->
+        val table = block.table
+        if (table == null) block.spans.joinToString("") { it.text }
+        else if (table.rows.size == 1) table.rows.first().joinToString(", ") { it.text() }
+        else table.rows.drop(1).joinToString("\n") { row ->
+            row.indices.filter { row[it].spans.isNotEmpty() }.joinToString(", ") {
+                table.rows.first()[it].text() + " " + row[it].text()
+            }
+        }
+    }
 }
 
 private data class OpenStyle(val marker: String, val part: Int)

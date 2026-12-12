@@ -36,7 +36,9 @@ class IrisPackInstrumentedTest {
         val store = IrisConfigStore.get(context)
         check(store.enabled.value) { "Enable the test provider first" }
         val config = checkNotNull(store.load()) { "Configure the test provider on this device" }
-        for (protocol in IrisProtocol.entries) {
+        val protocols = if (config.protocol == IrisProtocol.ANTHROPIC) listOf(IrisProtocol.ANTHROPIC)
+            else listOf(IrisProtocol.RESPONSES, IrisProtocol.CHAT)
+        for (protocol in protocols) {
             val answer = IrisService.reply(context, config.copy(protocol = protocol, toolsEnabled = false),
                 listOf(IrisMessage("user", question)), "", emptyList()) { _, _ -> error("Unexpected tool call") }
             assertTrue("Profile answer did not match for $protocol", answer.contains(expected, ignoreCase = true))

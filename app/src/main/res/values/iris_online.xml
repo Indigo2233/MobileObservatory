@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_weather">Look up hourly weather</string>
+    <string name="iris_comets">Look up comets</string>
+    <string name="iris_comet_position">Get a comet position</string>
+    <string name="iris_novae">Look up Galactic novae</string>
+    <string name="iris_candidates">Look up nova candidates</string>
+    <string name="iris_lookup_site">This site will receive the observing coordinates rounded to 0.1°. The selected model will receive the results.</string>
+    <string name="iris_lookup_public">This lookup uses public data without sending your location. The selected model will receive the results.</string>
+    <string name="iris_lookup_once">Allow once</string>
+    <string name="iris_source_terms">Non-commercial queries only · Data license %1$s</string>
+    <string name="iris_source_credit">Data summary · %1$s</string>
+    <string name="iris_map_target">Show on map · %1$s</string>
+    <string name="iris_map_confirm">Set sky target</string>
+    <string name="iris_expired_position">This comet position has expired. Look it up again.</string>
+    <string name="iris_ra_hours">RA　%1$s h</string>
+    <string name="iris_dec_degrees">Dec　%1$s°</string>
+    <string name="iris_fixed_position">Updates the sky target without slewing or starting capture.</string>
+    <string name="iris_snapshot_position">Marks this instant only. The comet will move. Does not change tracking or slew the mount.</string>
+    <string name="iris_voice">Voice input</string>
+    <string name="iris_voice_stop">Stop reading</string>
+    <string name="iris_voice_read">Read last answer aloud</string>
+    <string name="iris_voice_empty">No speech input available. Use the keyboard instead.</string>
+    <string name="iris_voice_nolocal">No matching offline voice. Check your text-to-speech settings.</string>
+    <string name="iris_voice_hint">Tap the mic to dictate and review before sending. Your system may use online recognition. Hold the mic to hear the last answer offline.</string>
+    <string name="iris_prompt_weather">Check cloud cover tonight. When is it best to observe?</string>
+    <string name="iris_prompt_comets">Which comets could I see tonight?</string>
+    <string name="iris_prompt_novae">Which Galactic novae were confirmed recently?</string>
+</resources>

@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
-enum class IrisProtocol { RESPONSES, CHAT }
+enum class IrisProtocol { RESPONSES, CHAT, ANTHROPIC }
 
 data class IrisConfig(
     val endpoint: String = "https://api.openai.com/v1",
@@ -32,7 +32,11 @@ data class IrisConfig(
         require(model.isNotBlank() && model.length <= 256 && model.none { it.isISOControl() }) {
             "Invalid model name"
         }
-        val route = if (protocol == IrisProtocol.RESPONSES) "/responses" else "/chat/completions"
+        val route = when (protocol) {
+            IrisProtocol.RESPONSES -> "/responses"
+            IrisProtocol.CHAT -> "/chat/completions"
+            IrisProtocol.ANTHROPIC -> "/messages"
+        }
         return irisApiUrl(endpoint, key, route)
     }
 }
@@ -50,8 +54,10 @@ internal fun irisApiUrl(endpoint: String, key: String, route: String): URL {
         "Enter an HTTPS API base URL"
     }
     val path = uri.rawPath.orEmpty().trimEnd('/')
-    val suffix = listOf("/responses", "/chat/completions", "/models").firstOrNull { path.endsWith(it) }.orEmpty()
-    return URL(uri.toASCIIString().trimEnd('/').removeSuffix(suffix) + route)
+    val suffix = listOf("/responses", "/chat/completions", "/messages", "/models").firstOrNull { path.endsWith(it) }.orEmpty()
+    val base = uri.toASCIIString().trimEnd('/').removeSuffix(suffix)
+    val apiRoot = if (path.removeSuffix(suffix).isEmpty() && uri.host.equals("api.anthropic.com", true)) "$base/v1" else base
+    return URL(apiRoot + route)
 }
 
 /** No preferences, backups or logging contain the API configuration. */

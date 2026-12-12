@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -378,8 +379,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                     }
                     }
                     if (irisEnabled && !immersion.pictureFullScreen && quickDevice == null) {
-                        val tools = remember(context, viewModel, irisPage) {
-                            IrisTools(context.applicationContext, readState = { scope ->
+                        val locales = LocalConfiguration.current.locales.toLanguageTags()
+                        val tools = remember(context, viewModel, irisPage, locales) {
+                            IrisTools(context, readState = { scope ->
                                 withContext(Dispatchers.Main.immediate) {
                                     val state = irisObservatoryContext(navigation, viewModel, solarScanViewModel, scope)
                                     if (scope == IrisStateScope.PAGE) {
@@ -434,6 +436,19 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                                 focus.clearFocus()
                                                 navigation = navigation.visitRoot(action.workspace)
                                                 viewModel.stacking.leave()
+                                            }
+                                            is IrisAction.Citation -> Unit // Opened directly by the source link.
+                                            is IrisAction.ShowPosition -> {
+                                                val mark = action.position
+                                                if (mark.current(java.time.Instant.now())) {
+                                                    focus.clearFocus()
+                                                    chooseTarget(StarMapTarget(mark.title, mark.raHours, mark.decDeg, "J2000"))
+                                                    navigation = navigation.visitRoot(ObservatoryWorkspace.STAR_MAP)
+                                                    viewModel.stacking.leave()
+                                                } else {
+                                                    android.widget.Toast.makeText(context, R.string.iris_expired_position,
+                                                        android.widget.Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                             is IrisAction.PushTarget -> {
                                                 val obj = action.target

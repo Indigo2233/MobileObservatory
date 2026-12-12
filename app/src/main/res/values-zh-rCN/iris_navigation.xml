@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_ui_language">zh-CN</string>
+    <string name="iris_guide_capture">拍照、录像，设置曝光、增益和裁切区域。辅助调焦在预览画面的更多菜单里。</string>
+    <string name="iris_guide_media">查看拍摄的照片和录像，导入其他文件，或叠加已有素材。</string>
+    <string name="iris_guide_equipment">相机、赤道仪和配件都可以单独连接。</string>
+    <string name="iris_guide_sky">选择目标，设置观测地点和星图图层。</string>
+    <string name="iris_guide_push_to">未对准也能用手机试拍星空。使用内置手机索引解算，对准目镜中心后手动推镜。</string>
+    <string name="iris_guide_calibration">根据实际安装的光路，选择手机或辅助相机进行对准。</string>
+    <string name="iris_guide_plate_solve">主相机解算要选择适用的 ASTAP 星库（D20/D50）。手机广角解算用内置索引，DSS 星图图块另行管理。</string>
+    <string name="iris_guide_targets">浏览深空或太阳系天体，选择目标或开始手动推镜引导。</string>
+    <string name="iris_guide_live_stack">边拍边叠。选择深空或行星模式，叠加相机正在拍摄的画面。</string>
+    <string name="iris_guide_post_stack">叠加已经拍好的素材。选择深空或行星模式，再选文件。</string>
+    <string name="iris_guide_solar_scan">现场线扫和手动重建分别在两个标签页。</string>
+    <string name="iris_guide_guiding">查看导星相机、校准状态和导星控制。</string>
+    <string name="iris_guide_polar_alignment">按页面提示完成三点极轴校准。</string>
+    <string name="iris_guide_sequence">在序列编辑器里检查已保存的计划，确认后手动开始拍摄。</string>
+</resources>
