@@ -37,6 +37,69 @@ class IrisServiceTest {
     private fun chat(message: JSONObject) = JSONObject().put("choices", JSONArray().put(
         JSONObject().put("message", message.put("role", "assistant"))))
 
+    private val testPersona by lazy {
+        val pack = checkNotNull(javaClass.getResourceAsStream("/iris/powershell-v1.pack")).use { it.readBytes() }
+        val key = ByteArray(32) { (it + 1).toByte() }
+        IrisPersonaCrypto.decode(IrisPersonaCrypto.open(pack, key, IrisPersonaCrypto.PACK_MAGIC))
+    }
+
+    @Test fun missingProfileGivesNoCharacterInstructionsInEitherProtocol() = runTest {
+        for (protocol in IrisProtocol.entries) {
+            IrisService.converse(config.copy(protocol = protocol), question, "", emptyList(),
+                { _, _ -> error("Unexpected tool") }) { _, body ->
+                val responses = protocol == IrisProtocol.RESPONSES
+                val prompt = if (responses) body.getString("instructions")
+                    else body.getJSONArray("messages").getJSONObject(0).getString("content")
+                assertTrue("No character profile is loaded" in prompt)
+                assertFalse("Character notes:" in prompt)
+                assertNoEmbeddedIdentity(prompt)
+                if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+            }
+        }
+    }
+
+    private fun assertNoEmbeddedIdentity(instructions: String) {
+        for (token in listOf("iris", "铱", "lris", "mascot", "社娘", "astronomy club", "correct the spelling", "NGC 7023")) {
+            assertFalse("Unexpected fixed character cue in system instructions", instructions.contains(token, ignoreCase = true))
+        }
+    }
+
+    @Test fun conversationUsesPersonaAndUnmodifiedQuestionInBothProtocols() = runTest {
+        for (protocol in IrisProtocol.entries) {
+            for (text in listOf("你是谁？", "Lris是谁？", "Iris你好", "鸢尾花星云怎么拍？")) {
+                var requests = 0
+                val reply = IrisService.converse(config.copy(protocol = protocol), listOf(IrisMessage("user", text)),
+                    "page=sky", emptyList(), { _, _ -> error("Unexpected tool") }, persona = testPersona) { _, body ->
+                    requests++
+                    val responses = protocol == IrisProtocol.RESPONSES
+                    val messages = body.getJSONArray(if (responses) "input" else "messages")
+                    val system = if (responses) body.getString("instructions") else messages.getJSONObject(0).getString("content")
+                    assertTrue(system.contains(testPersona.soul))
+                    assertNoEmbeddedIdentity(system.replace(testPersona.soul, ""))
+                    assertFalse(system.contains("No character profile is loaded"))
+                    assertTrue(system.contains("page=sky"))
+                    assertFalse(body.toString().contains(testPersona.redactions.single()))
+                    assertEquals(text, messages.getJSONObject(messages.length() - 1).getString("content"))
+                    if (responses) response(finalText("OK")) else chat(JSONObject().put("content", "OK"))
+                }
+                assertEquals("OK", reply)
+                assertEquals(1, requests)
+            }
+        }
+    }
+
+    @Test fun privateOutputIsStoppedBeforeDisplayOrToolExecution() = runTest {
+        for (item in listOf(finalText(testPersona.redactions.single()), call(args = """{"query":"private-fixture-\u006darker"}"""))) {
+            var executions = 0
+            val failure = runCatching {
+                IrisService.converse(config, question, "sky", tools, { _, _ -> executions++; JSONObject() },
+                    persona = testPersona) { _, _ -> response(item) }
+            }.exceptionOrNull()
+            assertTrue(failure is IrisPrivateOutputException)
+            assertEquals(0, executions)
+        }
+    }
+
     @Test fun longTopicKeepsCompleteExchangesBeforeTheNewQuestion() = runTest {
         val history = (1..12).flatMap { listOf(IrisMessage("user", "Q$it"), IrisMessage("assistant", "A$it")) }
         IrisService.converse(config, history + IrisMessage("user", "Q13"), "sky", emptyList(),
@@ -54,8 +117,9 @@ class IrisServiceTest {
         val reply = IrisService.converse(config, question, "capture", tools, { name, _ ->
             assertEquals("find_feature", name)
             JSONObject().put("route", "sky")
-        }) { _, body ->
+        }, persona = testPersona) { _, body ->
             assertFalse(body.toString().contains(config.key))
+            assertTrue(body.getString("instructions").contains(testPersona.soul))
             assertFalse(body.getBoolean("store"))
             assertEquals("find_feature", body.getJSONArray("tools").getJSONObject(0).getString("name"))
             if (++sends == 1) {
@@ -77,9 +141,10 @@ class IrisServiceTest {
     @Test fun chatUsesItsOwnFunctionEnvelopeAndPreservesToolCallId() = runTest {
         var sends = 0
         val chatConfig = config.copy(protocol = IrisProtocol.CHAT)
-        val reply = IrisService.converse(chatConfig, question, "capture", tools, { _, _ -> JSONObject() }) { _, body ->
+        val reply = IrisService.converse(chatConfig, question, "capture", tools, { _, _ -> JSONObject() }, persona = testPersona) { _, body ->
             val messages = body.getJSONArray("messages")
             assertEquals("system", messages.getJSONObject(0).getString("role"))
+            assertTrue(messages.getJSONObject(0).getString("content").contains(testPersona.soul))
             val definition = body.getJSONArray("tools").getJSONObject(0).getJSONObject("function")
             assertEquals("find_feature", definition.getString("name"))
             if (++sends == 1) {

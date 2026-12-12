@@ -24,9 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.assistant.*
 import com.indigo.mobileobservatory.sequence.toJson
@@ -48,6 +52,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 
 @Composable
 fun IrisLauncher(redNightMode: Boolean, onClick: () -> Unit) {
@@ -298,7 +303,7 @@ internal fun IrisAssistantOverlay(
             }
             try {
                 val share: (suspend () -> String?)? = if (captureScreen != null) ::shareCurrentWorkspace else null
-                val answer = IrisService.reply(settings, history, pageState, localTools, share) { name, args ->
+                val answer = IrisService.reply(context, settings, history, pageState, localTools, share) { name, args ->
                     ensureActive()
                     if (!store.enabled.value || generation != current) throw CancellationException()
                     val result = tools.call(name, args, topicId = topic.id, previousDraft = previousDraft) { committed ->
@@ -313,17 +318,10 @@ internal fun IrisAssistantOverlay(
                     cards += result.actions
                     result.output
                 }
-                if (generation == current && store.enabled.value && topics?.activeId == topic.id) {
-                    val persona = IrisPersonaService.decorateConfigured(
-                        context,
-                        settings,
-                        IrisPersonaService.sceneFor(question, cards, savedDraft != null)
-                    )
-                    ensureActive()
-                    if (generation == current && store.enabled.value && topics?.activeId == topic.id) {
-                        saveReply(if (persona == null) answer else persona + "\n\n" + answer)
-                        playback.play(IrisMotion.REPLY)
-                    }
+                ensureActive()
+                if (stillHere()) {
+                    saveReply(answer)
+                    playback.play(IrisMotion.REPLY)
                 }
             } catch (c: CancellationException) { throw c }
             catch (e: Exception) {
@@ -361,7 +359,13 @@ internal fun IrisAssistantOverlay(
             },
             onDelete = { id -> topics?.delete(id)?.let(::switchTopic) }, onDismiss = { showTopics = false })
     }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+    val window = LocalView.current.rootView
+    var spaceBelowWorkspace by remember(window) { mutableIntStateOf(0) }
+    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { host ->
+        // IME insets start at the window bottom, but this host ends above the phone's bottom bar.
+        val hostBottom = host.positionInWindow().y.roundToInt() + host.size.height
+        spaceBelowWorkspace = (window.height - hostBottom).coerceAtLeast(0)
+    }.consumeWindowInsets(WindowInsets(bottom = spaceBelowWorkspace)).imePadding()) {
         val wide = maxWidth > maxHeight && maxWidth >= 480.dp
         val compact = turns.isEmpty() && !pending
         val portraitHeight = if (compact) (maxHeight * 0.62f).coerceAtMost(320.dp) else maxHeight.coerceAtMost(560.dp)
@@ -388,7 +392,11 @@ internal fun IrisAssistantOverlay(
                                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                 Icon(Icons.Default.ExpandMore, stringResource(R.string.iris_topics), Modifier.size(20.dp))
                             }
-                            if (screen.isNotBlank()) Text(screen, style = MaterialTheme.typography.labelSmall,
+                            val subtitle = listOfNotNull(
+                                if (BuildConfig.IRIS_PERSONA_LOCAL_ENABLED) null else stringResource(R.string.iris_basic_mode),
+                                screen.takeIf(String::isNotBlank)
+                            ).joinToString(" · ")
+                            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }

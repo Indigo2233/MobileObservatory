@@ -12,7 +12,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -24,7 +26,13 @@ import org.json.JSONObject
 internal data class IrisLocalPersona(
     val soul: String,
     val redactions: List<String>
-)
+) {
+    fun containsPrivateText(text: String): Boolean =
+        text.contains(soul, ignoreCase = true) || redactions.any { text.contains(it, ignoreCase = true) }
+}
+
+internal class IrisPrivateOutputException : IOException("Private character content in model output")
+internal class IrisPersonaUnavailableException : IOException("Character profile could not be loaded")
 
 /**
  * Local persona format. The APK carries one AES-GCM pack. After the first
@@ -67,7 +75,7 @@ internal object IrisPersonaCrypto {
             .put(magic)
             .put(VERSION.toByte())
             .put(nonce)
-            .putInt(ciphertext.size)
+            .putInt(if (magic.contentEquals(PACK_MAGIC)) payload.size else ciphertext.size)
             .put(ciphertext)
             .array()
     }
@@ -99,11 +107,16 @@ internal object IrisPersonaCrypto {
         }
         val nonce = ByteArray(NONCE_BYTES)
         input.get(nonce)
-        val length = input.int
-        if (length < TAG_BYTES || length != input.remaining()) {
+        val declaredLength = input.int
+        val encryptedSize = input.remaining()
+        // The pack writer appends the GCM tag after the declared ciphertext.
+        // Device caches and early Kotlin-written packs include the tag in the length.
+        val separateTag = magic.contentEquals(PACK_MAGIC) && declaredLength == encryptedSize - TAG_BYTES
+        if (encryptedSize !in (TAG_BYTES + 1)..(MAX_BYTES + TAG_BYTES) ||
+            (declaredLength != encryptedSize && !separateTag)) {
             throw IOException("Invalid persona ciphertext length")
         }
-        val ciphertext = ByteArray(length)
+        val ciphertext = ByteArray(encryptedSize)
         input.get(ciphertext)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
@@ -167,7 +180,16 @@ internal class IrisPersonaVault(context: Context) {
             .use(::readLimited)
         val payload = IrisPersonaCrypto.open(pack, bootstrap, IrisPersonaCrypto.PACK_MAGIC)
         val persona = IrisPersonaCrypto.decode(payload)
-        writeCache(payload, aad)
+        // A device cache is optional. The authenticated pack can still serve this conversation.
+        try {
+            writeCache(payload, aad)
+        } catch (_: GeneralSecurityException) {
+            // A locked or unavailable Keystore can be retried on the next read.
+        } catch (_: ProviderException) {
+            // Some Android Keystore backends report temporary errors through their provider.
+        } catch (_: IOException) {
+            // Continue with the in-memory profile when private storage is unavailable.
+        }
         return persona
     }
 

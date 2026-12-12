@@ -148,16 +148,11 @@ require(!phoneSequenceTest || (sequenceEnabled && !emulatorTest)) {
 
 val observatoryBuildId =
     providers.gradleProperty("observatoryBuildId").orNull?.takeIf { it.isNotBlank() } ?: "development"
-val irisPersonaUrl =
-    providers.gradleProperty("irisPersonaUrl").orNull?.trim().orEmpty()
-require(irisPersonaUrl.isEmpty() || irisPersonaUrl.startsWith("https://")) {
-    "irisPersonaUrl must be empty or use HTTPS."
-}
 val irisPersonaBootstrapKey =
     providers.environmentVariable("IRIS_PERSONA_BOOTSTRAP_KEY").orNull?.trim().orEmpty()
 val irisPersonaPack = file("src/main/assets/iris/persona.pack")
-val irisPersonaUseLocal = irisPersonaUrl.isEmpty() && irisPersonaBootstrapKey.isNotEmpty()
-if (irisPersonaUseLocal) {
+val irisPersonaLocalEnabled = irisPersonaBootstrapKey.isNotEmpty()
+if (irisPersonaLocalEnabled) {
     val keyLength = runCatching {
         Base64.getDecoder().decode(irisPersonaBootstrapKey).size
     }.getOrElse {
@@ -170,7 +165,6 @@ if (irisPersonaUseLocal) {
         "Encrypted Iris persona pack is missing: $irisPersonaPack"
     }
 }
-val irisPersonaLocalEnabled = irisPersonaUseLocal && irisPersonaPack.isFile
 val irisPersonaEffectiveBootstrapKey = if (irisPersonaLocalEnabled) irisPersonaBootstrapKey else ""
 val irisPersonaPackSha256 = if (irisPersonaLocalEnabled) {
     MessageDigest.getInstance("SHA-256").digest(irisPersonaPack.readBytes())
@@ -607,7 +601,6 @@ android {
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
         buildConfigField("boolean", "EMULATOR_TEST", emulatorTest.toString())
-        buildConfigField("String", "IRIS_PERSONA_URL", buildConfigString(irisPersonaUrl))
         buildConfigField("boolean", "IRIS_PERSONA_LOCAL_ENABLED", irisPersonaLocalEnabled.toString())
         buildConfigField(
             "String",
