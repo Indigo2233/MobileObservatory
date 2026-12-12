@@ -304,7 +304,7 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/TargetLibraryScreen.kt"
         )
         assertTrue(library.contains("AssetDeepSkyCatalog("))
-        assertTrue(library.contains("catalog.search(query)"))
+        assertTrue(library.contains("catalog.search(query, category)"))
         assertTrue(library.contains("catalog.suggest("))
         assertTrue(!library.contains("DemoCatalog"))
         assertTrue(library.contains("fun TargetLibraryContent("))

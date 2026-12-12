@@ -20,7 +20,7 @@ class RecordLimitTest {
             File("app/src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt")
         ).first { it.isFile }.readText()
         val selector = source.substring(
-            source.indexOf("private fun RecordLimitSelector"),
+            source.indexOf("fun RecordLimitSelector("),
             source.indexOf("private fun FrameTypeSelector")
         )
         assertTrue(!selector.contains("customEnabled"))

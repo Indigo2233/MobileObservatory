@@ -8,6 +8,7 @@ import java.io.File
 import java.net.URI
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,6 +28,14 @@ data class IrisConfig(
     val toolsEnabled: Boolean = true
 ) {
     override fun toString(): String = "IrisConfig(protocol=$protocol, toolsEnabled=$toolsEnabled)"
+
+    /** History belongs to the HTTPS service, including its port and API path, not to a model or key. */
+    internal val historyScope by lazy {
+        val base = irisApiUrl(endpoint, key, "")
+        val normalized = "${base.host.lowercase()}:${if (base.port == -1) 443 else base.port}${base.path}"
+        MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
 
     internal fun requestUrl(): URL {
         require(model.isNotBlank() && model.length <= 256 && model.none { it.isISOControl() }) {
@@ -61,6 +70,8 @@ class IrisConfigStore internal constructor(context: Context) {
     private var sessionOnly: IrisConfig? = null
     private val state = MutableStateFlow(marker.baseFile.exists() && readEncrypted() != null)
     val enabled: StateFlow<Boolean> = state.asStateFlow()
+    private val revision = MutableStateFlow(0L)
+    internal val connectionRevision = revision.asStateFlow()
 
     @Synchronized
     fun load(): IrisConfig? = sessionOnly ?: readEncrypted()
@@ -70,6 +81,7 @@ class IrisConfigStore internal constructor(context: Context) {
     fun reenableSaved(): Boolean {
         if (readEncrypted() == null) return false
         marker.atomicWrite(byteArrayOf(1))
+        revision.value++
         state.value = true
         return true
     }
@@ -93,6 +105,7 @@ class IrisConfigStore internal constructor(context: Context) {
             settings.delete()
             sessionOnly = config
         }
+        revision.value++
         state.value = true
     }
 
@@ -100,6 +113,7 @@ class IrisConfigStore internal constructor(context: Context) {
     fun disable() {
         marker.delete()
         sessionOnly = null
+        revision.value++
         state.value = false
     }
 

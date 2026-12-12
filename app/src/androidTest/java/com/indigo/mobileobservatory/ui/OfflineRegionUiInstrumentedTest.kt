@@ -36,7 +36,17 @@ class OfflineRegionUiInstrumentedTest {
         val autoCheck = prefs.getBoolean("update_auto_check", true)
         prefs.edit().putBoolean("update_auto_check", false).commit()
         val dir = File(app.cacheDir, "offline-roi-ui-${System.nanoTime()}").apply { mkdirs() }
+        // A sparse 24 MP SER exceeds the 16 MP processing ceiling on every heap. Native
+        // accumulators can now admit the old 8 MP fixture without downsampling.
         val file = OfflineRegionInstrumentedTest.recording(dir, false)
+        val width = 6000
+        val height = 4000
+        RandomAccessFile(file, "rw").use {
+            it.seek(26)
+            it.writeInt(Integer.reverseBytes(width))
+            it.writeInt(Integer.reverseBytes(height))
+            it.setLength(178L + width * height * 2L)
+        }
         val store = ViewModelStore()
         lateinit var vm: CameraViewModel
         try {
@@ -57,8 +67,12 @@ class OfflineRegionUiInstrumentedTest {
             evidence(app, "full-size-budget")
             compose.onNodeWithTag("offline-bin-suggested").performScrollTo().performClick()
             compose.onNodeWithTag("offline-analyze").performScrollTo().assertIsEnabled()
-            compose.onNodeWithText("964×545", substring = true).assertExists()
-            evidence(app, "full-field-bin4")
+            val bin = (2..4).first { value ->
+                vm.stacking.offlinePlan(softwareBin = value)!!.issue(vm.stacking.memoryBudgetBytes,
+                    vm.stacking.planningSystemBudget) == null
+            }
+            compose.onNodeWithText("${width / bin}×${height / bin}", substring = true).assertExists()
+            evidence(app, "full-field-bin$bin")
             compose.onNodeWithTag("offline-bin-1").performScrollTo().performClick()
             compose.onNodeWithTag("offline-roi-suggested").performScrollTo().performClick()
             compose.onNodeWithTag("offline-analyze").performScrollTo().assertIsEnabled()

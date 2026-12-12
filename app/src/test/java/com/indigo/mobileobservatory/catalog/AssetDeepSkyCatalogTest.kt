@@ -86,6 +86,19 @@ class AssetDeepSkyCatalogTest {
         assertTrue(CatalogSearch.search(objects, "ngc 7000").any { it.id == "NGC 7000" })
     }
 
+    @Test fun categoryIsAppliedBeforeTheResultLimit() {
+        val objects = File("src/main/assets/${AssetDeepSkyCatalog.ASSET_PATH}")
+            .inputStream().use(AssetDeepSkyCatalog::parse)
+        val nebula = CatalogBrowseFilter.NEBULA
+        val prefix = CatalogSearch.search(objects, "NGC4", filter = nebula)
+        assertTrue(prefix.isNotEmpty() && prefix.all(nebula::matches))
+        assertEquals(CatalogSearch.search(objects.filter(nebula::matches), "NGC4"), prefix)
+        assertEquals("NGC 40", CatalogSearch.search(objects, "ngc 40", filter = nebula).first().id)
+        assertTrue(CatalogSearch.search(objects, " ", filter = nebula).isEmpty())
+        assertTrue(CatalogSearch.search(objects, "NGC4", filter = CatalogBrowseFilter.GALAXY)
+            .none(nebula::matches))
+    }
+
     @Test
     fun extrasAttachCaldwellToShippedAsset() {
         val asset = File("src/main/assets/${AssetDeepSkyCatalog.ASSET_PATH}")

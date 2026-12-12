@@ -395,7 +395,7 @@
     <string name="star_map_time_use_current">使用当前时间</string>
     <string name="star_map_time_button">时间：%1$s</string>
     <string name="star_map_search">搜索天体</string>
-    <string name="star_map_search_hint">名称或编号</string>
+    <string name="star_map_search_hint">M42、NGC 40 或天体名</string>
     <string name="star_map_search_empty">无匹配天体</string>
     <string name="star_map_use_center">取星图中心</string>
     <string name="star_map_custom_target">自定义目标</string>
@@ -485,6 +485,15 @@
     <string name="precision_goto_need_camera">指向并居中前请先连接成像相机。</string>
     <string name="precision_goto_need_d50">请先在「图像解析」页安装 ASTAP D20 或 D50 星表。</string>
     <string name="precision_goto_no_frame">没有可用于解析的新相机帧。</string>
+    <string name="precision_goto_slewing">正在转向 · %1$s</string>
+    <string name="precision_goto_settling">等待架台停稳</string>
+    <string name="precision_goto_syncing">正在向架台同步实测指向</string>
+    <string name="precision_goto_verifying">同步后重新曝光验证</string>
+    <string name="precision_goto_correcting">正在修正指向，不写入架台</string>
+    <string name="precision_goto_complete">已居中 · 误差 %1$.1f′</string>
+    <string name="precision_goto_cancelled">指向已取消</string>
+    <string name="precision_goto_unverified">同步后独立曝光验证仍超出容差，误差 %1$.1f′。</string>
+    <string name="precision_goto_not_centered">指向误差 %1$.1f′，未达到 %2$.1f′ 的要求。</string>
     <string name="precision_goto_pass">第 %1$d/%2$d 轮</string>
     <string name="precision_goto_error_arcmin">误差 %1$.1f′</string>
     <string name="sync_label">同步</string>

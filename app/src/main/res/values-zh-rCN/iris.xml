@@ -66,4 +66,7 @@
     <string name="iris_prompt_eyepiece">刚开始观测该用哪个目镜？</string>
     <string name="iris_prompt_calibration">暗场、平场和偏置场有什么用？</string>
     <string name="iris_prompt_focus">怎么判断星点已经合焦？</string>
+    <string name="iris_transfer_title">换一个服务继续聊？</string>
+    <string name="iris_transfer_body">这个话题来自其他服务或旧版本。继续会把最近的对话和相关草稿信息发给 %1$s，以后这个话题也会使用该服务。想保留原对话的隐私，可以取消后新建话题。</string>
+    <string name="iris_transfer_send">继续并发送</string>
 </resources>

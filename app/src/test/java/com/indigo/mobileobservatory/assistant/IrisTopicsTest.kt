@@ -9,6 +9,24 @@ class IrisTopicsTest {
     private fun IrisTopics.exchange(q: String, a: String, edit: Boolean = false) =
         complete(q, a, emptyList(), editing = edit)
 
+    @Test fun aDifferentServiceNeverInheritsHistoryInputOrDraft() {
+        val a = IrisConfig("https://EXAMPLE.org:443/v1/chat/completions", "model", "key")
+        val b = a.copy(endpoint = "https://example.org/other/v1")
+        assertEquals(a.historyScope, a.copy(endpoint = "https://example.org/v1/", key = "rotated").historyScope)
+        assertNotEquals(a.historyScope, b.historyScope)
+        assertNotEquals(a.historyScope, a.copy(endpoint = "https://example.org:444/v1").historyScope)
+        val m31 = IrisDraft("M 31", 20, 30.0, 0.71, 41.27)
+        val old = IrisTopics().forEndpoint(a.historyScope)
+            .complete("secret", "reply", emptyList(), false, m31).withInput("not sent")
+        val next = decodeTopics(encodeTopics(old, "")) { null }.forEndpoint(b.historyScope)
+        assertTrue(next.active.turns.isEmpty())
+        assertTrue(next.active.input.isEmpty())
+        assertNull(next.active.draftBeforeQuestion(false))
+        assertEquals(old.active, next.forEndpoint(a.historyScope).active)
+        assertEquals(a.historyScope, next.select(old.activeId).active.endpointScope)
+        assertTrue(IrisTopics().exchange("unknown", "old").forEndpoint(a.historyScope).active.turns.isEmpty())
+    }
+
     @Test fun sequenceCardsStayWithTheReplyThatWroteThemAcrossTopicsAndReload() {
         val m31 = IrisDraft("M 31", 20, 30.0, 0.71, 41.27)
         val longer = m31.copy(count = 40)

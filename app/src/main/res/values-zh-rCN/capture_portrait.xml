@@ -15,4 +15,6 @@
     <string name="sim_camera_recording">正在模拟录像，不写入文件</string>
     <string name="sim_camera_recording_done">模拟录像结束，未保存文件</string>
     <string name="sim_camera_capture_done">模拟拍照完成，未保存文件</string>
+    <string name="capture_still_format">照片格式</string>
+    <string name="capture_motion_format">录像格式</string>
 </resources>

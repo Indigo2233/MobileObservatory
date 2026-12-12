@@ -50,8 +50,8 @@ resulting build information:
 Verify the exact source commit, version code, signing lineage and SHA-256, then
 create the GitHub Release for that commit and attach the versioned APK, the
 latest-name APK, its checksum, build information and `update.json`. The tag must
-contain the version name recorded in the APK build information. Keep the
-unfinished sequence feature hidden in release builds.
+contain the version name recorded in the APK build information. Release builds include the
+native sequencer and its foreground capture service.
 
 The `Android Release Publish` workflow is available for explicit manual use.
 A release tag does not start a GitHub build when its commit includes the

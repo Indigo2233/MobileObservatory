@@ -39,6 +39,22 @@ class QuickAlignmentInstrumentedTest {
         assertNotNull(QuickPushAlignment.fromCapture(identified, 40.0, 32.0, false))
     }
 
+    @Test fun unidentifiedLensOffersSwitchAsSoonAsTheFirstFrameArrives() {
+        val image = exampleImage()
+        val ambiguous = image.copy(capture = image.capture.copy(
+            capability = image.capture.capability.copy(isLogicalMultiCamera = true)))
+        var requested = false
+        val frames = flow { emit(ambiguous); awaitCancellation() }
+        compose.setContent {
+            MaterialTheme { QuickAlignmentSteps(frames, false, {}, {}, { fail("unexpected save") },
+                onSwitchLens = { requested = true }) }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("quick-switch-lens").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("quick-next").assertDoesNotExist()
+        compose.onNodeWithTag("quick-switch-lens").performClick()
+        compose.runOnIdle { assertTrue(requested) }
+    }
+
     @Test fun pickingFreezesActualImageAndRetakeRequiresANewSelection() {
         val active = AtomicInteger()
         val image = exampleImage()

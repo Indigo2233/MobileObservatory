@@ -156,7 +156,7 @@ fun TargetLibraryContent(
             if (query.isBlank()) {
                 catalog.suggest(site, Instant.now(), filter = category)
             } else {
-                catalog.search(query).filter(category::matches)
+                catalog.search(query, category)
             }
         }
     }
@@ -165,14 +165,6 @@ fun TargetLibraryContent(
     val listState = key(query, filter) { rememberLazyListState() }
     val filters: @Composable (Modifier) -> Unit = { space ->
         Column(space, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!hasSolarTab) Text(
-                stringResource(
-                    if (query.isBlank() && site != null) R.string.target_library_tonight_banner
-                    else R.string.target_library_shell_banner
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline
-            )
             OutlinedTextField(
                 value = query,
                 onValueChange = { if (isSolar) solarQuery = it else catalogQuery = it },
@@ -180,7 +172,8 @@ fun TargetLibraryContent(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                label = { Text(stringResource(R.string.target_library_search)) }
+                label = { Text(stringResource(R.string.target_library_search)) },
+                placeholder = { if (!isSolar) Text(stringResource(R.string.star_map_search_hint)) }
             )
             Row(Modifier.horizontalScroll(filterScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hasSolarTab) {

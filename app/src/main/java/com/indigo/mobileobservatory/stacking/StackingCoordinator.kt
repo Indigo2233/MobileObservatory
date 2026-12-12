@@ -35,6 +35,24 @@ data class StackSourceInfo(val file: File, val width: Int, val height: Int, val 
     val canOverrideCfa: Boolean = true, val fitsFiles: List<File> = emptyList(),
     val sensorFormat: PixelFormat? = null)
 
+/** Small immutable description only. Never retain pixel buffers or calibration masters here. */
+data class OfflineStackInputs(
+    val sourceId: String,
+    val region: PixelRoi,
+    val softwareBin: Int,
+    val calibrationIds: Map<CalibrationType, String>,
+    val localAlignment: Boolean?,
+    val selection: PlanetarySelection? = null
+)
+
+private fun OfflineStackSource.inputs(localAlignment: Boolean? = null) = OfflineStackInputs(
+    info.identity, plan.region, plan.softwareBin, buildMap {
+        calibration.bias?.let { put(CalibrationType.BIAS, it.descriptor.id) }
+        calibration.dark?.let { put(CalibrationType.DARK, it.descriptor.id) }
+        calibration.flat?.let { put(CalibrationType.FLAT, it.descriptor.id) }
+    }, localAlignment
+)
+
 data class StackingTaskState(
     val phase: StackTaskPhase = StackTaskPhase.EMPTY,
     val completed: Long = 0,
@@ -48,7 +66,9 @@ data class StackingTaskState(
     val message: String = "",
     val javaPeakBytes: Long = 0,
     val nativePeakBytes: Long = 0,
-    val exportedFiles: List<String> = emptyList()
+    val exportedFiles: List<String> = emptyList(),
+    val analysisInputs: OfflineStackInputs? = null,
+    val resultInputs: OfflineStackInputs? = null
 ) {
     val busy get() = phase in setOf(StackTaskPhase.READING, StackTaskPhase.REFERENCE_SELECTION,
         StackTaskPhase.ANALYZING,
@@ -509,13 +529,16 @@ class StackingCoordinator(
         val file = sourceFile
         _task.update { it.copy(phase = if (file == null) StackTaskPhase.EMPTY else StackTaskPhase.READY,
             completed = 0, total = 0, histogram = emptyList(), qualityFrames = 0, referenceFrame = 0,
-            stats = null, deepSkyStats = null, message = "", exportedFiles = emptyList()) }
+            stats = null, deepSkyStats = null, message = "", exportedFiles = emptyList(),
+            analysisInputs = null, resultInputs = null) }
         // Reserve the reload before releasing the monitor; Analyze cannot use the old decode.
         if (file != null) reloadSource(file)
     }
 
     fun setDecodeOptions(endian: SerEndianConvention, alignment: SampleAlignment): Unit = synchronized(stateLock) {
-        if (taskRunning || calibration.state.value.busy) return
+        if (closed || (endian == endianConvention && alignment == sampleAlignment)) return
+        if (live.state.value.phase != LiveStackPhase.EMPTY) { report("reset_live_first"); return }
+        if (taskRunning || renderJob != null || calibration.state.value.busy) { report("demosaic_busy"); return }
         require(alignment != SampleAlignment.AUTO) { "Choose an explicit sequence bit alignment" }
         endianConvention = endian
         sampleAlignment = alignment
@@ -538,7 +561,8 @@ class StackingCoordinator(
         val file = sourceFile
         _task.update { it.copy(phase = if (file == null) StackTaskPhase.EMPTY else StackTaskPhase.READY,
             completed = 0, total = 0, histogram = emptyList(), qualityFrames = 0, referenceFrame = 0,
-            stats = null, deepSkyStats = null, message = "", exportedFiles = emptyList()) }
+            stats = null, deepSkyStats = null, message = "", exportedFiles = emptyList(),
+            analysisInputs = null, resultInputs = null) }
         if (file != null) reloadSource(file)
     }
 
@@ -717,7 +741,8 @@ class StackingCoordinator(
         check(!isSourceBusy(file)) { "recording_active" }
         analysis?.close(); analysis = null; analysisCalibration = null; analysisDemosaic = null
         planetaryProduct = null
-        _task.update { it.copy(histogram = emptyList(), qualityFrames = 0, referenceFrame = 0, stats = null, deepSkyStats = null) }
+        _task.update { it.copy(histogram = emptyList(), qualityFrames = 0, referenceFrame = 0,
+            stats = null, deepSkyStats = null, analysisInputs = null, resultInputs = null) }
         source(file, roi, softwareBin).use { source ->
             checkBudget(source)
             check(_task.value.source?.identity == source.info.identity) { "source_changed" }
@@ -735,6 +760,7 @@ class StackingCoordinator(
                     analysisRegion = source.plan.region
                     analysisBin = softwareBin
                     _task.update { it.copy(phase = StackTaskPhase.ANALYZED, source = source.info,
+                        analysisInputs = source.inputs(localAlignment),
                         histogram = result.histogram.toList(), qualityFrames = result.validFrames,
                         referenceFrame = result.referenceFrame, message = "",
                         completed = result.frameCount, total = result.frameCount) }
@@ -753,6 +779,7 @@ class StackingCoordinator(
         // Keep the display bitmap, but release the previous full-resolution product before
         // allocating another stack. Export and rendering were already joined by runTask.
         planetaryProduct = null
+        _task.update { it.copy(resultInputs = null, stats = null) }
         source(file, analysisRegion, analysisBin).use { source ->
             checkBudget(source)
             check(source.info.decodingIdentity == analysisIdentity) { "source_changed" }
@@ -796,7 +823,8 @@ class StackingCoordinator(
                 ensureActive()
                 check(_offlineTarget.value == StackTarget.PLANETARY) { "stack_target_changed" }
                 planetaryProduct = StackProduct(result.image, result.weights, meta)
-                _task.update { it.copy(phase = StackTaskPhase.COMPLETE, stats = stats, deepSkyStats = null, message = "") }
+                _task.update { it.copy(phase = StackTaskPhase.COMPLETE, stats = stats, deepSkyStats = null,
+                    resultInputs = it.analysisInputs?.copy(selection = selection), message = "") }
                 scheduleRender(StackMode.PLANETARY)
             }
         }
@@ -810,7 +838,8 @@ class StackingCoordinator(
         check(!isSourceBusy(file)) { "recording_active" }
         analysis?.close(); analysis = null; analysisCalibration = null; analysisDemosaic = null
         planetaryProduct = null
-        _task.update { it.copy(histogram = emptyList(), qualityFrames = 0, referenceFrame = 0, stats = null, deepSkyStats = null) }
+        _task.update { it.copy(histogram = emptyList(), qualityFrames = 0, referenceFrame = 0,
+            stats = null, deepSkyStats = null, analysisInputs = null, resultInputs = null) }
         source(file, roi, softwareBin).use { source ->
             checkBudget(source)
             check(_task.value.source?.identity == source.info.identity) { "source_changed" }
@@ -894,6 +923,7 @@ class StackingCoordinator(
                 check(_offlineTarget.value == StackTarget.DEEP_SKY) { "stack_target_changed" }
                 planetaryProduct = StackProduct(result.image, result.weights, meta)
                 _task.update { it.copy(phase = StackTaskPhase.COMPLETE, deepSkyStats = stats, stats = null,
+                    resultInputs = source.inputs(),
                     qualityFrames = stats.stack.accepted.toLong(), referenceFrame = stats.referenceFrame, message = "") }
                 scheduleRender(StackMode.PLANETARY)
             }

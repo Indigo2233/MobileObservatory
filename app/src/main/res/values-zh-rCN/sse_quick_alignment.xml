@@ -14,6 +14,12 @@
     <string name="sse_quick_permission">无法使用相机，请返回检查相机权限。</string>
     <string name="sse_quick_camera_error">暂时无法取景。请关闭其他正在用相机的应用，再重试。</string>
     <string name="sse_quick_geometry_error">无法确认这个点的镜头几何。请重新取景，或用星空校准。</string>
-    <string name="sse_quick_choose_physical">手机没有报告当前镜头。请在设置中选择具体后摄，或使用星空校准。</string>
+    <string name="sse_switch_lens">换镜头</string>
+    <string name="sse_no_identifiable_lens">手机没有报告当前镜头，无法保存对准。仍可返回试拍或选择其他来源。</string>
+    <string name="sse_daylight_align">白天也能对准</string>
+    <string name="sse_precision_motion_missing">收不到移动数据，精校暂时无法验证。可重试传感器或改用快速对准。</string>
+    <string name="sse_restart_sensor">重试传感器</string>
+    <string name="sse_stars_unsolved">拍到了星点，暂未识别天区。</string>
+    <string name="sse_quick_choose_physical">手机没有报告当前镜头。请切换到具体的后置镜头。</string>
     <string name="sse_quick_view">所选后摄的实景</string>
 </resources>

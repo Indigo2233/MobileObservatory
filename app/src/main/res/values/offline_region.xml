@@ -11,6 +11,11 @@
     <string name="stack_decode_settings">Decode settings</string>
     <string name="stack_decode_hide_settings">Hide decode settings</string>
     <string name="stack_offline_drag_hint">Drag to select the stacking region. Pixels outside it are excluded.</string>
-    <string name="stack_offline_stale_result">The displayed result belongs to the previous region or Bin. Analyze again to stack the current settings; the saved result is still exportable.</string>
+    <string name="stack_discard_title">Discard work on this recording?</string>
+    <string name="stack_discard_live">This clears the accumulated frames. Saved files are kept.</string>
+    <string name="stack_discard_offline">This clears the analysis and unsaved stack. Originals and saved files are kept.</string>
+    <string name="stack_save_last">Save previous result</string>
+    <string name="stack_change_limit">Change limit</string>
+    <string name="stack_offline_stale_result">Settings changed. Previewing the source. You can save the previous result before stacking again.</string>
     <string name="stack_heap_budget">App heap limit %1$d MiB · stacking ceiling %2$.1f MiB. Admission also accounts for current heap use and garbage-collection headroom.</string>
 </resources>

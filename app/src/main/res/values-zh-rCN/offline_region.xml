@@ -11,6 +11,11 @@
     <string name="stack_decode_settings">解码设置</string>
     <string name="stack_decode_hide_settings">收起解码设置</string>
     <string name="stack_offline_drag_hint">拖动选择叠加范围，框外像素不进入叠加。</string>
-    <string name="stack_offline_stale_result">当前显示的叠加结果对应上一次的选区或处理 Bin。重新分析后按现设置叠加；已保存的结果仍可导出。</string>
+    <string name="stack_discard_title">放弃当前处理进度？</string>
+    <string name="stack_discard_live">将清空本次累计的画面。已保存的文件会保留。</string>
+    <string name="stack_discard_offline">将清空分析数据和未保存的叠加结果。原片及已保存文件会保留。</string>
+    <string name="stack_save_last">保存上次结果</string>
+    <string name="stack_change_limit">修改上限</string>
+    <string name="stack_offline_stale_result">设置已更改。当前显示原片预览，重新叠加前仍可保存上次结果。</string>
     <string name="stack_heap_budget">应用堆上限 %1$d MiB · 叠加预算上限 %2$.1f MiB。启动前会核对当前堆占用并保留内存回收余量。</string>
 </resources>

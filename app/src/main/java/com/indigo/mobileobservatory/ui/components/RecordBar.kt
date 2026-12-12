@@ -15,6 +15,12 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.StarOutline
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
@@ -203,13 +210,14 @@ private fun CustomDurationLimitDialog(
 }
 
 @Composable
-private fun RecordLimitSelector(
+internal fun RecordLimitSelector(
     limit: RecordLimit,
     onSelect: (RecordLimit) -> Unit,
     liveFrameCount: Int?,
     liveExposureSeconds: Double?,
     limitPaused: Boolean,
-    onContinueWithoutLimit: () -> Unit
+    onContinueWithoutLimit: () -> Unit,
+    anchor: (@Composable (open: () -> Unit) -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     var customFrames by remember { mutableStateOf(false) }
@@ -227,8 +235,9 @@ private fun RecordLimitSelector(
     )
     
     Box {
-        CaptureSetting(
-            label = stringResource(R.string.limit_label),
+        if (anchor != null) anchor { expanded = true }
+        else CaptureSetting(
+            label = stringResource(R.string.limit_label), icon = Icons.Default.Timer,
             value = limit.displayText(),
             onClick = { expanded = true },
             modifier = Modifier.testTag("record-limit")
@@ -332,7 +341,7 @@ private fun FrameTypeSelector(
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
         CaptureSetting(
-            label = stringResource(R.string.capture_frame_type_label),
+            label = stringResource(R.string.capture_frame_type_label), icon = Icons.Default.Layers,
             value = frameTypeLabel(frameType),
             onClick = { expanded = true },
             enabled = enabled,
@@ -350,11 +359,13 @@ private fun FrameTypeSelector(
     }
 }
 
+private val LocalCompactDock = staticCompositionLocalOf { false }
+
 /** The caption and current value share one touch target. Long subject names cannot displace adjacent controls. */
 @Composable
 private fun CaptureSetting(
     label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    enabled: Boolean = true, opensLibrary: Boolean = false
+    icon: ImageVector, iconLabel: String = label, enabled: Boolean = true, opensLibrary: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val clickLabel = if (opensLibrary) stringResource(R.string.wf_choose_target) else null
@@ -364,6 +375,15 @@ private fun CaptureSetting(
     val captionColor = if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.38f)
     val valueColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f)
     val arrow = if (opensLibrary) Icons.Default.ChevronRight else Icons.Default.ExpandMore
+    if (LocalCompactDock.current) {
+        Row(button, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = iconLabel, modifier = Modifier.size(16.dp), tint = captionColor)
+            Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
     Column(
         modifier = button,
         verticalArrangement = Arrangement.Center,
@@ -383,26 +403,40 @@ private fun CaptureSetting(
 @Composable
 private fun CaptureSettingsLayout(
     modifier: Modifier,
-    limitValue: String,
+    limitValue: String, portrait: Boolean,
     subjectControls: @Composable RowScope.() -> Unit,
-    outputControls: @Composable RowScope.() -> Unit
+    outputControls: @Composable RowScope.() -> Unit,
+    limitControl: @Composable RowScope.() -> Unit
 ) {
     BoxWithConstraints(modifier.testTag("record-settings")) {
         val density = LocalDensity.current
         val fontScale = density.fontScale.coerceAtLeast(1f)
-        val limitText = rememberTextMeasurer().measure(limitValue, MaterialTheme.typography.labelLarge, maxLines = 1)
+        val measurer = rememberTextMeasurer()
+        val limitText = measurer.measure(limitValue, MaterialTheme.typography.labelLarge, maxLines = 1)
         val limitWidth = maxOf(48.dp * fontScale, with(density) { limitText.size.width.toDp() } + 4.dp)
         // Four weighted cells (the subject gets 1.4 shares) and the full, possibly custom, limit.
         val minWidthForOneRow = 52.dp * fontScale * (3f + SUBJECT_WEIGHT) + limitWidth
         if (maxWidth < minWidthForOneRow) {
-            Column {
-                Row(Modifier.fillMaxWidth(), content = subjectControls)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = outputControls)
+            val compact = !portrait && fontScale > 1.1f
+            val style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+            val cellWidth = with(density) { measurer.measure("PSER", style, maxLines = 1).size.width.toDp() } +
+                if (compact) 24.dp else 4.dp
+            val ownLimitRow = cellWidth * 2 + limitWidth + (if (compact) 20.dp else 0.dp) > maxWidth
+            CompositionLocalProvider(LocalCompactDock provides compact) {
+                Column {
+                    Row(Modifier.fillMaxWidth(), content = subjectControls)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        outputControls()
+                        if (!ownLimitRow) limitControl()
+                    }
+                    if (ownLimitRow) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, content = limitControl)
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 subjectControls()
                 outputControls()
+                limitControl()
             }
         }
     }
@@ -495,19 +529,22 @@ fun RecordBar(
                 style = MaterialTheme.typography.labelMedium)
             else if (isRecording) Text(stringResource(R.string.recording_status, ImageUtils.formatDuration(durationMs), frameCount,
                 ImageUtils.formatFileSize(bytesWritten)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
-            else CaptureSettingsLayout(Modifier.fillMaxWidth(), limitValue = recordLimit.displayText(), subjectControls = {
+            else CaptureSettingsLayout(Modifier.fillMaxWidth(), limitValue = recordLimit.displayText(), portrait = portrait, subjectControls = {
                 FrameTypeSelector(selection.calibration, selectionEditable, onFrameType, Modifier.weight(1f))
                 CaptureSetting(
-                    label = stringResource(R.string.target),
+                    label = stringResource(R.string.target), icon = Icons.Default.StarOutline,
                     value = selection.targetName?.let { captureTargetDisplayName(it) } ?: stringResource(R.string.select),
                     onClick = onChooseTarget, enabled = selectionEditable, opensLibrary = true,
                     modifier = Modifier.weight(SUBJECT_WEIGHT).testTag("record-target-selector")
                 )
             }, outputControls = {
                 CaptureFormatSelector(stringResource(R.string.capture_photo_label), listOf("JPG", "FITS"),
-                    captureFormatLabel, onSelectCaptureFormat, Modifier.weight(1f))
+                    captureFormatLabel, onSelectCaptureFormat, Modifier.weight(1f),
+                    Icons.Default.Camera, stringResource(R.string.capture_still_format))
                 CaptureFormatSelector(stringResource(R.string.capture_video_label), listOf("SER", "PSER", "MP4", "FITS"),
-                    recordFormatLabel, onSelectRecordFormat, Modifier.weight(1f))
+                    recordFormatLabel, onSelectRecordFormat, Modifier.weight(1f),
+                    Icons.Default.Videocam, stringResource(R.string.capture_motion_format))
+            }, limitControl = {
                 RecordLimitSelector(recordLimit, onSelectRecordLimit, liveFrameCount, liveExposureSeconds,
                     limitPaused, onContinueWithoutLimit)
             })
@@ -525,11 +562,11 @@ fun RecordBar(
 @Composable
 private fun CaptureFormatSelector(
     label: String, formats: List<String>, selected: String, onSelect: (String) -> Unit,
-    modifier: Modifier
+    modifier: Modifier, icon: ImageVector, iconLabel: String
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        CaptureSetting(label, selected, { open = true }, Modifier.fillMaxWidth())
+        CaptureSetting(label, selected, { open = true }, Modifier.fillMaxWidth(), icon, iconLabel)
         DropdownMenu(open, onDismissRequest = { open = false }) {
             PopupWindowBackHandler(enabled = open) { open = false }
             formats.forEach { format ->

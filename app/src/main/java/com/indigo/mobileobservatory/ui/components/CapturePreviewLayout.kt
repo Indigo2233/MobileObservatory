@@ -15,6 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,7 +64,9 @@ internal fun CapturePreviewLayout(portrait: Boolean, showControls: Boolean, prev
             val image = nodes[0].measure(Constraints.fixed(width - sideWidth, previewHeight))
             // Both right-side regions share the same width. Only their dividing line moves.
             val dock = nodes.getOrNull(3)?.measure(
-                if (showControls) Constraints(minWidth = sideWidth, maxWidth = sideWidth, maxHeight = height / 2)
+                if (showControls) Constraints(minWidth = sideWidth, maxWidth = sideWidth,
+                    // In large type, fit two rows of values plus the shutter without reducing preview height.
+                    maxHeight = maxOf(height / 2, minOf(145.dp.roundToPx(), height - 96.dp.roundToPx())))
                 else Constraints.fixed(sideWidth, height)
             )
             val controls = if (!portrait && showControls) nodes[2].measure(
@@ -86,19 +92,22 @@ internal fun PortraitCaptureControls(exposureUs: Float, exposureMin: Float, expo
     longExposureEnabled: Boolean, onToggleLongExposure: () -> Unit,
     safetyControls: @Composable () -> Unit = {}) {
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
+    val largeText = LocalDensity.current.fontScale > 1.35f
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             CaptureParameterCell(stringResource(R.string.exposure), if (manualEnabled) ImageUtils.formatExposure(exposureUs) else stringResource(R.string.capture_auto),
-                Modifier.weight(1f).testTag("capture-exposure"), enabled = manualEnabled, selected = edit == "exposure") { edit = "exposure" }
+                Modifier.weight(if (largeText) 1.4f else 1.12f).testTag("capture-exposure"), enabled = manualEnabled, selected = edit == "exposure") { edit = "exposure" }
             CaptureParameterCell(stringResource(R.string.gain), if (manualEnabled) gain.toString().removeSuffix(".0") else stringResource(R.string.capture_auto),
                 Modifier.weight(1f).testTag("capture-gain"), enabled = manualEnabled && capability != null && !gainBusy, selected = edit == "gain") { edit = "gain" }
             CaptureParameterCell(stringResource(R.string.capture_stretch), stringResource(if (autoStretch) R.string.capture_auto else R.string.capture_off),
                 Modifier.weight(1f).testTag("capture-stretch"), selected = autoStretch, disclosure = false) { onStretch(!autoStretch) }
             TextButton(onClick = onSettings, modifier = Modifier.weight(1f).heightIn(min = 64.dp).testTag("capture-settings-open"),
+                shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 3.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = if (settingsOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.Tune, null, Modifier.size(20.dp))
-                    Text(stringResource(R.string.capture_settings), style = MaterialTheme.typography.labelSmall)
+                    if (largeText) QuickReadout(stringResource(R.string.settings), MaterialTheme.typography.labelSmall)
+                    else Text(stringResource(R.string.capture_settings), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -135,14 +144,27 @@ internal fun PortraitCaptureControls(exposureUs: Float, exposureMin: Float, expo
 private fun CaptureParameterCell(label: String, value: String, modifier: Modifier, enabled: Boolean = true,
     selected: Boolean = false, disclosure: Boolean = true, onClick: () -> Unit) {
     TextButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 64.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp), colors = ButtonDefaults.textButtonColors(
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 3.dp), colors = ButtonDefaults.textButtonColors(
             contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(value, style = MaterialTheme.typography.labelLarge)
-                if (disclosure) Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
-            }
+            QuickReadout(label, MaterialTheme.typography.labelSmall, disclosure)
+            QuickReadout(value, MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Reserve the whole cell for a value and its unit. Drop the optional hint before scaling text. */
+@Composable
+private fun QuickReadout(text: String, style: TextStyle, disclosure: Boolean = false) {
+    val measurer = rememberTextMeasurer()
+    val width = remember(text, style, measurer) { measurer.measure(text, style, maxLines = 1).size.width }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val showArrow = disclosure && width + with(LocalDensity.current) { 16.dp.roundToPx() } <= constraints.maxWidth
+        val scale = if (width > constraints.maxWidth) (constraints.maxWidth - 2).coerceAtLeast(1).toFloat() / width else 1f
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text, style = style, fontSize = style.fontSize * scale, maxLines = 1)
+            if (showArrow) Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
         }
     }
 }

@@ -20,12 +20,13 @@ class PushToFirstUseInstrumentedTest {
         val attempted = mutableStateOf(false)
         val photo = mutableStateOf(false)
         val solving = mutableStateOf(false)
+        val blankSky = mutableStateOf(false)
         var retries = 0
         var aligns = 0
         compose.setContent {
             MaterialTheme {
                 PushToTrialActions(photo.value, attempted.value, solving.value,
-                    onAlign = { aligns++ }, onTest = { retries++ })
+                    onAlign = { aligns++ }, onTest = { retries++ }, blankSky = blankSky.value)
             }
         }
         val test = compose.onNodeWithTag("sse-test-sky")
@@ -43,7 +44,11 @@ class PushToFirstUseInstrumentedTest {
         align.assertIsEnabled().performClick()
         compose.runOnIdle { solving.value = false }
         assertFirst(align, test)
-        compose.runOnIdle { assertEquals(2, retries); assertEquals(1, aligns) }
+        compose.runOnIdle { assertEquals(2, retries); assertEquals(1, aligns); blankSky.value = true }
+        assertFirst(test, align)
+        test.assertTextEquals(compose.activity.getString(R.string.sse_test_again)).performClick()
+        align.assertTextEquals(compose.activity.getString(R.string.sse_daylight_align)).performClick()
+        compose.runOnIdle { assertEquals(3, retries); assertEquals(2, aligns) }
     }
 
     @Test fun daylightKeepsOriginalBrightnessAndRedLightOnlyDimsWhileVisible() {

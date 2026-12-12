@@ -168,6 +168,32 @@ class IrisWorkflowInstrumentedTest {
                 compose.onNodeWithTag("iris-topics").assertTextContains(north).performClick()
                 compose.onNode(hasText(renamed) and hasAnyAncestor(isDialog())).assertDoesNotExist()
                 assertEquals(requests, provider.calls)
+                compose.onNode(hasText(north) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+
+                IrisLoopbackProvider().use { second ->
+                    compose.runOnIdle {
+                        store.enable(IrisConfig(second.endpoint, "orbit-chat-7", "loopback-only"), rememberKey = false)
+                    }
+                    showStarters()
+                    val firstQuestion = "topic-test private to second"
+                    input.performTextReplacement(firstQuestion)
+                    compose.onNodeWithTag("iris-send").performClick()
+                    compose.waitUntil(15_000) { second.calls == 1 && compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                    assertEquals(listOf("user" to firstQuestion), second.lastDialogue)
+                    chooseTopic(north)
+                    val share = "topic-test explicitly share"
+                    input.performTextReplacement(share)
+                    compose.onNodeWithTag("iris-send").performClick()
+                    compose.onNodeWithTag("iris-transfer-confirm").assertIsDisplayed()
+                    compose.onNode(hasText(app.getString(R.string.cancel)) and hasAnyAncestor(isDialog())).performClick()
+                    assertEquals(1, second.calls)
+                    compose.onNodeWithTag("iris-send").performClick()
+                    compose.onNodeWithTag("iris-transfer-confirm").performClick()
+                    compose.waitUntil(15_000) { second.calls == 2 && compose.onAllNodes(hasTestTag("iris-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                    assertTrue(second.lastDialogue.contains("user" to north))
+                    assertEquals("user" to share, second.lastDialogue.last())
+                    assertEquals(requests, provider.calls)
+                }
             }
         } finally {
             compose.runOnIdle { mounted.value = false }

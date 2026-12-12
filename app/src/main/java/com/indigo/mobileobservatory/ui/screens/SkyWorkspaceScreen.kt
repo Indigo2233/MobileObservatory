@@ -53,8 +53,17 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     val mountCapabilities by viewModel.mountPointingCapabilities.collectAsStateWithPageLifecycle()
     val globalMountMotionState by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
     val mountSlewRate by viewModel.mountSlewRate.collectAsStateWithPageLifecycle()
-    val precisionGotoProgress by viewModel.precisionGotoProgress.collectAsStateWithPageLifecycle()
+    val progress by viewModel.precisionGotoProgress.collectAsStateWithPageLifecycle()
     val precisionSamples by viewModel.precisionSamples.samples.collectAsStateWithPageLifecycle()
+    // Capture and solve share one mount operation. The sample is the authority for
+    // the active exposure, including while the progress dialog is closed.
+    val precisionGotoProgress = if (progress.isActive) when (precisionSamples.first().phase) {
+        com.indigo.mobileobservatory.polar.PolarSamplePhase.CAPTURING ->
+            progress.copy(message = stringResource(R.string.solve_capturing_task))
+        com.indigo.mobileobservatory.polar.PolarSamplePhase.SOLVING ->
+            progress.copy(message = stringResource(R.string.solve_solving_task))
+        else -> progress
+    } else progress
     val cameraPreviewSettings = viewModel.cameraPreviewSettings()
     var showPrecision by rememberSaveable { mutableStateOf(false) }
     var inspectPrecision by remember { mutableStateOf<File?>(null) }
@@ -260,11 +269,9 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     // Register after the workspace's own Back handler: this visible dialog is the top layer.
     if (showPrecision && pageForeground) {
         val sample = precisionSamples.first()
-        val stage = if (precisionGotoProgress.isActive) when (sample.phase) {
-            com.indigo.mobileobservatory.polar.PolarSamplePhase.CAPTURING -> stringResource(R.string.solve_capturing_task)
-            com.indigo.mobileobservatory.polar.PolarSamplePhase.SOLVING -> stringResource(R.string.solve_solving_task)
-            else -> precisionGotoProgress.message
-        } else precisionGotoProgress.message
+        val failure = precisionGotoProgress.message.takeIf {
+            precisionGotoProgress.phase == com.indigo.mobileobservatory.mount.PrecisionGotoPhase.FAILED
+        }
         var previousFile by remember { mutableStateOf<File?>(null) }
         LaunchedEffect(sample) { if (sample.file != null) previousFile = sample.file }
         Dialog(onDismissRequest = { showPrecision = false; inspectPrecision = null },
@@ -279,10 +286,9 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         }
                         TextButton(onClick = { showPrecision = false; inspectPrecision = null }) { Text(stringResource(R.string.close)) }
                     }
-                    Text(stage)
+                    if (failure == null) Text(precisionGotoProgress.message, modifier = Modifier.testTag("precision-goto-stage"))
                     PolarWorkflowPreview(file = sample.file ?: previousFile, label = stringResource(R.string.solve_view_capture),
-                        livePreview = null, sample = sample, status = stage,
-                        error = precisionGotoProgress.message.takeIf { precisionGotoProgress.phase == com.indigo.mobileobservatory.mount.PrecisionGotoPhase.FAILED },
+                        livePreview = null, sample = sample, status = "", error = failure,
                         busy = precisionGotoProgress.isActive, onStop = viewModel::stopMountMotion,
                         inspectFile = inspectPrecision, onInspect = { inspectPrecision = it }, modifier = Modifier.weight(1f),
                         previewSettings = cameraPreviewSettings.copy(monochrome = true), showInlineStop = false)

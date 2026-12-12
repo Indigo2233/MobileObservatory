@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import android.content.Context
+import com.indigo.mobileobservatory.camera.PhoneCameraCapability
 
 internal class PushToCapturePrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -15,6 +16,12 @@ internal class PushToCapturePrefs(context: Context) {
             autoIso = prefs.getBoolean(KEY_AUTO_ISO, true),
             burstFrameCount = prefs.getInt(KEY_BURST, 1)
         )
+    }
+
+    fun forLens(camera: PhoneCameraCapability): PushToCaptureSettings {
+        val settings = load()?.takeIf { it.cameraId == camera.cameraId } ?: defaultPushToSettings(camera)
+        return settings.copy(preferRaw = settings.preferRaw && camera.supportsManualSensor &&
+            camera.supportsRaw && camera.rawOutputSizes.isNotEmpty())
     }
 
     fun save(settings: PushToCaptureSettings) {

@@ -14,6 +14,12 @@
     <string name="sse_quick_permission">Camera unavailable. Go back to check camera permission.</string>
     <string name="sse_quick_camera_error">Could not get a camera image. Close other camera apps and retry.</string>
     <string name="sse_quick_geometry_error">This image could not be matched to the selected lens. Retake or use star alignment.</string>
-    <string name="sse_quick_choose_physical">The phone did not identify the active lens. Choose a specific rear lens in settings, or use star alignment.</string>
+    <string name="sse_switch_lens">Switch lens</string>
+    <string name="sse_no_identifiable_lens">The phone cannot identify this lens for alignment. Go back to take a test shot or choose another source.</string>
+    <string name="sse_daylight_align">Align in daylight</string>
+    <string name="sse_precision_motion_missing">No motion data for precision verification. Retry the sensor or use quick alignment.</string>
+    <string name="sse_restart_sensor">Retry motion sensor</string>
+    <string name="sse_stars_unsolved">Stars detected. Sky position not identified yet.</string>
+    <string name="sse_quick_choose_physical">The phone did not identify the active lens. Choose a specific rear lens.</string>
     <string name="sse_quick_view">View from the selected rear camera</string>
 </resources>

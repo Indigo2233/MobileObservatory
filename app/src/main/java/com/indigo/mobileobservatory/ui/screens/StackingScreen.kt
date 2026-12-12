@@ -87,9 +87,18 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     var selectedRegion by remember { mutableStateOf<PixelRoi?>(null) }
     // A finished result describes one region/Bin/algorithm combination. Changing any of them
     // must not keep that image on screen as if it answered the current settings.
-    var offlineResultStale by remember { mutableStateOf(false) }
+    var offlineResultStale by remember(mode, task.source?.identity) { mutableStateOf(false) }
+    var pendingDiscard by remember(mode, target, task.source?.identity) { mutableStateOf<(() -> Unit)?>(null) }
+    val confirmDiscard: (() -> Unit) -> Unit = { action ->
+        if (task.histogram.isNotEmpty() || coordinator.hasResult(StackMode.PLANETARY)) pendingDiscard = action
+        else action()
+    }
+    pendingDiscard?.let { action ->
+        StackDiscardDialog(live = false, enabled = !task.busy && !calibrationState.busy,
+            onCancel = { pendingDiscard = null }, onConfirm = { pendingDiscard = null; action() })
+    }
     LaunchedEffect(task.source?.identity) {
-        drawRoi = false; drawnRoi = null; selectedRegion = null; offlineResultStale = false
+        drawRoi = false; drawnRoi = null; selectedRegion = null
     }
     var browseRecordings by rememberSaveable { mutableStateOf(false) }
     var observingOnly by rememberSaveable { mutableStateOf(false) }
@@ -122,7 +131,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
             dismissButton = { TextButton(onClick = { pendingTarget = null }) { Text(stringResource(R.string.cancel)) } })
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        coordinator.importFiles(uris)
+        if (uris.isNotEmpty()) confirmDiscard { coordinator.importFiles(uris) }
     }
     val navigateBack: () -> Unit = {
         when {
@@ -140,16 +149,13 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         fitsChoices = mode == StackMode.PLANETARY && target == StackTarget.DEEP_SKY)
     if (browseRecordings) AppRecordingPicker(viewModel,
         onDismiss = { browseRecordings = false },
-        onSelect = { file -> browseRecordings = false; viewModel.openPlanetaryStack(file) },
+        onSelect = { file -> browseRecordings = false; confirmDiscard { viewModel.openPlanetaryStack(file) } },
         onCamera = { browseRecordings = false; onCamera() },
-        onSelectFits = { files -> browseRecordings = false; coordinator.loadFitsFiles(files) },
+        onSelectFits = { files -> browseRecordings = false; confirmDiscard { coordinator.loadFitsFiles(files) } },
         deepSkyLights = target == StackTarget.DEEP_SKY)
 
     val bitmap = if (mode == StackMode.LIVE && (!showStack || rendered == null)) cameraFrame
         else if (mode == StackMode.PLANETARY && (drawRoi || offlineResultStale || !coordinator.hasResult(mode))) sourcePreview else rendered
-    if (offlineResultStale && !drawRoi) Text(stringResource(R.string.stack_offline_stale_result),
-        Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.tertiary,
-        style = MaterialTheme.typography.bodySmall)
     if (editBackground) BackgroundEditor(rendered, parameters.background,
         onDismiss = { editBackground = false },
         onApply = { background ->
@@ -159,6 +165,8 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     // The controls keep one composition position; adaptation is only a measurement change.
     val controls: @Composable () -> Unit = {
         if (mode == StackMode.LIVE) CalibrationEntry(viewModel, onOpen = { editCalibration = true })
+        if (offlineResultStale && !drawRoi) Text(stringResource(R.string.stack_offline_stale_result),
+            color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
         if (task.exportedFiles.isNotEmpty()) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -185,7 +193,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
                 onBrowse = { browseRecordings = true },
                 calibrationEntry = { CalibrationEntry(viewModel, onOpen = { editCalibration = true }) },
                 onRegionChange = { selectedRegion = it },
-                onStaleChange = { offlineResultStale = it },
+                onStaleChange = { offlineResultStale = it }, confirmDiscard = confirmDiscard,
                 onDrawRoi = { drawRoi = true })
         }
         if (task.message.isNotEmpty()) {
@@ -228,7 +236,8 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
             Text(stringResource(if (mode == StackMode.LIVE) R.string.stack_live else R.string.stack_offline_title),
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             TextButton(onClick = coordinator::export, enabled = coordinator.hasResult(mode) && !task.busy) {
-                Icon(Icons.Default.Save, null); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.stack_export))
+                Icon(Icons.Default.Save, null); Spacer(Modifier.width(4.dp))
+                Text(stringResource(if (offlineResultStale) R.string.stack_save_last else R.string.stack_export))
             }
         }
         StackTargetTabs(target, enabled = targetSelectionEnabled) { choice ->
@@ -314,7 +323,35 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
 }
 
 @Composable
+private fun StackDiscardDialog(live: Boolean, enabled: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(onDismissRequest = onCancel,
+        title = { Text(stringResource(if (live) R.string.stack_reset else R.string.stack_discard_title)) },
+        text = { Text(stringResource(if (live) R.string.stack_discard_live else R.string.stack_discard_offline)) },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = enabled) { Text(stringResource(R.string.media_edit_discard)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } })
+}
+
+private val LiveStackState.atCaptureLimit get() = phase == LiveStackPhase.PAUSED &&
+    reason == LiveStackSession.CAPTURE_LIMIT_REASON
+
+@Composable
+private fun LiveLimitActions(vm: CameraViewModel, state: LiveStackState) {
+    val limit by vm.recordLimit.collectAsStateWithPageLifecycle()
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.indigo.mobileobservatory.ui.components.RecordLimitSelector(limit, vm::setRecordLimit,
+            state.accepted.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), state.exposureSeconds,
+            limitPaused = false, onContinueWithoutLimit = vm::continueLiveStackAfterCaptureLimit) { open ->
+            OutlinedButton(onClick = open) { Text(stringResource(R.string.stack_change_limit)) }
+        }
+        Button(onClick = vm::continueLiveStackAfterCaptureLimit) { Text(stringResource(R.string.capture_limit_continue)) }
+    }
+}
+
+@Composable
 private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showStack: Boolean, target: StackTarget, onCamera: () -> Unit) {
+    var confirmReset by remember(state.generation) { mutableStateOf(false) }
+    if (confirmReset) StackDiscardDialog(live = true, enabled = true,
+        onCancel = { confirmReset = false }, onConfirm = { confirmReset = false; vm.stacking.resetLive() })
     var roiPlanner by rememberSaveable { mutableStateOf(false) }
     if (roiPlanner) com.indigo.mobileobservatory.ui.components.StackRoiDialog(vm) { roiPlanner = false }
     val c = vm.stacking
@@ -351,13 +388,14 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                 )
                 Text(
                     text = when {
+                        state.atCaptureLimit -> stringResource(R.string.capture_limit_paused_hint)
                         readiness != null -> stackMessage(readiness!!)
                         state.phase == LiveStackPhase.RUNNING -> stackLivePhase(state.phase)
                         else -> stringResource(R.string.stack_eaa_ready)
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
+                    color = if (blocked && !state.atCaptureLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    maxLines = if (state.atCaptureLimit) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -369,6 +407,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                 overflow = TextOverflow.Ellipsis
             )
         }
+        if (state.atCaptureLimit) LiveLimitActions(vm, state)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             when (state.phase) {
                 LiveStackPhase.EMPTY -> Button(onClick = vm::startLiveStack, enabled = !blocked && !calibration.busy,
@@ -381,7 +420,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                     Icon(Icons.Default.Pause, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.stack_pause), maxLines = 1)
                 }
-                LiveStackPhase.PAUSED -> Button(onClick = vm::startLiveStack,
+                LiveStackPhase.PAUSED -> if (!state.atCaptureLimit) Button(onClick = vm::startLiveStack,
                     modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.stack_resume), maxLines = 1)
@@ -392,7 +431,9 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                 label = { Text(stringResource(R.string.stack_single), maxLines = 1, overflow = TextOverflow.Ellipsis) })
             FilterChip(selected = showStack, onClick = { if (!showStack) c.toggleLiveDisplay() },
                 label = { Text(stringResource(R.string.stack_accumulated), maxLines = 1, overflow = TextOverflow.Ellipsis) })
-            if (state.phase != LiveStackPhase.EMPTY) OutlinedButton(onClick = c::resetLive,
+            if (state.phase != LiveStackPhase.EMPTY) OutlinedButton(onClick = {
+                if (state.accepted > 0 || c.hasResult(StackMode.LIVE)) confirmReset = true else c.resetLive()
+            },
                 modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text(stringResource(R.string.stack_reset), maxLines = 1)
             }
@@ -403,7 +444,9 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
         }
     }
     if (details) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+        // The surrounding control panel scrolls. A second vertical viewport here
+        // can leave an enabled action below the outer clip after scrolling to it.
+        Column(Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(if (target == StackTarget.PLANETARY) R.string.stack_live_planetary_intro else R.string.stack_eaa_intro),
                 style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -441,7 +484,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                 style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(R.string.stack_perf, state.processingMs, state.javaPeakBytes / 1048576,
                 state.nativePeakBytes / 1048576), style = MaterialTheme.typography.bodySmall)
-            if (state.reason.isNotEmpty()) Text(
+            if (state.reason.isNotEmpty() && !state.atCaptureLimit) Text(
                 if (state.reason == com.indigo.mobileobservatory.stacking.LiveStackSession.CAPTURE_LIMIT_REASON)
                     stringResource(R.string.capture_limit_paused_hint)
                 else stackMessage(state.reason),
@@ -454,12 +497,6 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
             }
             if (state.phase == LiveStackPhase.RESET_REQUIRED && state.reason != "REFERENCE_RESTART_REQUIRED")
                 Text(stringResource(R.string.stack_reset_required))
-            if (state.phase == LiveStackPhase.PAUSED &&
-                state.reason == com.indigo.mobileobservatory.stacking.LiveStackSession.CAPTURE_LIMIT_REASON) {
-                TextButton(onClick = vm::continueLiveStackAfterCaptureLimit) {
-                    Text(stringResource(R.string.capture_limit_continue))
-                }
-            }
         }
     }
 }
@@ -468,6 +505,14 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
  * controls needed from the full-screen work area. */
 @Composable
 private fun LiveStackDock(vm: CameraViewModel, state: LiveStackState, showStack: Boolean) {
+    if (state.atCaptureLimit) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            Text(stringResource(R.string.capture_limit_paused_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary)
+            LiveLimitActions(vm, state)
+        }
+        return
+    }
     val c = vm.stacking
     Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -494,7 +539,7 @@ private fun LiveStackDock(vm: CameraViewModel, state: LiveStackState, showStack:
 @Composable
 private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState, drawn: PixelRoi?, target: StackTarget,
     onChoose: () -> Unit, onBrowse: () -> Unit, calibrationEntry: @Composable () -> Unit, onRegionChange: (PixelRoi?) -> Unit,
-    onStaleChange: (Boolean) -> Unit, onDrawRoi: () -> Unit) {
+    onStaleChange: (Boolean) -> Unit, confirmDiscard: (() -> Unit) -> Unit, onDrawRoi: () -> Unit) {
     val sourcePreview by c.sourcePreview.collectAsStateWithPageLifecycle()
     val live by c.live.state.collectAsStateWithPageLifecycle()
     val algorithm by c.demosaicAlgorithm.collectAsStateWithPageLifecycle()
@@ -511,19 +556,26 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
     var exactRange by rememberSaveable(source?.identity) { mutableStateOf(false) }
     var percent by rememberSaveable { mutableStateOf("25") }
     var count by rememberSaveable { mutableStateOf("") }
-    var analyzedConfig by rememberSaveable { mutableStateOf("") }
-    val currentConfig = "$roiX,$roiY,$roiW,$roiH,$local,$softwareBin,${source?.identity},${c.endianConvention},${c.sampleAlignment},$algorithm,$interpretation"
+    val result = task.resultInputs
     val region = source?.let { runCatching { PixelRoi(roiX.toInt(), roiY.toInt(), roiW.toInt(), roiH.toInt()).checked(it.width, it.height) }.getOrNull() }
+    val currentConfig = if (source == null || region == null) null else OfflineStackInputs(
+        source.identity, region, softwareBin, calibration.selectedIds,
+        local.takeIf { target == StackTarget.PLANETARY })
+    val selection = if (target == StackTarget.PLANETARY) {
+        val p = percent.toDoubleOrNull()
+        val n = count.toLongOrNull()
+        if (p != null && p.isFinite() && p > 0 && p <= 100 && (count.isBlank() || (n != null && n > 0)))
+            PlanetarySelection(p, n) else null
+    } else null
     val plan = region?.let { c.offlinePlan(it, softwareBin) }
     val fits = source?.fitsFiles?.isNotEmpty() == true
     val systemBudget = c.planningSystemBudget
     val issue = plan?.issue(c.memoryBudgetBytes, systemBudget)
     LaunchedEffect(region, source?.identity) { onRegionChange(region) }
     LaunchedEffect(drawn) { drawn?.let { roiX = it.left.toString(); roiY = it.top.toString(); roiW = it.width.toString(); roiH = it.height.toString() } }
-    // The finished product belongs to analyzedConfig. Any later edit of the region, Bin or
-    // alignment switch leaves that image answering settings it was not produced with.
-    LaunchedEffect(analyzedConfig, currentConfig) {
-        onStaleChange(c.hasResult(StackMode.PLANETARY) && analyzedConfig.isNotEmpty() && analyzedConfig != currentConfig)
+    SideEffect {
+        onStaleChange(result != null && c.hasResult(StackMode.PLANETARY) &&
+            result != currentConfig?.copy(selection = selection))
     }
     if (live.phase != LiveStackPhase.EMPTY) {
         Text(stackMessage("reset_live_first"), color = MaterialTheme.colorScheme.tertiary)
@@ -573,16 +625,17 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
             Text(stringResource(R.string.stack_cfa_effective, layoutLabel, source.headerColorId),
                 style = MaterialTheme.typography.bodySmall)
             Text(stringResource(R.string.stack_decode_hint), style = MaterialTheme.typography.bodySmall)
+            val canDecode = !task.busy && !calibration.busy && !rendering && live.phase == LiveStackPhase.EMPTY
             SerEndianConvention.values().forEach { convention ->
-                FilterChip(selected = c.endianConvention == convention, enabled = !task.busy,
-                    onClick = { c.setDecodeOptions(convention, c.sampleAlignment) },
+                FilterChip(selected = c.endianConvention == convention, enabled = canDecode,
+                    onClick = { if (convention != c.endianConvention) confirmDiscard { c.setDecodeOptions(convention, c.sampleAlignment) } },
                     label = { Text(stringResource(if (convention == SerEndianConvention.COMPATIBILITY) R.string.stack_endian_compat else R.string.stack_endian_spec)) })
             }
             Text(stringResource(R.string.stack_alignment))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(SampleAlignment.RIGHT, SampleAlignment.LEFT).forEach { alignment ->
-                    FilterChip(selected = c.sampleAlignment == alignment, enabled = !task.busy,
-                        onClick = { c.setDecodeOptions(c.endianConvention, alignment) },
+                    FilterChip(selected = c.sampleAlignment == alignment, enabled = canDecode,
+                        onClick = { if (alignment != c.sampleAlignment) confirmDiscard { c.setDecodeOptions(c.endianConvention, alignment) } },
                         label = { Text(stringResource(when (alignment) { SampleAlignment.AUTO -> R.string.stack_auto; SampleAlignment.RIGHT -> R.string.stack_right; SampleAlignment.LEFT -> R.string.stack_left })) })
                 }
             }
@@ -657,8 +710,7 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
         if (target == StackTarget.PLANETARY) {
         SwitchLine(R.string.stack_local_alignment, local, !task.busy) { local = it }
         Button(onClick = {
-            val roi = runCatching { PixelRoi(roiX.toInt(), roiY.toInt(), roiW.toInt(), roiH.toInt()).checked(source.width, source.height) }.getOrNull()
-            if (roi == null) c.report("invalid_roi") else { analyzedConfig = currentConfig; c.analyze(roi, local, softwareBin) }
+            if (region == null) c.report("invalid_roi") else c.analyze(region, local, softwareBin)
         }, enabled = !task.busy && region != null && issue == null && !calibration.busy,
             modifier = Modifier.fillMaxWidth().testTag("offline-analyze")) { Text(stringResource(R.string.stack_analyze)) }
         if (task.histogram.isNotEmpty()) {
@@ -675,11 +727,9 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
             }
             Text(stringResource(R.string.stack_selection_hint), style = MaterialTheme.typography.bodySmall)
             Button(onClick = {
-                val p = percent.toDoubleOrNull()
-                val n = if (count.isBlank()) null else count.toLongOrNull()
-                if (p == null || !p.isFinite() || p <= 0 || p > 100 || (count.isNotBlank() && (n == null || n <= 0))) c.report("invalid_selection")
-                else c.stack(PlanetarySelection(p, n))
-            }, enabled = !task.busy && !calibration.busy && analyzedConfig == currentConfig, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_align)) }
+                if (selection == null) c.report("invalid_selection") else c.stack(selection)
+            }, enabled = !task.busy && !calibration.busy && currentConfig != null &&
+                task.analysisInputs == currentConfig, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_align)) }
         }
         task.stats?.let { stats ->
             Text(stringResource(R.string.stack_offline_stats, stats.selectedFrames, stats.stackedFrames, stats.alignmentPoints,
@@ -716,7 +766,7 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
                     stats.rejectionCounts.entries.map { "${stackMessage(it.key.name)}: ${it.value}" }.joinToString()), style = MaterialTheme.typography.bodySmall)
             }
         }
-        OutlinedButton(onClick = { c.clearPlanetary() }, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_clear_offline)) }
+        OutlinedButton(onClick = { confirmDiscard { c.clearPlanetary() } }, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_clear_offline)) }
     }
 }
 

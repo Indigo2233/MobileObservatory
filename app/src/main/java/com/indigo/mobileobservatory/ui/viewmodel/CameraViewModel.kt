@@ -3493,21 +3493,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Removes the limit, then resumes the paused live stack without discarding its result. */
     fun continueLiveStackAfterCaptureLimit() {
-        val key = currentStackKey() ?: return
-        FileLogger.i(TAG, "Continue live stack without capture limit accepted=${stacking.live.state.value.accepted}")
+        val session = stacking.live.state.value
+        if (session.phase != LiveStackPhase.PAUSED || session.reason != LiveStackSession.CAPTURE_LIMIT_REASON) return
         setRecordLimit(RecordLimit(RecordLimitType.NONE, 0))
-        stacking.live.resume(key)
+        startLiveStack()
     }
 
     private fun updateLiveStackCaptureLimit(limit: RecordLimit) {
         stacking.live.updateCaptureLimit(recordingLimitForLiveStack(limit))
-        if (limit.type == RecordLimitType.NONE) {
-            val session = stacking.live.state.value
-            if (session.phase == LiveStackPhase.PAUSED &&
-                session.reason == LiveStackSession.CAPTURE_LIMIT_REASON) {
-                stacking.live.resume(session.key ?: return)
-            }
-        }
     }
 
     private fun recordingLimitForLiveStack(limit: RecordLimit): LiveCaptureLimit? = when (limit.type) {

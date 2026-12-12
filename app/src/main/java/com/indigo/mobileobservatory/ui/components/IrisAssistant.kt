@@ -73,7 +73,8 @@ internal fun IrisAssistantOverlay(
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { IrisConfigStore.get(context) }
-    val library = remember(context, tools) { IrisTopicStore(context, tools) }
+    val revision by store.connectionRevision.collectAsState()
+    val library = remember(context, tools, revision) { IrisTopicStore(context, tools) }
     var topics by remember(library) { mutableStateOf<IrisTopics?>(null) }
     DisposableEffect(library) {
         val detach = library.observeReceipts({ topics }, { topics = it })
@@ -91,7 +92,7 @@ internal fun IrisAssistantOverlay(
     var hiddenForCapture by remember(tools) { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var generation by remember(tools) { mutableIntStateOf(0) }
     var errorRes by remember(tools) { mutableIntStateOf(0) }
-    var config by remember(tools) { mutableStateOf<IrisConfig?>(null) }
+    var config by remember(library) { mutableStateOf<IrisConfig?>(null) }
     var legacyChecked by remember(tools) { mutableStateOf(false) }
     var legacyRetry by remember(tools) { mutableIntStateOf(0) }
     var legacyReadFailed by remember(tools) { mutableStateOf(false) }
@@ -133,7 +134,7 @@ internal fun IrisAssistantOverlay(
         pendingQuestion = null
     }
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(expanded, tools, owner) {
+    DisposableEffect(expanded, library, owner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 cancelRequest()
@@ -148,12 +149,12 @@ internal fun IrisAssistantOverlay(
             showTopics = false
         }
     }
-    LaunchedEffect(expanded, tools) {
+    LaunchedEffect(expanded, library) {
         config = null
         if (expanded && store.enabled.value) {
             try {
                 val connection = withContext(Dispatchers.IO) { store.load() }
-                if (connection != null && topics == null) topics = library.loadAsync()
+                if (connection != null && topics == null) topics = library.loadAsync().forEndpoint(connection.historyScope)
                 config = connection
                 if (config == null) errorRes = R.string.iris_store_failed
             } catch (c: CancellationException) { throw c }
@@ -236,11 +237,20 @@ internal fun IrisAssistantOverlay(
         saveTopics()
         showTopics = false
     }
-    fun send(raw: String) {
+    var confirmTransfer by remember(topic?.id, config, expanded) { mutableStateOf<String?>(null) }
+    fun send(raw: String, approved: Boolean = false) {
         val question = raw.trim().take(2000)
         val settings = config ?: return
         if (topic == null || topics?.activeId != topic.id) return
-        if (question.isBlank() || request != null || !store.enabled.value) return
+        if (question.isBlank() || request != null || !store.enabled.value || revision != store.connectionRevision.value) return
+        if (topic.endpointScope != settings.historyScope) {
+            if (!approved) {
+                confirmTransfer = question
+                return
+            }
+            topics = topics?.bindActive(settings.historyScope)
+            saveTopics()
+        }
         val current = ++generation
         val replacing = editing != null
         if (!replacing) {
@@ -261,17 +271,18 @@ internal fun IrisAssistantOverlay(
             var savedDraft: IrisDraft? = null
             var hasReceipt = false
             var expectedTurns = topic.turns
-            fun stillHere() = store.enabled.value && generation == current && topics?.activeId == topic.id
+            fun stillHere() = store.enabled.value && revision == store.connectionRevision.value &&
+                generation == current && topics?.activeId == topic.id
             suspend fun shareCurrentWorkspace(): String? {
                 if (!stillHere() || latestCapture == null) return null
                 val decision = CompletableDeferred<Boolean>()
                 shareDecision = decision
-                val approved = try {
+                val shareApproved = try {
                     decision.await()
                 } finally {
                     if (shareDecision === decision) shareDecision = null
                 }
-                if (!approved || !stillHere()) return null
+                if (!shareApproved || !stillHere()) return null
                 val hidden = CompletableDeferred<Unit>()
                 hiddenForCapture = hidden
                 return try {
@@ -305,7 +316,7 @@ internal fun IrisAssistantOverlay(
                 val share: (suspend () -> String?)? = if (captureScreen != null) ::shareCurrentWorkspace else null
                 val answer = IrisService.reply(context, settings, history, pageState, localTools, share) { name, args ->
                     ensureActive()
-                    if (!store.enabled.value || generation != current) throw CancellationException()
+                    if (!stillHere()) throw CancellationException()
                     val result = tools.call(name, args, topicId = topic.id, previousDraft = previousDraft) { committed ->
                         // A completed native write belongs to its sender even if they just changed topics.
                         previousDraft = committed
@@ -314,7 +325,7 @@ internal fun IrisAssistantOverlay(
                         hasReceipt = true
                     }
                     ensureActive()
-                    if (!store.enabled.value || generation != current) throw CancellationException()
+                    if (!stillHere()) throw CancellationException()
                     cards += result.actions
                     result.output
                 }
@@ -350,14 +361,26 @@ internal fun IrisAssistantOverlay(
         }
         return
     }
+    confirmTransfer?.let { question ->
+        AlertDialog(
+            onDismissRequest = { confirmTransfer = null },
+            title = { Text(stringResource(R.string.iris_transfer_title)) },
+            text = { Text(stringResource(R.string.iris_transfer_body, config?.requestUrl()?.authority.orEmpty())) },
+            confirmButton = { TextButton(onClick = {
+                confirmTransfer = null
+                send(question, approved = true)
+            }, modifier = Modifier.testTag("iris-transfer-confirm")) { Text(stringResource(R.string.iris_transfer_send)) } },
+            dismissButton = { TextButton(onClick = { confirmTransfer = null }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
     if (showTopics) topics?.let { state ->
         IrisTopicChooser(state, onSelect = { id -> topics?.select(id)?.let(::switchTopic) },
-            onNew = { topics?.newTopic()?.let(::switchTopic) },
+            onNew = { topics?.newTopic(config?.historyScope)?.let(::switchTopic) },
             onRename = { id, name ->
                 topics = topics?.rename(id, name)
                 saveTopics()
             },
-            onDelete = { id -> topics?.delete(id)?.let(::switchTopic) }, onDismiss = { showTopics = false })
+            onDelete = { id -> config?.let { topics?.delete(id)?.forEndpoint(it.historyScope)?.let(::switchTopic) } }, onDismiss = { showTopics = false })
     }
     val window = LocalView.current.rootView
     var spaceBelowWorkspace by remember(window) { mutableIntStateOf(0) }

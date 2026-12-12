@@ -33,6 +33,11 @@ class UnifiedStackWorkflowInstrumentedTest {
             phase(coordinator, StackTaskPhase.READY)
             main { coordinator.stackDeepSky() }
             phase(coordinator, StackTaskPhase.COMPLETE)
+            val inputs = coordinator.task.value.resultInputs!!
+            assertEquals(PixelRoi(0, 0, width, height), inputs.region)
+            assertEquals(1, inputs.softwareBin)
+            assertTrue(inputs.calibrationIds.isEmpty())
+            assertNull(inputs.localAlignment)
             val stats = coordinator.task.value.deepSkyStats!!
             assertNull(coordinator.task.value.stats)
             assertEquals(3, stats.stack.accepted)
@@ -155,6 +160,7 @@ class UnifiedStackWorkflowInstrumentedTest {
             phase(coordinator, StackTaskPhase.READY)
             main { coordinator.stackDeepSky() }
             phase(coordinator, StackTaskPhase.COMPLETE)
+            assertEquals(mapOf(CalibrationType.BIAS to master.id), coordinator.task.value.resultInputs!!.calibrationIds)
             assertEquals(.75, coordinator.task.value.deepSkyStats!!.stack.exposureSeconds, 0.0)
             assertEquals(0L, coordinator.task.value.deepSkyStats!!.unknownExposureFrames)
             settle(coordinator)
@@ -235,6 +241,36 @@ class UnifiedStackWorkflowInstrumentedTest {
             main { coordinator.open(StackMode.LIVE) }
             assertEquals("The original live workspace adopts its saved automatic recipe", savedRecipe, coordinator.processing.value)
             assertNull(coordinator.targetChangeBlockedReason(StackMode.PLANETARY))
+        }
+    }
+
+    @Test fun choosingCurrentSerDecodePreservesAnalysisAndProduct() = runBlocking {
+        workspace { coordinator, folder, _ ->
+            val file = recording(folder, 3)
+            main { coordinator.open(StackMode.PLANETARY, file) }
+            phase(coordinator, StackTaskPhase.READY)
+            main { coordinator.analyze(null, false) }
+            phase(coordinator, StackTaskPhase.ANALYZED)
+            settle(coordinator)
+            val analyzed = coordinator.task.value.analysisInputs!!
+            assertEquals(false, analyzed.localAlignment)
+            val selection = PlanetarySelection(50.0)
+            main { coordinator.stack(selection) }
+            phase(coordinator, StackTaskPhase.COMPLETE)
+            settle(coordinator)
+            val completed = coordinator.task.value
+            assertEquals(analyzed.copy(selection = selection), completed.resultInputs)
+            main { coordinator.setDecodeOptions(coordinator.endianConvention, coordinator.sampleAlignment) }
+            settle(coordinator)
+            assertSame(completed, coordinator.task.value)
+            assertTrue(coordinator.hasResult(StackMode.PLANETARY))
+            val next = if (coordinator.sampleAlignment == SampleAlignment.LEFT) SampleAlignment.RIGHT else SampleAlignment.LEFT
+            main { coordinator.setDecodeOptions(coordinator.endianConvention, next) }
+            phase(coordinator, StackTaskPhase.READY)
+            assertNull(coordinator.task.value.resultInputs)
+            assertNull(coordinator.task.value.analysisInputs)
+            assertFalse(coordinator.hasResult(StackMode.PLANETARY))
+            assertTrue(file.exists())
         }
     }
 

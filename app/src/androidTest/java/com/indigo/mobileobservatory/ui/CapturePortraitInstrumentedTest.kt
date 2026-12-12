@@ -315,6 +315,16 @@ class CapturePortraitInstrumentedTest {
                 "\nshutter ${shutter.getUnclippedBoundsInRoot()}\nrecord ${record.getUnclippedBoundsInRoot()}")
         }
         portrait()
+        if (scale >= 2f) {
+            val value = compose.onNode(hasText("500ms") and hasAnyAncestor(hasTestTag("capture-exposure")),
+                useUnmergedTree = true).assertIsDisplayed()
+            val layouts = mutableListOf<TextLayoutResult>()
+            value.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(1, layout.lineCount)
+            assertFalse("Truncated portrait exposure", layout.hasVisualOverflow || layout.isLineEllipsized(0))
+            assertTrue(value.fetchSemanticsNode().boundsInRoot.height + 1 >= layout.size.height)
+        }
         evidence("$prefix-portrait")
         rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
         compose.waitUntil(5000) { compose.onAllNodesWithTag("landscape-capture-dock").fetchSemanticsNodes().any {
@@ -322,7 +332,36 @@ class CapturePortraitInstrumentedTest {
         } }
         landscape(true)
         if (scale >= 2f) {
-            val videoFormat = compose.onNode(hasText(app.getString(R.string.capture_video_label)) and
+            val panel = bounds("capture-parameter-panel")
+            fun assertComplete(node: SemanticsNodeInteraction, value: String) {
+                node.assertIsDisplayed().assertTextContains(value)
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val layout = layouts.single { it.layoutInput.text.text == value }
+                assertFalse("Clipped $value", layout.hasVisualOverflow || layout.isLineEllipsized(0))
+                val visible = node.fetchSemanticsNode().boundsInRoot
+                assertTrue("Partially visible $value", visible.height + 1 >= layout.size.height &&
+                    visible.width + 1 >= layout.size.width)
+            }
+            if (panel.width >= 280.dp && app.getString(R.string.section_info).length == 2) {
+                val label = app.getString(R.string.section_info)
+                assertComplete(compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("capture-parameter-panel")),
+                    useUnmergedTree = true), label)
+            }
+            val rail = bounds("observatory-nav-rail")
+            if (rail.height >= 336.dp && app.getString(R.string.cockpit_tab_tools).length == 2) {
+                assertTrue(bounds("workspace-TOOLS").bottom <= rail.bottom)
+            }
+            val exposure = compose.onNodeWithTag("exposure_input")
+            assertComplete(exposure, "500ms")
+            assertComplete(compose.onNodeWithText("100%", useUnmergedTree = true), "100%")
+            assertTrue(exposure.getUnclippedBoundsInRoot().bottom <= panel.bottom)
+            listOf("JPG", "MP4").forEach { format ->
+                assertComplete(compose.onNode(hasText(format) and hasAnyAncestor(hasTestTag("landscape-capture-dock")),
+                    useUnmergedTree = true), format)
+            }
+            assertComplete(compose.onNodeWithTag("gain_input").performScrollTo(), "100")
+            val videoFormat = compose.onNode(hasContentDescription(app.getString(R.string.capture_motion_format)) and
                 hasAnyAncestor(hasTestTag("landscape-capture-dock")))
             videoFormat.performScrollTo().assertIsDisplayed().performClick()
             compose.onNodeWithText("PSER").assertIsDisplayed()
@@ -414,6 +453,35 @@ class CapturePortraitInstrumentedTest {
         systemBack()
         compose.waitUntil(3_000) { compose.onAllNodesWithTag("capture-settings-sheet").fetchSemanticsNodes().isEmpty() }
         assertFalse(vm.isRecording.value)
+    }
+
+    @Test fun explicitVisitCameraFromTargetsOrRecordingReturnsToItsCaller() {
+        startDemo()
+        fun visitPreview() {
+            compose.onNodeWithContentDescription("${app.getString(R.string.camera)} status").performScrollTo().performClick()
+            compose.onNodeWithText(app.getString(R.string.wf_device_open_capture)).performScrollTo().performClick()
+            compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
+            compose.onNodeWithTag("capture-preview").assertIsDisplayed()
+        }
+        compose.onNodeWithTag("record-target-selector").performClick()
+        val targets = compose.onNodeWithText(app.getString(R.string.target_library_all_deep_sky))
+        compose.onNodeWithTag("workspace-CAPTURE").performClick()
+        targets.assertIsDisplayed()
+        visitPreview()
+        systemBack()
+        targets.assertIsDisplayed()
+        systemBack()
+        compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).performClick()
+        compose.waitUntil(5_000) { vm.recordingFrameCount.value >= 3 }
+        compose.onNodeWithTag("workspace-TOOLS").performClick()
+        visitPreview()
+        assertTrue(vm.isRecording.value)
+        systemBack()
+        compose.onNodeWithTag("workspace-TOOLS").assertIsSelected()
+        assertTrue(vm.isRecording.value)
+        compose.onNodeWithTag("workspace-CAPTURE").performClick()
+        compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).performClick()
+        compose.waitUntil(5_000) { !vm.isRecording.value }
     }
 
     @Test fun formatAndLimitMenusReturnToCaptureWithSystemBack() {

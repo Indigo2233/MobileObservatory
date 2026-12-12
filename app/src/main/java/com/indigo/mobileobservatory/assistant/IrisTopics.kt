@@ -55,7 +55,8 @@ internal data class IrisTopic(
     val input: String = "",
     val customTitle: String? = null,
     val earlierDraft: IrisDraft? = null,
-    val editingInput: String? = null
+    val editingInput: String? = null,
+    val endpointScope: String? = null
 ) {
     val title: String get() = customTitle ?: firstQuestion.singleLine().capTitle()
     val lastQuestion: String? get() = turns.getOrNull(turns.size - 2)?.message?.text
@@ -77,9 +78,19 @@ internal data class IrisTopics(
     val active: IrisTopic get() = items.first { it.id == activeId }
     val canCreate: Boolean get() = items.size < MAX_TOPICS
 
-    fun newTopic(): IrisTopics {
+    /** An old unscoped conversation can be read locally, but never sent without consent. */
+    fun forEndpoint(scope: String): IrisTopics {
+        if (active.endpointScope == scope) return this
+        items.firstOrNull { it.endpointScope == scope }?.let { return select(it.id) }
+        if (active == IrisTopic(id = active.id)) return bindActive(scope)
+        return newTopic(scope)
+    }
+
+    fun bindActive(scope: String) = replaceTopic(active.copy(endpointScope = scope))
+
+    fun newTopic(scope: String? = active.endpointScope): IrisTopics {
         if (!canCreate) return this
-        val topic = IrisTopic()
+        val topic = IrisTopic(endpointScope = scope)
         return IrisTopics(listOf(topic) + items, topic.id)
     }
 
@@ -279,6 +290,7 @@ internal fun encodeTopics(topics: IrisTopics, apiKey: String): JSONObject {
         val customTitle = topic.customTitle?.forDisk(MAX_INPUT, apiKey)?.capTitle()
         entries.put(JSONObject().put("id", topic.id).put("firstQuestion", topic.firstQuestion.forDisk(MAX_INPUT, apiKey))
             .put("customTitle", customTitle)
+            .put("endpointScope", topic.endpointScope)
             .put("earlierDraft", topic.earlierDraft?.forDisk(apiKey))
             .put("editingInput", topic.editingInput?.forDisk(MAX_INPUT, apiKey))
             .put("input", topic.input.forDisk(MAX_INPUT, apiKey)).put("exchanges", encodeExchanges(topic.turns, apiKey)))
@@ -312,7 +324,8 @@ internal fun decodeTopics(data: JSONObject, restoreAction: (String) -> IrisActio
         val customTitle = (row.opt("customTitle") as? String)?.let(::normalizedIrisTopicName)
         val editingInput = if (turns.isEmpty()) null else (row.opt("editingInput") as? String)?.take(MAX_INPUT)
         IrisTopic(id, row.getString("firstQuestion").take(MAX_INPUT), turns, row.optString("input").take(MAX_INPUT),
-            customTitle, row.optJSONObject("earlierDraft")?.let(::decodeDraftCard), editingInput)
+            customTitle, row.optJSONObject("earlierDraft")?.let(::decodeDraftCard), editingInput,
+            (row.opt("endpointScope") as? String)?.takeIf { it.length == 64 })
     }
     val active = data.getString("active")
     if (topics.distinctBy { it.id }.size != topics.size || topics.none { it.id == active }) throw IOException("Invalid topic index")

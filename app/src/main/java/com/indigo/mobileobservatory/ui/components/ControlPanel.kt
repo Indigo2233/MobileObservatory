@@ -186,8 +186,9 @@ fun ControlPanel(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // ── Always-visible readouts: tap a value to jump to its section ───────
-        if (!captureSettingsOnly) PanelQuickStrip(
+        // Capture already has editable readouts. Avoid duplicating them above the slider.
+        if (!captureSettingsOnly && activeSection != ControlPanelSection.CAPTURE &&
+            LocalDensity.current.fontScale <= 1.2f) PanelQuickStrip(
             fps = fps,
             exposureUs = exposureUs,
             gain = gain,
@@ -1367,6 +1368,7 @@ internal fun controlPanelSections(
 }
 
 /** Always-visible readout strip; tapping a value jumps to its section. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PanelQuickStrip(
     fps: Float,
@@ -1383,20 +1385,19 @@ private fun PanelQuickStrip(
         shape = RoundedCornerShape(dimens.radiusMedium),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        // Wrap complete label/value groups rather than clipping a digit in a weighted cell.
+        FlowRow(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             QuickCell(
                 label = stringResource(R.string.exposure),
                 value = ImageUtils.formatExposure(exposureUs),
-                modifier = Modifier.weight(1f),
                 onClick = { onJumpTo(ControlPanelSection.CAPTURE) }
             )
             QuickCell(
                 label = stringResource(R.string.gain),
                 value = "%.0f".format(gain),
-                modifier = Modifier.weight(1f),
                 onClick = { onJumpTo(ControlPanelSection.CAPTURE) }
             )
             QuickCell(
@@ -1407,13 +1408,11 @@ private fun PanelQuickStrip(
                     "—"
                 },
                 detail = if (coolerOn) "→ %.1f°C".format(targetTempTenths / 10f) else null,
-                modifier = Modifier.weight(1.2f),
                 onClick = { onJumpTo(ControlPanelSection.DEVICE) }
             )
             QuickCell(
                 label = stringResource(R.string.fps_label_short),
                 value = "%.1f".format(fps),
-                modifier = Modifier.weight(0.8f),
                 onClick = null
             )
         }
@@ -1465,6 +1464,7 @@ private fun PanelSectionTabs(
     active: ControlPanelSection,
     onSelect: (ControlPanelSection) -> Unit
 ) {
+    val sidePadding = if (LocalDensity.current.fontScale > 1.3f) 6.dp else 14.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1478,11 +1478,11 @@ private fun PanelSectionTabs(
                 else MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
-                    .height(40.dp)
+                    .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
                     .clickable { onSelect(section) }
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = sidePadding, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

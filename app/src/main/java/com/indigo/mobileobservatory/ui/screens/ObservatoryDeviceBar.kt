@@ -8,7 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -41,33 +41,42 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
     val guideRunning by viewModel.guideRunning.collectAsStateWithPageLifecycle()
     val cameraConnected = connectionState is ConnectionState.Connected
     val mountConnected =
-        mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
+        mountConnectionState is MountConnectionState.Connected
     val cameraPillValue = when {
+        connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Enumerating -> stringResource(R.string.connecting)
+        connectionState is ConnectionState.Error -> stringResource(R.string.error)
         isRecording -> "REC ${recordingFrameCount}"
         cameraConnected -> "%.1f fps".format(fps)
         else -> null
     }
     val cameraPillCode = when {
+        connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Enumerating -> DeviceStatusCode.CONNECTING
+        connectionState is ConnectionState.Error -> DeviceStatusCode.ERROR
         !cameraConnected -> DeviceStatusCode.OFF
         isRecording -> DeviceStatusCode.ACTIVE
         else -> DeviceStatusCode.READY
     }
     val mountPillValue = when {
+        mountConnectionState is MountConnectionState.Connecting -> stringResource(R.string.connecting)
+        mountConnectionState is MountConnectionState.Error -> stringResource(R.string.error)
         !mountConnected -> null
-        globalMountMotionState.showsGlobalStop -> stringResource(R.string.stop)
+        globalMountMotionState.showsGlobalStop -> stringResource(R.string.moving_suffix).trim()
         mountTrackingEnabled == true -> stringResource(R.string.tracking)
         mountTrackingEnabled == false -> stringResource(R.string.tracking_stopped)
         else -> stringResource(R.string.tracking_unknown)
     }
     val mountPillCode = when {
+        mountConnectionState is MountConnectionState.Connecting -> DeviceStatusCode.CONNECTING
+        mountConnectionState is MountConnectionState.Error -> DeviceStatusCode.ERROR
         !mountConnected -> DeviceStatusCode.OFF
         globalMountMotionState.showsGlobalStop -> DeviceStatusCode.ACTIVE
         mountTrackingEnabled == true -> DeviceStatusCode.ACTIVE
         else -> DeviceStatusCode.READY
     }
     val guidePillValue = when {
+        guideConnectionState is ConnectionState.Connecting -> stringResource(R.string.connecting)
+        guideConnectionState is ConnectionState.Error -> stringResource(R.string.error)
         guideRunning -> stringResource(R.string.guiding)
-        guideConnectionState is ConnectionState.Connected -> null
         else -> null
     }
     val guidePillCode = when {

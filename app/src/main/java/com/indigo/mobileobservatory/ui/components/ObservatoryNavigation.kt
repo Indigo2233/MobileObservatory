@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -100,7 +102,7 @@ private fun BottomBarItem(
     ) {
         Box(
             modifier = Modifier
-                .size(width = 56.dp, height = 28.dp)
+                .size(width = 56.dp, height = if (LocalDensity.current.fontScale > 1.6f) 24.dp else 28.dp)
                 .background(
                     color = if (selected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
@@ -144,26 +146,31 @@ fun ObservatoryNavRail(
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier.fillMaxHeight().testTag("observatory-nav-rail")
     ) {
-        Row(Modifier.windowInsetsPadding(contentInsets)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(if (showLabels) ObservatoryTheme.dimens.railWidth else ObservatoryTheme.dimens.railWidthCompact)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                entries.forEach { entry ->
-                    RailItem(
-                        entry = entry,
-                        selected = entry.key == selectedKey,
-                        showLabel = showLabels,
-                        onClick = { onSelect(entry.key) }
-                    )
+        BoxWithConstraints(Modifier.windowInsetsPadding(contentInsets)) {
+            // Keep the last workspace on screen on short phones, including at 2× text size.
+            val tight = maxHeight < 84.dp * entries.size
+            Row {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(if (showLabels) ObservatoryTheme.dimens.railWidth else ObservatoryTheme.dimens.railWidthCompact)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = if (tight) 0.dp else 8.dp),
+                    verticalArrangement = if (tight) Arrangement.SpaceEvenly else Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    entries.forEach { entry ->
+                        RailItem(
+                            entry = entry,
+                            selected = entry.key == selectedKey,
+                            showLabel = showLabels,
+                            tight = tight,
+                            onClick = { onSelect(entry.key) }
+                        )
+                    }
                 }
+                DividerLine(vertical = true)
             }
-            DividerLine(vertical = true)
         }
     }
 }
@@ -171,6 +178,7 @@ fun ObservatoryNavRail(
 @Composable
 private fun RailItem(
     entry: ObservatoryNavEntry,
+    tight: Boolean,
     selected: Boolean,
     showLabel: Boolean,
     onClick: () -> Unit,
@@ -183,13 +191,15 @@ private fun RailItem(
             .clickable(role = Role.Tab) { onClick() }
             .testTag("workspace-${entry.key}")
             .semantics { contentDescription = entry.contentDescription; this.selected = selected }
-            .padding(vertical = 6.dp),
+            .padding(vertical = if (tight) 0.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(width = if (showLabel) 48.dp else 44.dp, height = 30.dp)
+                .size(width = if (showLabel) 48.dp else 44.dp,
+                    // CJK glyph metrics can exceed the requested line height at 200%.
+                    height = if (tight && showLabel) 26.dp else 30.dp)
                 .background(
                     color = if (selected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
@@ -210,7 +220,7 @@ private fun RailItem(
                 text = entry.label,
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 13.sp,
-                lineHeight = 18.sp,
+                lineHeight = if (tight) 16.sp else 18.sp,
                 color = if (selected) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

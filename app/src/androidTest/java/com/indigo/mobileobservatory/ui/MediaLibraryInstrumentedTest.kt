@@ -3,7 +3,15 @@ package com.indigo.mobileobservatory.ui
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Density
+import androidx.core.graphics.ColorUtils
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,6 +19,7 @@ import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.ui.screens.PlayerScreen
+import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.screens.mediaVideoViewIntent
 import java.io.File
 import java.util.UUID
@@ -106,6 +115,59 @@ class MediaLibraryInstrumentedTest {
         assertTrue(active.isFile)
     }
 
+    private fun visibleRow(name: String): Boolean = compose.onAllNodesWithText(name, useUnmergedTree = true)
+        .fetchSemanticsNodes().any { !it.boundsInRoot.isEmpty }
+
+    @Test fun libraryOwnsItsBackgroundAndMaintainsReadableRowsAcrossThemes() {
+        val folder = File(root, "captures/JPG").apply { check(mkdirs()) }
+        val files = List(6) { index ->
+            File(folder, "M42-2026-01-15-${101 + index}.jpg").apply {
+                writeBytes(ByteArray(4096))
+                check(setLastModified(1_768_500_000_000L - 60_000L * index))
+            }
+        }
+        val mode = mutableIntStateOf(0)
+        compose.setContent {
+            val theme = mode.intValue
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, if (theme == 3) 2f else 1f)) {
+                val content: @Composable () -> Unit = {
+                    PlayerScreen(File(root, "recordings"), File(root, "captures"),
+                        initialCategory = MediaCategory.PHOTOS, onBack = {})
+                }
+                if (theme == 0) MaterialTheme(content = content)
+                else MobileObservatoryTheme(redNightMode = theme == 2, content = content)
+            }
+        }
+
+        listOf("light", "dark", "red", "double").forEachIndexed { index, name ->
+            compose.runOnIdle { mode.intValue = index }
+            compose.waitUntil(15_000) { visibleRow(files.first().name) }
+            compose.onNodeWithTag("media-category-PHOTOS").assertIsSelected().assertIsDisplayed()
+            compose.onNodeWithTag("media-category-RECENT").assertIsNotSelected()
+            val resultTab = compose.onNodeWithTag("media-category-STACK_RESULTS")
+            if (index == 0 || context.resources.configuration.locales[0].language == "zh" &&
+                context.resources.configuration.screenWidthDp >= 360) resultTab.assertIsDisplayed()
+            for (node in listOf(
+                compose.onNodeWithText(files.first().name, useUnmergedTree = true),
+                compose.onNodeWithText(context.getString(R.string.media_library_title), useUnmergedTree = true),
+                compose.onNodeWithText(context.getString(R.string.media_category_photos), useUnmergedTree = true)
+            )) {
+                val ink = node.assertIsDisplayed().captureToImage().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+                val pixels = IntArray(ink.width * ink.height)
+                ink.getPixels(pixels, 0, ink.width, 0, 0, ink.width, ink.height)
+                val colors = pixels.asIterable().groupingBy { it }.eachCount()
+                val background = colors.maxBy { it.value }.key
+                val contrast = colors.filterValues { it >= 3 }.keys.maxOf { ColorUtils.calculateContrast(it, background) }
+                assertTrue("$name contrast $contrast", contrast >= 4.5)
+            }
+            val image = compose.onNodeWithTag("media-browser").captureToImage().asAndroidBitmap()
+            File(context.cacheDir, "media-browser-$name.png").outputStream().use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+    }
+
     @Test fun singleAndBatchTrashKeepTheListNearTheDeletedRows() {
         val recordings = File(root, "recordings")
         val folder = File(root, "captures/JPG").apply { check(mkdirs()) }
@@ -123,24 +185,33 @@ class MediaLibraryInstrumentedTest {
         compose.onNodeWithTag("media-file-menu-${files[16].name}").performClick()
         compose.onNodeWithText(context.getString(R.string.media_move_to_trash)).performClick()
         compose.onNodeWithTag("media-confirm-trash").performClick()
-        compose.waitUntil(10_000) {
-            !files[16].exists() && compose.onAllNodesWithText(files[16].name).fetchSemanticsNodes().isEmpty()
+        val trash = File(recordings, ".trash")
+        compose.waitUntil(10_000) { !files[16].exists() && File(trash, files[16].name).isFile }
+        // LazyColumn retains prefetched nodes, including their last bounds. Check the current
+        // data via its key index and the actual viewport, not the existence of cached text nodes.
+        fun checkAnchor(firstSurvivor: Int) {
+            compose.waitUntil(10_000) {
+                val list = compose.onNodeWithTag("media-file-list").fetchSemanticsNode().config
+                val indexOf = list[SemanticsProperties.IndexForKey]
+                val scroll = list[SemanticsProperties.VerticalScrollAxisRange].value()
+                (16 until firstSurvivor).all { indexOf(files[it].absolutePath) < 0 } &&
+                    indexOf(files[firstSurvivor].absolutePath) == 16 && scroll >= 15f && scroll < 17f
+            }
+            compose.onNodeWithText(files[firstSurvivor].name).assertIsDisplayed()
+            compose.onNodeWithTag("media-file-menu-${files[firstSurvivor].name}").assertIsDisplayed().assertIsEnabled()
         }
-        compose.onNodeWithText(files[17].name).assertIsDisplayed()
-        compose.onNodeWithText(files.first().name).assertDoesNotExist()
+        checkAnchor(17)
 
         compose.onNodeWithText(files[17].name).performTouchInput { longClick() }
         compose.onNodeWithText(files[18].name).performClick()
         compose.onNodeWithTag("media-batch-trash").performClick()
         compose.onNodeWithText(context.getString(R.string.media_move_selected, 2)).assertIsDisplayed()
         compose.onNodeWithTag("media-confirm-trash").performClick()
-        val trash = File(recordings, ".trash")
         compose.waitUntil(10_000) {
             files.slice(16..18).all { !it.exists() && File(trash, it.name).isFile } &&
                 compose.onAllNodesWithTag("media-batch-trash").fetchSemanticsNodes().isEmpty()
         }
-        compose.onNodeWithText(files[19].name).assertIsDisplayed()
-        compose.onNodeWithText(files.first().name).assertDoesNotExist()
+        checkAnchor(19)
     }
 
     @Test fun mp4UsesProviderContentUriWithReadOnlyGrantAndReadableOriginalBytes() {
