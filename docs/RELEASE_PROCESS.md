@@ -99,20 +99,14 @@ Build and sign locally using the configured maintainer and legacy credentials:
 .\Build.ps1 -Clean -Release -NonCommercial
 ```
 
-The advanced sequencer is hidden by default because it is still incomplete, so
-release APKs carry no sequence entry points:
+The advanced sequencer is part of standard release builds:
 
 ```powershell
 .\Build.ps1 -Release -NonCommercial
 ```
 
-Development builds opt in with `-ShowSequence`, which passes
-`-PsequenceEnabled=true` and restores the sequence tab, the sequence settings
-page, and the "add to sequence" actions:
-
-```powershell
-.\Build.ps1 -NonCommercial -ShowSequence
-```
+Performance builds pass `-PsequenceEnabled=false` so sequence UI work does not
+affect benchmark measurements.
 
 The build produces:
 

@@ -82,8 +82,8 @@
 # 正式签名候选包；密钥配置见 docs/RELEASE_PROCESS.md
 .\Build.ps1 -Release -NonCommercial
 
-# 序列功能默认隐藏；开发时显式打开
-.\Build.ps1 -NonCommercial -ShowSequence
+# 标准开发包包含序列功能
+.\Build.ps1 -NonCommercial
 ```
 
 产物：`bin/Installer/IndigoObservatory_android.apk`

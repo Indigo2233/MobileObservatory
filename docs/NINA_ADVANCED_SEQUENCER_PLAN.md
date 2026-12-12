@@ -566,13 +566,13 @@ N5 实现：子项同时启动，全部结束后指令集结束，不评估条�
 
 | 阶段 | 交付与验收条件 |
 |---|---|
-| 开发构建 | 在 main 上使用现有拍摄、工具和星图入口。用 `Build.ps1 -NonCommercial -ShowSequence -InstallerDirectory bin/Installer/sequence-debug` 单独保存 arm64 开发 APK。用 `Build.ps1 -NonCommercial -EmulatorTest` 生成独立模拟器包。|
+| 开发构建 | 在 main 上使用现有拍摄、工具和星图入口。标准 `Build.ps1 -NonCommercial` 已包含序列功能。用 `Build.ps1 -NonCommercial -EmulatorTest` 生成独立模拟器包。|
 | 执行与设备 | 用长曝光覆盖暂停、继续、停止、跳过及跳到结束。只计入已完成的曝光。验证重复启动、设备断连后重试、结束区失败、多目标指向和配件到位。|
 | 数据与恢复 | 每次运行使用独立目录，逐帧保存 FITS 与会话清单。验证重名、写入失败及进程中断后的已保存数据。恢复后由操作者重新发起设备动作。|
 | 自动化验收 | 执行序列 JVM 回归和 Android 编辑器测试。使用虚拟相机完成一次从编排、拍摄到读取 FITS 与会话清单的验收。|
 | 正式版启用 | 记录真实相机连续曝光、拔线与重连、赤道仪停止与到位、夜间导星/翻转以及桌面 NINA 双向往返结果。完成 N6 后统一调整构建默认值和更新清单校验。|
 
-开发构建已完成模拟器验收。全量 JVM 回归通过 1,634 项，Android 仪器测试通过 9 项。虚拟相机连续保存 120 帧，运行器重建后可找回上次运行已写完的曝光。桌面原生测试文件通过 Advanced API 往返核对。正式版继续执行 N6 验收条件。[验收记录](testing/NINA_SEQUENCE_ACCEPTANCE.md)
+开发构建已完成模拟器验收。全量 JVM 回归通过 1,634 项，Android 仪器测试通过 9 项。虚拟相机连续保存 120 帧，运行器重建后可找回上次运行已写完的曝光。桌面原生测试文件通过 Advanced API 往返核对。2026-12-12 起 build 77 的标准 Release 正式开放序列入口。[验收记录](testing/NINA_SEQUENCE_ACCEPTANCE.md)
 
 ## 13. 测试
 

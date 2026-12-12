@@ -137,7 +137,7 @@ val stellariumNonCommercial =
     providers.gradleProperty("stellariumNonCommercial").orNull == "true"
 
 val sequenceEnabled =
-    providers.gradleProperty("sequenceEnabled").orNull?.toBooleanStrictOrNull() ?: false
+    providers.gradleProperty("sequenceEnabled").orNull?.toBooleanStrictOrNull() ?: true
 
 val emulatorTest =
     providers.gradleProperty("emulatorTest").orNull?.toBooleanStrictOrNull() ?: false
@@ -595,7 +595,7 @@ android {
         manifestPlaceholders["observatoryAppLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 34
-        versionCode = 76
+        versionCode = 77
         versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
@@ -661,7 +661,7 @@ android {
             }
         }
         release {
-            buildConfigField("boolean", "SEQUENCE_ENABLED", "false")
+            buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (releaseSigningConfigured) signingConfigs.getByName("release") else null

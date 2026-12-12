@@ -2,8 +2,6 @@ param(
     [switch]$Clean,
     [switch]$NonCommercial,
     [switch]$Release,
-    [switch]$ShowSequence,
-    [switch]$HideSequence,
     [switch]$EmulatorTest,
     [switch]$PhoneSequenceTest,
     [switch]$PerformanceTest,
@@ -14,26 +12,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-if ($PerformanceTest -and ($Release -or $ShowSequence -or $EmulatorTest -or $PhoneSequenceTest)) {
+if ($PerformanceTest -and ($Release -or $EmulatorTest -or $PhoneSequenceTest)) {
     throw "PerformanceTest builds a separate non-debuggable arm64 installer."
 }
-if ($PhoneSequenceTest -and ($EmulatorTest -or $Release -or $HideSequence)) {
+if ($PhoneSequenceTest -and ($EmulatorTest -or $Release)) {
     throw "PhoneSequenceTest requires an arm64 debug build with the sequence enabled."
-}
-if ($ShowSequence -and $HideSequence) {
-    throw "Use either -ShowSequence or -HideSequence."
-}
-if ($ShowSequence -and $Release) {
-    throw "Sequence acceptance builds use the debug variant. Omit -Release."
 }
 if ($EmulatorTest -and $Release) {
     throw "EmulatorTest is restricted to debug builds."
 }
-if ($EmulatorTest -and $HideSequence) {
-    throw "EmulatorTest requires the sequence UI."
-}
-# The advanced sequencer is hidden by default; opt in for development builds.
-$sequenceEnabled = $ShowSequence.IsPresent -or $EmulatorTest.IsPresent -or $PhoneSequenceTest.IsPresent
+# The sequencer is a standard feature. Performance-only builds keep it disabled
+# so benchmark results are not affected by sequence UI work.
+$sequenceEnabled = -not $PerformanceTest.IsPresent
 $buildType = if ($Release) { "release" } elseif ($PerformanceTest) { "performance" } else { "debug" }
 $gradleTask = if ($Release) { "assembleRelease" } elseif ($PerformanceTest) { "assemblePerformance" } else { "assembleDebug" }
 $apk = Join-Path $root "app\build\outputs\apk\$buildType\app-$buildType.apk"

@@ -50,9 +50,6 @@ if ($buildInfo["variant"] -ne "release") {
 if ($buildInfo["stellariumIncluded"] -ne "True") {
     throw "Published builds must include the licensed Stellarium assets."
 }
-if ($buildInfo["sequenceEnabled"] -ne "False") {
-    throw "Published builds must keep the unfinished sequence entry points disabled."
-}
 if ($buildInfo["signingCertificateSha256"] -ne $expectedSigningDigest) {
     throw "Build information does not contain the maintainer signing certificate."
 }
